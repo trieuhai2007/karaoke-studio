@@ -266,18 +266,33 @@ def _ensure_reseparate_source(song_dir: Path, video_id: str) -> None:
 
 
 def enrich_meta_urls(song_dir: Path, data: dict) -> dict:
-    """Đảm bảo các URL âm thanh khớp với file thực tế trên đĩa."""
+    """Đảm bảo các URL âm thanh khớp với file thực tế trên đĩa (kèm ?v= chống cache cũ khi tách lại)."""
     vid = song_dir.name
+    ver = int(float(data.get("updated_at") or 0))
+    qs = f"?v={ver}" if ver > 0 else ""
+
+    def _with_ver(url: str) -> str:
+        if not url:
+            return ""
+        base = url.split("?", 1)[0]
+        return f"{base}{qs}"
+
     if (song_dir / "instrumental.mp3").exists():
-        data["instrumental_url"] = f"/cache/{vid}/instrumental.mp3"
+        data["instrumental_url"] = f"/cache/{vid}/instrumental.mp3{qs}"
+    elif data.get("instrumental_url"):
+        data["instrumental_url"] = _with_ver(str(data["instrumental_url"]))
+
     if (song_dir / "vocals.mp3").exists():
-        data["vocals_url"] = f"/cache/{vid}/vocals.mp3"
+        data["vocals_url"] = f"/cache/{vid}/vocals.mp3{qs}"
     else:
-        data.setdefault("vocals_url", "")
+        data["vocals_url"] = _with_ver(str(data.get("vocals_url") or ""))
+
     if (song_dir / "original.mp3").exists():
-        data["original_url"] = f"/cache/{vid}/original.mp3"
+        data["original_url"] = f"/cache/{vid}/original.mp3{qs}"
     elif (song_dir / "source.mp3").exists():
-        data["original_url"] = f"/cache/{vid}/source.mp3"
+        data["original_url"] = f"/cache/{vid}/source.mp3{qs}"
+    elif data.get("original_url"):
+        data["original_url"] = _with_ver(str(data["original_url"]))
     else:
         data["original_url"] = ""
     return data

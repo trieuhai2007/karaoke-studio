@@ -471,24 +471,29 @@ def ensure_song_file_local(video_id: str, filename: str) -> Path | None:
         return dest if ok and dest.exists() else None
 
 
-def ensure_song_audio_local(video_id: str) -> None:
-    """Đảm bảo các file audio cần thiết của bài hát đã tải sẵn về đĩa trước khi phát."""
+def ensure_song_audio_local(video_id: str, include_vocals: bool | None = None) -> None:
+    """Đảm bảo file audio cần thiết đã sẵn trên đĩa (trên Cloud mặc định chỉ tải trước instrumental.mp3 để tiết kiệm băng thông & nhanh hơn)."""
     if not is_cloud_sync_enabled():
         return
+    if include_vocals is None:
+        include_vocals = not CLOUD_MODE
     song_dir = CACHE_DIR / video_id
     meta_file = song_dir / "meta.json"
     needed = ["instrumental.mp3"]
     if meta_file.exists():
-        try:
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            if meta.get("vocals_url"):
-                needed.append("vocals.mp3")
-            if meta.get("original_url"):
-                needed.append("original.mp3")
-        except Exception:
-            pass
+        if include_vocals:
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                if meta.get("vocals_url"):
+                    needed.append("vocals.mp3")
+                if meta.get("original_url"):
+                    needed.append("original.mp3")
+            except Exception:
+                pass
     else:
-        needed.extend(["meta.json", "thumb.jpg", "vocals.mp3", "original.mp3"])
+        needed.extend(["meta.json", "thumb.jpg"])
+        if include_vocals:
+            needed.extend(["vocals.mp3", "original.mp3"])
 
     missing = [fn for fn in needed if not (song_dir / fn).exists()]
     if not missing:

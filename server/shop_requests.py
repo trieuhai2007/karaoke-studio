@@ -235,7 +235,7 @@ def _process_requests_worker(target_video_id: str = "") -> None:
                 if not meta_file.exists():
                     raise RuntimeError("Không tìm thấy meta.json của bài hát trên Cloud.")
 
-                ensure_song_audio_local(vid)
+                ensure_song_audio_local(vid, include_vocals=True)
                 meta = json.loads(meta_file.read_text(encoding="utf-8"))
                 lrc_src = str(meta.get("lrc") or "").strip()
                 if not lrc_src:

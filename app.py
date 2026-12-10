@@ -24,6 +24,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -130,6 +131,29 @@ from server.ytmusic import (
 
 app = FastAPI(title="Karaoke Studio Server")
 
+
+class _TextOnlyGZipMiddleware:
+    """Nén GZip cho HTML/JS/CSS/JSON (~75% nhẹ hơn) và bỏ qua file nhị phân MP3/JPEG/ONNX để tiết kiệm CPU."""
+
+    _SKIP_PREFIXES = ("/cache/", "/api/thumb/", "/api/client-ai/model/")
+
+    def __init__(self, app_inner, minimum_size: int = 800):
+        self.app_inner = app_inner
+        self.gzip_app = GZipMiddleware(app_inner, minimum_size=minimum_size)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            path = scope.get("path") or ""
+            if any(path.startswith(p) for p in self._SKIP_PREFIXES):
+                await self.app_inner(scope, receive, send)
+                return
+            await self.gzip_app(scope, receive, send)
+            return
+        await self.app_inner(scope, receive, send)
+
+
+app.add_middleware(_TextOnlyGZipMiddleware, minimum_size=800)
+
 _PUBLIC_API_PREFIXES = (
     "/api/auth/",
     "/api/healthz",
@@ -172,7 +196,10 @@ def serve_cached_song_file(video_id: str, filename: str):
             target = fetched
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Không tìm thấy file trong cache.")
-    return FileResponse(str(target))
+    return FileResponse(
+        str(target),
+        headers={"Cache-Control": "private, max-age=604800"},
+    )
 
 
 app.mount("/cache", StaticFiles(directory=str(CACHE_DIR)), name="cache")
@@ -1551,7 +1578,11 @@ def get_thumbnail(video_id: str):
     if song_dir.is_dir():
         saved = ensure_song_thumbnail(safe_id, song_dir)
         if saved and saved.exists():
-            return FileResponse(str(saved), media_type="image/jpeg")
+            return FileResponse(
+                str(saved),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, max-age=604800"},
+            )
 
     THUMBS_DIR.mkdir(parents=True, exist_ok=True)
     thumb_path = THUMBS_DIR / f"{safe_id}.jpg"
@@ -1565,7 +1596,11 @@ def get_thumbnail(video_id: str):
             except Exception:
                 continue
     if thumb_path.exists():
-        return FileResponse(str(thumb_path), media_type="image/jpeg")
+        return FileResponse(
+            str(thumb_path),
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=604800"},
+        )
     raise HTTPException(status_code=404, detail="Không tải được ảnh bìa.")
 
 

@@ -1263,8 +1263,8 @@ function loadSong(data) {
   vocalAudio.pause();
   vocalAudio.currentTime = 0;
   const guideTrackUrl = hasSeparateVocals ? data.vocals_url : (data.original_url || "");
-  // Ở Chế độ Máy nhẹ khi mức giọng đang 0%: tải lười (lazy-load) chỉ nạp khi bấm Nhắc giọng hoặc kéo thanh giọng
-  if (liteMode && vocalLevel === 0) {
+  // Ở Chế độ Máy nhẹ hoặc bản Cloud khi mức giọng đang 0%: tải lười (lazy-load) chỉ nạp vocals.mp3 khi bấm Nhắc giọng hoặc kéo thanh giọng (tiết kiệm ~35% băng thông Render!)
+  if ((liteMode || cloudModeActive) && vocalLevel === 0) {
     vocalAudio.removeAttribute("src");
     vocalAudio.load();
   } else {
