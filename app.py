@@ -1159,7 +1159,7 @@ def normalize_library_songs(video_id: str | None = None):
 
 @app.post("/api/library/recover")
 def recover_incomplete_songs(background_tasks: BackgroundTasks, video_id: str | None = None):
-    """Khôi phục bài thiếu tên/ca sĩ hoặc chưa tách beat (chỉ có original.mp3 / instrumental copy chưa tách)."""
+    """Khôi phục bài thiếu tên/ca sĩ hoặc chưa tách beat theo đúng engine đang cấu hình (MVSep / Song song / Local)."""
     if video_id:
         vid = _require_safe_id(video_id)
         d = CACHE_DIR / vid
@@ -1170,14 +1170,31 @@ def recover_incomplete_songs(background_tasks: BackgroundTasks, video_id: str | 
         targets = [d for d in iter_song_dirs() if inspect_song_dir(d)["is_incomplete"]]
 
     if not targets:
-        return {"status": "ok", "queued": 0, "video_ids": [], "message": "✅ Tất cả bài hát trong Thư viện đều đã đầy đủ!"}
+        return {"status": "ok", "queued": 0, "video_ids": [], "items": [], "message": "✅ Tất cả bài hát trong Thư viện đều đã đầy đủ!"}
 
-    vids = [d.name for d in targets]
+    items_meta = []
+    for d in targets:
+        vid = d.name
+        cancelled_jobs.discard(vid)
+        info = inspect_song_dir(d)
+        # Lấy nhanh tên thật từ .prefetch.json nếu có để hiển thị đẹp ngay trên thanh tiến độ
+        pf = d / ".prefetch.json"
+        disp_title = info["title"]
+        if disp_title == vid and pf.exists():
+            try:
+                disp_title = json.loads(pf.read_text(encoding="utf-8")).get("title") or vid
+            except Exception:
+                pass
+        items_meta.append({"video_id": vid, "title": disp_title})
+        jobs_status[vid] = {"status": "queued", "message": f"🔧 Chờ khôi phục & tách beat: {disp_title}..."}
 
     def _run_batch(dirs: list[Path]) -> None:
         for d in dirs:
             try:
-                recover_single_song_dir(d, prefer_engine="local", sync_cloud=True)
+                check_cancelled(d.name)
+                recover_single_song_dir(d, prefer_engine="", sync_cloud=True)
+            except JobCancelledError:
+                jobs_status[d.name] = {"status": "cancelled", "message": "Đã hủy khôi phục."}
             except Exception as exc:
                 print(f"[Recover Error] {d.name}: {exc}", flush=True)
                 jobs_status[d.name] = {"status": "error", "message": str(exc)}
@@ -1185,9 +1202,10 @@ def recover_incomplete_songs(background_tasks: BackgroundTasks, video_id: str | 
     background_tasks.add_task(_run_batch, targets)
     return {
         "status": "processing",
-        "queued": len(vids),
-        "video_ids": vids,
-        "message": f"🔧 Đang khôi phục & tách beat cho {len(vids)} bài thiếu thông tin...",
+        "queued": len(items_meta),
+        "video_ids": [x["video_id"] for x in items_meta],
+        "items": items_meta,
+        "message": f"🔧 Đang khôi phục & tách beat cho {len(items_meta)} bài thiếu thông tin...",
     }
 
 

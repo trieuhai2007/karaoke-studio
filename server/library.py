@@ -523,7 +523,7 @@ def normalize_single_dir(song_dir: Path) -> dict:
     return inspect_song_dir(song_dir)
 
 
-def recover_single_song_dir(song_dir: Path, prefer_engine: str = "local", sync_cloud: bool = True) -> dict:
+def recover_single_song_dir(song_dir: Path, prefer_engine: str = "", sync_cloud: bool = True) -> dict:
     """Khôi phục trọn vẹn 1 bài thiếu thông tin / chưa tách beat: lấy tên thật + tách AI + tìm/căn lời + nén + đồng bộ Cloud."""
     vid = song_dir.name
     meta_file = song_dir / "meta.json"

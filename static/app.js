@@ -4751,17 +4751,23 @@ async function recoverIncompleteLibrary() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Không thể khôi phục");
     showToast(data.message || "🔧 Đang khôi phục thư viện...");
-    if (data.queued > 0 && Array.isArray(data.video_ids)) {
-      const tracker = { title: `Khôi phục ${data.queued} bài thiếu thông tin`, message: data.message, queueInfo: null };
+    const items = Array.isArray(data.items) && data.items.length
+      ? data.items
+      : (data.video_ids || []).map(v => ({ video_id: v, title: v }));
+    if (items.length > 0) {
+      const tracker = { title: `Khôi phục ${items.length} bài`, message: data.message, queueInfo: null };
       renderStatusBanner(tracker);
-      for (let i = 0; i < data.video_ids.length; i++) {
-        const vid = data.video_ids[i];
-        tracker.title = `(${i + 1}/${data.queued}) Khôi phục ${vid}`;
+      let doneCount = 0;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        tracker.title = `(${i + 1}/${items.length}) ${it.title || it.video_id}`;
+        tracker.queueInfo = null;
         renderStatusBanner(tracker);
-        await pollJobStatus(vid, tracker);
+        const outcome = await pollJobStatus(it.video_id, tracker);
+        if (outcome.ok) doneCount++;
       }
       renderStatusBanner(null);
-      showToast(`✅ Đã khôi phục xong ${data.queued} bài hát!`);
+      showToast(`✅ Đã khôi phục xong ${doneCount}/${items.length} bài hát!`);
       openLibrary(false);
     }
   } catch (e) {
