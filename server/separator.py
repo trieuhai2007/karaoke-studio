@@ -134,6 +134,8 @@ def load_sep_config() -> dict:
                     "karaoke_mode": karaoke_mode,
                     "auto_align_lyrics": bool(data.get("auto_align_lyrics", True)),
                     "prefer_official_inst": bool(data.get("prefer_official_inst", True)),
+                    "shop_autopilot": bool(data.get("shop_autopilot", True)),
+                    "updated_at": float(data.get("updated_at") or 0.0),
                     "colab_available": COLAB_AVAILABLE,
                     "max_concurrency": 2 if (eng == "hybrid" and _local_ai_ready() and _mvsep_ready()) else 1,
                 }
@@ -147,6 +149,8 @@ def load_sep_config() -> dict:
         "karaoke_mode": DEFAULT_KARAOKE_MODE,
         "auto_align_lyrics": not CLOUD_MODE,
         "prefer_official_inst": True,
+        "shop_autopilot": True,
+        "updated_at": 0.0,
         "colab_available": COLAB_AVAILABLE,
         "max_concurrency": 2 if default_eng == "hybrid" else 1,
     }
@@ -159,13 +163,17 @@ def save_sep_config(
     karaoke_mode: str = "",
     auto_align_lyrics: bool | None = None,
     prefer_official_inst: bool | None = None,
+    shop_autopilot: bool | None = None,
 ) -> dict:
+    from server.cloud_sync import sync_sep_config_to_cloud
+
     cur = load_sep_config()
     eng = _normalize_engine(engine)
     k_mode = _normalize_karaoke_mode(karaoke_mode if karaoke_mode else cur.get("karaoke_mode"))
     model = _resolve_model_for_mode(local_model or cur.get("local_model"), k_mode)
     align_flag = bool(cur.get("auto_align_lyrics", True)) if auto_align_lyrics is None else bool(auto_align_lyrics)
     official_flag = bool(cur.get("prefer_official_inst", True)) if prefer_official_inst is None else bool(prefer_official_inst)
+    autopilot_flag = bool(cur.get("shop_autopilot", True)) if shop_autopilot is None else bool(shop_autopilot)
     cfg = {
         "engine": eng,
         "colab_url": (colab_url or "").strip().rstrip("/"),
@@ -173,8 +181,11 @@ def save_sep_config(
         "karaoke_mode": k_mode,
         "auto_align_lyrics": align_flag,
         "prefer_official_inst": official_flag,
+        "shop_autopilot": autopilot_flag,
+        "updated_at": round(time.time(), 3),
     }
     SEP_CFG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    sync_sep_config_to_cloud(cfg)
     return load_sep_config()
 
 

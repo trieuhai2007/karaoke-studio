@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from server.cloud_sync import upload_song_async
@@ -139,6 +140,7 @@ def run_auto_align_job(video_id: str, lyrics_override: str = "") -> None:
 
         ttml = align_song_lyrics_sync(song_dir, video_id, src_lyrics)
         data["ttml"] = ttml
+        data["updated_at"] = round(time.time(), 3)
         meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         upload_song_async(video_id, "auto-align")
         _set_align_status(video_id, {

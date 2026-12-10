@@ -39,6 +39,7 @@ if _COOKIES_B64:
 MVSEP_API_KEY = os.getenv("MVSEP_API_KEY", "").strip()
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 HF_DATASET_REPO = os.getenv("HF_DATASET_REPO", "").strip()
+DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
 
 YDL_BASE_OPTS: dict = {
     "quiet": True,
@@ -50,6 +51,16 @@ YDL_BASE_OPTS: dict = {
     },
     **({"cookiefile": str(COOKIE_FILE)} if COOKIE_FILE.exists() else {}),
 }
+
+
+def apply_runtime_cookies(cookies_text: str) -> Path:
+    """Ghi và áp dụng ngay cookies.txt mới vào YDL_BASE_OPTS mà không cần khởi động lại server."""
+    global COOKIE_FILE
+    target = Path("/tmp/karaoke_yt_cookies.txt") if CLOUD_MODE else (BASE_DIR / "cookies.txt")
+    target.write_text(cookies_text, encoding="utf-8")
+    COOKIE_FILE = target
+    YDL_BASE_OPTS["cookiefile"] = str(target)
+    return target
 
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".webm", ".opus"}
 

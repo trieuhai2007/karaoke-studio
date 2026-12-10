@@ -1664,3 +1664,165 @@ body.lite-mode #btn-play.primary {
     padding: 6px 7px;
   }
 }
+
+/* ================= SHOP NUDGE, PLAYLISTS & TAP-TO-SYNC ================= */
+.shop-badge-btn {
+  background: rgba(250, 45, 72, 0.28);
+  border-color: rgba(250, 45, 72, 0.6);
+  color: #fff;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+#shop-nudge-banner {
+  position: absolute;
+  bottom: 16px;
+  right: 16px;
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 13px;
+  border-radius: 14px;
+  background: rgba(18, 18, 28, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(250, 45, 72, 0.45);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+  font-size: 12.5px;
+  max-width: calc(100vw - 24px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(16px) scale(0.96);
+  transition: transform 0.3s var(--ease-spring), opacity 0.22s ease, visibility 0.26s ease;
+}
+#shop-nudge-banner.visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+.shop-nudge-txt {
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+}
+.shop-nudge-cta {
+  padding: 6px 11px;
+  font-size: 12px;
+}
+.shop-preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip-btn {
+  padding: 5px 9px;
+  font-size: 11.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--glass-border);
+}
+
+/* Playlist horizontal tabs inside Library */
+.playlist-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.playlist-tabs-bar::-webkit-scrollbar { display: none; }
+.pl-tab {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--glass-border);
+  flex-shrink: 0;
+}
+.pl-tab.active {
+  background: rgba(250, 45, 72, 0.32);
+  border-color: var(--accent);
+}
+.pl-tab.add-btn {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+}
+.playlist-active-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(250, 45, 72, 0.12);
+  border: 1px solid rgba(250, 45, 72, 0.3);
+  font-size: 12px;
+}
+
+/* Tap-to-Sync Interactive Panel */
+.tap-sync-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(250, 45, 72, 0.09);
+  border: 1px solid rgba(250, 45, 72, 0.34);
+}
+.tap-sync-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tap-sync-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(10, 10, 18, 0.72);
+  border: 1px solid var(--glass-border);
+  text-align: center;
+  min-height: 78px;
+  justify-content: center;
+}
+.tap-line.prev,
+.tap-line.next {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tap-line.current {
+  font-size: 16px;
+  font-weight: 800;
+  color: #fff;
+  line-height: 1.35;
+}
+.tap-beat-btn {
+  width: 100%;
+  padding: 12px 14px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  touch-action: manipulation;
+}
+
+@media (max-width: 768px) {
+  #shop-nudge-banner {
+    left: 10px;
+    right: 10px;
+    bottom: 12px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+}

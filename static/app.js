@@ -1217,11 +1217,16 @@ function returnToHomeStage(showNotice = false, hasPending = false) {
 
 function loadSong(data) {
   stopGuideVocal();
+  dismissShopNudge();
   if (window.innerWidth <= 768) {
     closePanel();
     closeSearchPanel();
   }
   currentSong = data;
+  if (data && data.video_id) {
+    _recordSongPlayHistory(data);
+    _maybeShowShopNudge(data);
+  }
   parsedVocalTimeline = [];
   updateSkipIntroButton();
   updateVocalCountdown(true);
@@ -1734,11 +1739,16 @@ function playNextInQueue() {
 }
 
 audio.addEventListener("ended", () => {
+  releaseWakeLock();
   if (playQueue.some(i => i.status === "ready" && i.data)) {
     playNextInQueue();
     return;
   }
   const hasPending = playQueue.some(i => i.status === "queued" || i.status === "processing");
+  if (!hasPending && autoplayEnabled) {
+    _playAutoplayNext();
+    return;
+  }
   returnToHomeStage(true, hasPending);
 });
 
@@ -2086,11 +2096,20 @@ async function openLibrary(toggleIfOpen = false) {
   const list = document.getElementById("panel-list");
   list.innerHTML = "<div style='padding:12px;color:var(--muted)'>Đang tải thư viện...</div>";
   try {
-    const res = await fetch("/api/library");
+    const [res, plRes] = await Promise.all([
+      fetch("/api/library"),
+      fetch("/api/playlists").catch(() => null),
+    ]);
     const data = await res.json();
     libraryCache = data.songs || [];
+    if (plRes && plRes.ok) {
+      const plData = await plRes.json();
+      playlistsCache = plData.playlists || [];
+      playHistoryCache = plData.history || [];
+    }
     const sizeTxt = data.total_size_mb != null ? ` • ${data.total_size_mb} MB` : "";
     document.getElementById("panel-title").textContent = `📚 Thư viện (${libraryCache.length}${sizeTxt})`;
+    renderPlaylistTabs();
     renderLibraryList(true);
   } catch (e) {
     list.innerHTML = `<div style="padding:12px;color:#fca5a5">Lỗi: ${escapeHtml(e.message)}</div>`;
@@ -2105,16 +2124,41 @@ function renderLibraryList(animate = false) {
   const q = (document.getElementById("library-filter-input").value || "").toLowerCase().trim();
   const list = document.getElementById("panel-list");
   list.innerHTML = "";
-  const filtered = libraryCache
-    .filter(s => (!libraryFavOnly || s.favorite))
-    .filter(s => (s.title || "").toLowerCase().includes(q) || (s.artist || "").toLowerCase().includes(q))
-    .sort((a, b) => {
+
+  let baseSongs = libraryCache;
+  let preserveOrder = false;
+  if (activeLibraryView === "fav" || libraryFavOnly) {
+    baseSongs = libraryCache.filter(s => s.favorite);
+  } else if (activeLibraryView === "recent") {
+    const byId = new Map(libraryCache.map(s => [s.video_id, s]));
+    baseSongs = playHistoryCache.map(h => byId.get(h.video_id)).filter(Boolean);
+    preserveOrder = true;
+  } else if (activeLibraryView.startsWith("pl:")) {
+    const pid = activeLibraryView.slice(3);
+    const pl = playlistsCache.find(p => p.id === pid);
+    const idSet = new Set(pl?.songs || []);
+    baseSongs = libraryCache.filter(s => idSet.has(s.video_id));
+  }
+
+  let filtered = baseSongs.filter(
+    s => (s.title || "").toLowerCase().includes(q) || (s.artist || "").toLowerCase().includes(q)
+  );
+  if (!preserveOrder) {
+    filtered = filtered.sort((a, b) => {
       const favDiff = Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
       if (favDiff !== 0) return favDiff;
       return _sortTitleKey(a.title).localeCompare(_sortTitleKey(b.title), "vi", { sensitivity: "base", numeric: true });
     });
+  }
   if (!filtered.length) {
-    list.innerHTML = `<div style='padding:12px;color:var(--muted)'>${libraryFavOnly ? "Chưa có bài Yêu thích nào." : "Không có bài hát nào khớp."}</div>`;
+    const emptyMsg = activeLibraryView === "recent"
+      ? "Chưa có lịch sử hát gần đây."
+      : activeLibraryView.startsWith("pl:")
+        ? "Playlist này chưa có bài nào — bấm nút 📂 trên bài hát để thêm nhé!"
+        : (activeLibraryView === "fav" || libraryFavOnly)
+          ? "Chưa có bài Yêu thích nào."
+          : "Không có bài hát nào khớp.";
+    list.innerHTML = `<div style='padding:12px;color:var(--muted)'>${emptyMsg}</div>`;
     return;
   }
   filtered.forEach((s, idx) => {
@@ -2141,14 +2185,16 @@ function renderLibraryList(animate = false) {
       <div class="song-actions">
         <button class="icon-btn primary" title="Hát ngay" data-act="play">▶</button>
         <button class="icon-btn" title="Thêm vào hàng chờ" data-act="queue">+</button>
+        <button class="icon-btn" title="Thêm vào Playlist" data-act="pl">📂</button>
         <button class="icon-btn" title="${s.favorite ? "Bỏ yêu thích" : "Thêm yêu thích"}" data-act="fav">${s.favorite ? "❤️" : "🤍"}</button>
-        <button class="icon-btn" title="Tách beat lại (Colab/MVSep)" data-act="resep">🔄</button>
+        <button class="icon-btn" title="Tách beat lại" data-act="resep">🔄</button>
         <button class="icon-btn" title="Sửa tên/ca sĩ" data-act="edit">✏️</button>
         <button class="icon-btn danger" title="Xóa bài khỏi máy" data-act="del">🗑️</button>
       </div>
     `;
     div.querySelector('[data-act="play"]').onclick = () => playLibrarySong(s.video_id);
     div.querySelector('[data-act="queue"]').onclick = () => queueLibrarySong(s.video_id);
+    div.querySelector('[data-act="pl"]').onclick = () => openPlaylistPicker(s.video_id, s.title);
     div.querySelector('[data-act="fav"]').onclick = () => toggleFavoriteSong(s.video_id);
     div.querySelector('[data-act="resep"]').onclick = () => reseparateLibrarySong(s.video_id, s.title);
     div.querySelector('[data-act="edit"]').onclick = () => editLibrarySong(s.video_id);
@@ -2488,6 +2534,9 @@ document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
       case "shortcuts-modal": closeShortcutsModal(); break;
       case "shutdown-modal": closeShutdownModal(); break;
       case "setup-wizard-modal": closeSetupWizard(); break;
+      case "shop-req-modal": closeShopRequestModal(); break;
+      case "shop-inbox-modal": closeShopInboxModal(); break;
+      case "playlist-picker-modal": closePlaylistPickerModal(); break;
       case "pin-gate": break; // Không đóng màn hình khóa PIN khi bấm ra ngoài
       default: backdrop.classList.remove("open");
     }
@@ -2614,7 +2663,9 @@ function _syncLyricsModalAlignUI() {
   } else {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "✨ Tự đồng bộ từng chữ (AI)";
+      btn.textContent = (!shopCanProcessLocal && cloudModeActive)
+        ? "🙋 Nhắc chủ shop làm lời chạy chữ"
+        : "✨ Tự đồng bộ từng chữ (AI)";
     }
   }
 }
@@ -2649,6 +2700,7 @@ async function openLyricsModal() {
 
 function closeLyricsModal() {
   // Chỉ đóng hộp thoại — KHÔNG hủy tiến trình căn lời đang chạy ngầm ở thanh góc trái dưới!
+  closeTapSyncPanel();
   document.getElementById("lyrics-modal").classList.remove("open");
 }
 
@@ -2731,6 +2783,11 @@ function _trackAlignJob(targetVid, title, initialMessage) {
 
 async function autoAlignLyricsAI() {
   if (!currentSong) return;
+  if (!shopCanProcessLocal && cloudModeActive) {
+    closeLyricsModal();
+    openShopRequestModal();
+    return;
+  }
   const targetVid = currentSong.video_id;
   if (activeAlignJobs.has(targetVid)) {
     showToast("⏳ Bài này đang được AI căn từng chữ ở góc màn hình...");
@@ -3308,6 +3365,14 @@ document.addEventListener("keydown", (e) => {
     closeShortcutsModal();
     closeShutdownModal();
     closeSetupWizard();
+    closeShopRequestModal();
+    closeShopInboxModal();
+    closePlaylistPickerModal();
+    return;
+  }
+  if (tapSyncActive && e.key === " ") {
+    e.preventDefault();
+    tapSyncStampCurrent();
     return;
   }
   if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
@@ -3643,6 +3708,10 @@ function applyCloudModeUI(authInfo) {
 
 function _startAppAfterAuth() {
   Promise.all([syncSepRuntimeConfig(), refreshClientAiRuntimeState()]).then(() => restoreQueue());
+  refreshShopRequestsState(false);
+  if (!cloudModeActive) {
+    setInterval(() => refreshShopRequestsState(false), 90000);
+  }
   setTimeout(() => {
     dismissIntro();
     setTimeout(() => openSetupWizard(false), 380);
@@ -3697,9 +3766,11 @@ async function bootstrapApp() {
   try {
     setLyricFontSize(localStorage.getItem("karaoke_font_size") || "md");
     applyLiteMode(localStorage.getItem("karaoke_lite_mode") === "1", false);
+    applyAutoplayUI(localStorage.getItem("karaoke_autoplay_v1") === "1");
   } catch (_) {
     setLyricFontSize("md");
     applyLiteMode(false, false);
+    applyAutoplayUI(false);
   }
 
   let authInfo = { cloud_mode: false, pin_required: false, authenticated: true };
@@ -3717,6 +3788,741 @@ async function bootstrapApp() {
   }
 
   _startAppAfterAuth();
+}
+
+// ================= SCREEN WAKE LOCK (GIỮ SÁNG MÀN HÌNH KHI HÁT) =================
+let _wakeLockSentinel = null;
+
+async function acquireWakeLock() {
+  if (!("wakeLock" in navigator)) return;
+  if (_wakeLockSentinel && !_wakeLockSentinel.released) return;
+  try {
+    _wakeLockSentinel = await navigator.wakeLock.request("screen");
+    _wakeLockSentinel.addEventListener("release", () => {
+      _wakeLockSentinel = null;
+    });
+  } catch (_) {}
+}
+
+function releaseWakeLock() {
+  if (_wakeLockSentinel) {
+    try { _wakeLockSentinel.release(); } catch (_) {}
+    _wakeLockSentinel = null;
+  }
+}
+
+audio.addEventListener("play", () => acquireWakeLock());
+audio.addEventListener("pause", () => releaseWakeLock());
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !audio.paused && audio.src) {
+    acquireWakeLock();
+  }
+});
+
+// ================= AUTOPLAY THÔNG MINH =================
+let autoplayEnabled = false;
+const _autoplayRecentIds = [];
+
+function applyAutoplayUI(enabled) {
+  autoplayEnabled = Boolean(enabled);
+  const btn = document.getElementById("btn-autoplay");
+  if (btn) {
+    btn.classList.toggle("active", autoplayEnabled);
+    btn.textContent = `🔁 Tự phát tiếp (Autoplay): ${autoplayEnabled ? "Bật" : "Tắt"}`;
+  }
+}
+
+function toggleAutoplay() {
+  applyAutoplayUI(!autoplayEnabled);
+  try { localStorage.setItem("karaoke_autoplay_v1", autoplayEnabled ? "1" : "0"); } catch (_) {}
+  showToast(autoplayEnabled ? "🔁 Đã bật Tự phát tiếp khi hết hàng chờ!" : "🔁 Đã tắt Tự phát tiếp.");
+}
+
+async function _playAutoplayNext() {
+  try {
+    if (!libraryCache.length) {
+      const res = await fetch("/api/library");
+      if (res.ok) libraryCache = (await res.json()).songs || [];
+    }
+    if (!libraryCache.length) {
+      returnToHomeStage(true, false);
+      return;
+    }
+    if (currentSong?.video_id) {
+      _autoplayRecentIds.push(currentSong.video_id);
+      if (_autoplayRecentIds.length > Math.min(12, Math.max(1, libraryCache.length - 1))) {
+        _autoplayRecentIds.shift();
+      }
+    }
+    let pool = libraryCache.filter(s => !_autoplayRecentIds.includes(s.video_id));
+    if (!pool.length) pool = libraryCache;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    if (!pick) {
+      returnToHomeStage(true, false);
+      return;
+    }
+    const stRes = await fetch(`/api/status/${encodeURIComponent(pick.video_id)}`);
+    const st = await stRes.json();
+    if (st.data) {
+      showToast(`🔁 Autoplay: đang phát "${st.data.title}"`);
+      loadSong(st.data);
+      return;
+    }
+  } catch (_) {}
+  returnToHomeStage(true, false);
+}
+
+// ================= NHẮC CHỦ SHOP LÀM LỜI CHẠY CHỮ + AUTOPILOT =================
+let shopRequestsCache = [];
+let shopCanProcessLocal = true;
+let _shopNudgeTimer = null;
+
+function _isWordSyncedLyrics(song) {
+  if (!song) return true;
+  const ttml = String(song.ttml || "");
+  if (ttml.includes("<span") && ttml.includes("begin=")) return true;
+  const lrc = String(song.lrc || "");
+  if (lrc.includes("<span") && lrc.includes("begin=")) return true;
+  if (/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*[^\n]*<\d{1,2}:\d{2}(?:\.\d{1,3})?>/.test(lrc)) return true;
+  return false;
+}
+
+async function refreshShopRequestsState(force = false) {
+  try {
+    const res = await fetch(`/api/shop-requests?refresh=${force ? "true" : "false"}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    shopRequestsCache = data.requests || [];
+    shopCanProcessLocal = Boolean(data.can_process_local);
+    const pending = Number(data.pending_count || 0);
+
+    const badgeBtn = document.getElementById("btn-shop-badge");
+    const badgeCnt = document.getElementById("shop-badge-count");
+    if (badgeBtn && badgeCnt) {
+      badgeCnt.textContent = String(pending);
+      badgeBtn.style.display = (!cloudModeActive && pending > 0) ? "inline-flex" : "none";
+    }
+    const menuBtn = document.getElementById("btn-menu-shop-inbox");
+    if (menuBtn) {
+      menuBtn.textContent = pending > 0
+        ? `📩 Yêu cầu làm lời (${pending} chờ)`
+        : "📩 Yêu cầu làm lời chạy chữ";
+    }
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+
+function dismissShopNudge() {
+  clearTimeout(_shopNudgeTimer);
+  _shopNudgeTimer = null;
+  document.getElementById("shop-nudge-banner")?.classList.remove("visible");
+}
+
+function _maybeShowShopNudge(song) {
+  dismissShopNudge();
+  if (!song || !song.video_id) return;
+  const hasAnyLyrics = Boolean((song.ttml || "").trim() || (song.lrc || "").trim());
+  if (!hasAnyLyrics || _isWordSyncedLyrics(song)) return;
+  if (shopCanProcessLocal && !cloudModeActive) return;
+
+  const alreadyPending = shopRequestsCache.some(
+    r => r.video_id === song.video_id && r.status === "pending"
+  );
+  const banner = document.getElementById("shop-nudge-banner");
+  if (!banner) return;
+  const txt = banner.querySelector(".shop-nudge-txt");
+  const cta = banner.querySelector(".shop-nudge-cta");
+  if (txt) {
+    txt.textContent = alreadyPending
+      ? "⏳ Bài này đã nhắc chủ shop làm lời chạy chữ rồi!"
+      : "💬 Không thấy chạy chữ rồi kìa!";
+  }
+  if (cta) {
+    cta.textContent = alreadyPending ? "📩 Xem trạng thái" : "🙋 Nhắc chủ shop làm lời";
+    cta.onclick = alreadyPending ? openShopInboxModal : openShopRequestModal;
+  }
+  setTimeout(() => {
+    if (currentSong && currentSong.video_id === song.video_id) {
+      banner.classList.add("visible");
+      _shopNudgeTimer = setTimeout(() => dismissShopNudge(), 11000);
+    }
+  }, 1500);
+}
+
+function openShopRequestModal() {
+  if (!currentSong) return;
+  dismissShopNudge();
+  const label = document.getElementById("shop-req-song-label");
+  if (label) {
+    label.innerHTML = `<strong>${escapeHtml(currentSong.title || currentSong.video_id)}</strong><br><span style="color:var(--muted);font-size:12px;">${escapeHtml(currentSong.artist || "YouTube")}</span>`;
+  }
+  const inp = document.getElementById("shop-req-note");
+  if (inp) inp.value = "";
+  document.getElementById("shop-req-modal")?.classList.add("open");
+}
+
+function closeShopRequestModal() {
+  document.getElementById("shop-req-modal")?.classList.remove("open");
+}
+
+function pickShopNotePreset(text) {
+  const inp = document.getElementById("shop-req-note");
+  if (inp) inp.value = text;
+}
+
+async function submitShopRequestNow() {
+  if (!currentSong) return;
+  const btn = document.getElementById("btn-submit-shop-req");
+  const note = (document.getElementById("shop-req-note")?.value || "").trim();
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang gửi..."; }
+  try {
+    const res = await fetch("/api/shop-requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        video_id: currentSong.video_id,
+        title: currentSong.title || currentSong.video_id,
+        artist: currentSong.artist || "YouTube",
+        note,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không gửi được yêu cầu");
+    closeShopRequestModal();
+    await refreshShopRequestsState(false);
+    showToast("📨 Đã nhắc chủ shop thành công! Khi máy Mac mở lên AI sẽ tự căn lời chạy chữ ngay.");
+  } catch (e) {
+    showToast("❌ Lỗi gửi yêu cầu: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📨 Gửi cho chủ shop"; }
+  }
+}
+
+function closeShopInboxModal() {
+  document.getElementById("shop-inbox-modal")?.classList.remove("open");
+}
+
+async function openShopInboxModal() {
+  document.getElementById("shop-inbox-modal")?.classList.add("open");
+  await loadShopInbox(true);
+}
+
+async function loadShopInbox(force = true) {
+  const listEl = document.getElementById("shop-inbox-list");
+  if (listEl) listEl.innerHTML = "<div style='padding:10px;color:var(--muted);'>Đang tải danh sách yêu cầu từ Cloud...</div>";
+  const data = await refreshShopRequestsState(force);
+  if (!data) {
+    if (listEl) listEl.innerHTML = "<div style='padding:10px;color:#fca5a5;'>Không thể tải danh sách yêu cầu.</div>";
+    return;
+  }
+
+  const apCb = document.getElementById("shop-autopilot-cb");
+  if (apCb) apCb.checked = Boolean(data.autopilot_enabled);
+  const discEl = document.getElementById("shop-discord-status");
+  if (discEl) {
+    discEl.textContent = data.discord_configured ? "✅ Discord Bot đã nối" : "ℹ️ Chưa gắn Discord Webhook";
+  }
+  const procAllBtn = document.getElementById("btn-shop-process-all");
+  if (procAllBtn) {
+    procAllBtn.style.display = data.can_process_local ? "inline-flex" : "none";
+    procAllBtn.disabled = Boolean(data.processing?.running || !data.pending_count);
+    procAllBtn.textContent = data.processing?.running
+      ? "⏳ Đang xử lý..."
+      : `✨ Làm tất cả (${data.pending_count || 0})`;
+  }
+
+  const items = data.requests || [];
+  if (!items.length) {
+    listEl.innerHTML = "<div style='padding:14px;text-align:center;color:var(--muted);font-size:13px;'>Chưa có yêu cầu làm lời chạy chữ nào. 🎉</div>";
+    return;
+  }
+
+  listEl.innerHTML = "";
+  items.forEach((it) => {
+    const row = document.createElement("div");
+    row.className = "song-item";
+    const stBadge = it.status === "done"
+      ? `<span class="src-badge lib">✅ Đã xong</span>`
+      : it.status === "error"
+        ? `<span class="src-badge" style="background:rgba(239,68,68,0.28);color:#fca5a5;">⚠️ Lỗi</span>`
+        : `<span class="src-badge audio">⏳ Chờ làm lời</span>`;
+    const noteHtml = it.note ? `<div style="font-size:11.5px;color:#fde68a;margin-top:2px;">💬 "${escapeHtml(it.note)}"</div>` : "";
+    const errHtml = it.error ? `<div style="font-size:11px;color:#fca5a5;margin-top:2px;">${escapeHtml(it.error)}</div>` : "";
+    const actionBtn = (data.can_process_local && it.status !== "done")
+      ? `<button class="icon-btn primary" data-act="run" title="Chạy AI căn lời ngay">✨ Làm</button>`
+      : "";
+    row.innerHTML = `
+      <img src="/api/thumb/${escapeHtml(it.video_id)}" alt="" onerror="this.style.display='none'" />
+      <div class="song-meta">
+        <div class="song-title">${stBadge} ${escapeHtml(it.title || it.video_id)}</div>
+        <div class="song-sub">${escapeHtml(it.artist || "YouTube")}</div>
+        ${noteHtml}${errHtml}
+      </div>
+      <div class="song-actions">
+        ${actionBtn}
+        <button class="icon-btn danger" data-act="del" title="Xóa yêu cầu">✕</button>
+      </div>
+    `;
+    const runBtn = row.querySelector('[data-act="run"]');
+    if (runBtn) runBtn.onclick = () => processShopRequestsNow(it.video_id);
+    row.querySelector('[data-act="del"]').onclick = () => deleteShopRequestItem(it.video_id);
+    listEl.appendChild(row);
+  });
+}
+
+async function toggleShopAutopilot(enabled) {
+  try {
+    const res = await fetch("/api/shop-requests/autopilot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: Boolean(enabled) }),
+    });
+    if (res.ok) {
+      showToast(enabled ? "🤖 Đã bật Autopilot: máy Mac sẽ tự làm lời khi mở app!" : "Đã tắt Autopilot tự động.");
+    }
+  } catch (_) {}
+}
+
+async function processShopRequestsNow(vid) {
+  try {
+    const res = await fetch("/api/shop-requests/process", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ video_id: vid || "" }),
+    });
+    const data = await res.json();
+    showToast(data.message || "Đang xử lý yêu cầu...");
+    setTimeout(() => loadShopInbox(true), 2500);
+  } catch (e) {
+    showToast("❌ Lỗi: " + e.message);
+  }
+}
+
+async function deleteShopRequestItem(vid) {
+  try {
+    await fetch(`/api/shop-requests/${encodeURIComponent(vid)}`, { method: "DELETE" });
+    await loadShopInbox(false);
+  } catch (_) {}
+}
+
+// ================= PLAYLISTS & LỊCH SỬ VỪA HÁT =================
+let playlistsCache = [];
+let playHistoryCache = [];
+let activeLibraryView = "all"; // all | fav | recent | pl:<id>
+let _pickerTargetVid = "";
+
+function _recordSongPlayHistory(song) {
+  if (!song || !song.video_id) return;
+  fetch("/api/history", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      video_id: song.video_id,
+      title: song.title || song.video_id,
+      artist: song.artist || "YouTube",
+    }),
+  }).catch(() => {});
+}
+
+function renderPlaylistTabs() {
+  const bar = document.getElementById("playlist-tabs-bar");
+  const activeBar = document.getElementById("playlist-active-bar");
+  if (!bar) return;
+
+  const tabs = [
+    { id: "all", label: `📚 Tất cả (${libraryCache.length})` },
+    { id: "fav", label: `❤️ Yêu thích (${libraryCache.filter(s => s.favorite).length})` },
+    { id: "recent", label: `🕘 Gần đây (${playHistoryCache.length})` },
+  ];
+  playlistsCache.forEach((pl) => {
+    tabs.push({ id: `pl:${pl.id}`, label: `${pl.icon || "🎵"} ${pl.name} (${(pl.songs || []).length})` });
+  });
+
+  bar.innerHTML = "";
+  tabs.forEach((t) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pl-tab" + (activeLibraryView === t.id ? " active" : "");
+    btn.textContent = t.label;
+    btn.onclick = () => selectLibraryView(t.id);
+    bar.appendChild(btn);
+  });
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "pl-tab add-btn";
+  addBtn.textContent = "＋ Tạo Playlist";
+  addBtn.onclick = promptCreatePlaylist;
+  bar.appendChild(addBtn);
+
+  if (activeBar) {
+    if (activeLibraryView.startsWith("pl:")) {
+      const pid = activeLibraryView.slice(3);
+      const pl = playlistsCache.find(p => p.id === pid);
+      if (pl) {
+        activeBar.style.display = "flex";
+        activeBar.innerHTML = `
+          <span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(pl.icon || "🎵")} ${escapeHtml(pl.name)}</span>
+          <div style="display:flex;gap:4px;flex-shrink:0;">
+            <button type="button" class="icon-btn primary" onclick="playActivePlaylist()">▶ Hát list</button>
+            <button type="button" class="icon-btn" onclick="renameActivePlaylist()">✏️</button>
+            <button type="button" class="icon-btn danger" onclick="deleteActivePlaylist()">🗑️</button>
+          </div>
+        `;
+      } else {
+        activeBar.style.display = "none";
+      }
+    } else {
+      activeBar.style.display = "none";
+    }
+  }
+}
+
+function selectLibraryView(viewId) {
+  activeLibraryView = viewId || "all";
+  libraryFavOnly = activeLibraryView === "fav";
+  renderPlaylistTabs();
+  renderLibraryList(false);
+}
+
+async function promptCreatePlaylist() {
+  const name = prompt("Nhập tên Playlist mới (VD: Ballad buồn, Quẩy cuối tuần):");
+  if (!name || !name.trim()) return;
+  try {
+    const res = await fetch("/api/playlists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim(), icon: "🎵" }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không tạo được playlist");
+    playlistsCache.push(data.playlist);
+    selectLibraryView(`pl:${data.playlist.id}`);
+    showToast(`✅ Đã tạo Playlist "${data.playlist.name}"!`);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+function closePlaylistPickerModal() {
+  document.getElementById("playlist-picker-modal")?.classList.remove("open");
+}
+
+async function openPlaylistPicker(vid, title) {
+  _pickerTargetVid = vid;
+  const titleEl = document.getElementById("pl-picker-song-name");
+  if (titleEl) titleEl.textContent = `Bài hát: ${title || vid}`;
+  const inp = document.getElementById("pl-new-name-input");
+  if (inp) inp.value = "";
+  try {
+    const res = await fetch("/api/playlists");
+    if (res.ok) {
+      const d = await res.json();
+      playlistsCache = d.playlists || [];
+    }
+  } catch (_) {}
+  _renderPlaylistPickerList();
+  document.getElementById("playlist-picker-modal")?.classList.add("open");
+}
+
+function _renderPlaylistPickerList() {
+  const listEl = document.getElementById("pl-picker-list");
+  if (!listEl) return;
+  if (!playlistsCache.length) {
+    listEl.innerHTML = "<div style='font-size:12.5px;color:var(--muted);padding:6px 0;'>Chưa có Playlist nào — tạo nhanh ngay bên dưới nhé!</div>";
+    return;
+  }
+  listEl.innerHTML = "";
+  playlistsCache.forEach((pl) => {
+    const has = (pl.songs || []).includes(_pickerTargetVid);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = has ? "active" : "";
+    btn.style.cssText = "display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;padding:9px 11px;";
+    btn.innerHTML = `<span>${escapeHtml(pl.icon || "🎵")} ${escapeHtml(pl.name)} <small style="opacity:0.65;">(${(pl.songs || []).length})</small></span><span>${has ? "✅ Đã có" : "＋ Thêm"}</span>`;
+    btn.onclick = () => toggleSongInPlaylist(pl.id);
+    listEl.appendChild(btn);
+  });
+}
+
+async function toggleSongInPlaylist(pid) {
+  if (!_pickerTargetVid) return;
+  try {
+    const res = await fetch(`/api/playlists/${encodeURIComponent(pid)}/songs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ video_id: _pickerTargetVid, action: "toggle" }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Lỗi cập nhật playlist");
+    const idx = playlistsCache.findIndex(p => p.id === pid);
+    if (idx !== -1) playlistsCache[idx] = data.playlist;
+    _renderPlaylistPickerList();
+    renderPlaylistTabs();
+    if (activeLibraryView === `pl:${pid}`) renderLibraryList(false);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+async function createPlaylistQuickFromPicker() {
+  const inp = document.getElementById("pl-new-name-input");
+  const name = (inp?.value || "").trim();
+  if (!name) return;
+  try {
+    const res = await fetch("/api/playlists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, icon: "🎵" }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không tạo được playlist");
+    playlistsCache.push(data.playlist);
+    if (inp) inp.value = "";
+    if (_pickerTargetVid) {
+      await toggleSongInPlaylist(data.playlist.id);
+    } else {
+      _renderPlaylistPickerList();
+      renderPlaylistTabs();
+    }
+    showToast(`✅ Đã tạo Playlist "${data.playlist.name}"!`);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+async function playActivePlaylist() {
+  if (!activeLibraryView.startsWith("pl:")) return;
+  const pid = activeLibraryView.slice(3);
+  const pl = playlistsCache.find(p => p.id === pid);
+  if (!pl || !(pl.songs || []).length) {
+    showToast("Playlist đang trống!");
+    return;
+  }
+  closePanel();
+  let added = 0;
+  for (const vid of pl.songs) {
+    try {
+      const st = await (await fetch(`/api/status/${encodeURIComponent(vid)}`)).json();
+      if (st.data) {
+        enqueueSong({
+          video_id: vid,
+          title: st.data.title,
+          artist: st.data.artist,
+          thumbnail: `/api/thumb/${vid}`,
+          data: st.data,
+        }, added === 0);
+        added++;
+      }
+    } catch (_) {}
+  }
+  if (added > 0) showToast(`▶ Đã nạp ${added} bài từ "${pl.name}" vào hàng chờ!`);
+}
+
+async function renameActivePlaylist() {
+  if (!activeLibraryView.startsWith("pl:")) return;
+  const pid = activeLibraryView.slice(3);
+  const pl = playlistsCache.find(p => p.id === pid);
+  if (!pl) return;
+  const name = prompt("Đổi tên Playlist:", pl.name);
+  if (!name || !name.trim()) return;
+  try {
+    const res = await fetch("/api/playlists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: pid, name: name.trim(), icon: pl.icon || "🎵" }),
+    });
+    const data = await res.json();
+    if (res.ok && data.playlist) {
+      const idx = playlistsCache.findIndex(p => p.id === pid);
+      if (idx !== -1) playlistsCache[idx] = data.playlist;
+      renderPlaylistTabs();
+      showToast(`✏️ Đã đổi tên thành "${data.playlist.name}"`);
+    }
+  } catch (_) {}
+}
+
+async function deleteActivePlaylist() {
+  if (!activeLibraryView.startsWith("pl:")) return;
+  const pid = activeLibraryView.slice(3);
+  const pl = playlistsCache.find(p => p.id === pid);
+  if (!pl) return;
+  if (!confirm(`Xóa Playlist "${pl.name}"? (Các bài hát trong Thư viện vẫn giữ nguyên)`)) return;
+  try {
+    await fetch(`/api/playlists/${encodeURIComponent(pid)}`, { method: "DELETE" });
+    playlistsCache = playlistsCache.filter(p => p.id !== pid);
+    selectLibraryView("all");
+    showToast(`🗑️ Đã xóa Playlist "${pl.name}"`);
+  } catch (_) {}
+}
+
+// ================= GÕ NHỊP CHỈNH LỜI NHANH (TAP-TO-SYNC) =================
+let tapSyncActive = false;
+let _tapSyncLines = [];
+let _tapSyncTimes = [];
+let _tapSyncIdx = 0;
+let _tapSyncTimer = null;
+
+function _fmtLrcTimestamp(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  const rem = s - m * 60;
+  return `[${String(m).padStart(2, "0")}:${rem.toFixed(2).padStart(5, "0")}]`;
+}
+
+function _extractPlainLinesForTapSync(rawText) {
+  const txt = String(rawText || "").trim();
+  if (!txt) return [];
+  if (txt.includes("<tt") && txt.includes("<p")) {
+    const doc = new DOMParser().parseFromString(txt, "text/xml");
+    const ps = Array.from(doc.querySelectorAll("p"));
+    return ps.map(p => (p.textContent || "").replace(/\s+/g, " ").trim()).filter(Boolean);
+  }
+  return txt
+    .split(/\r?\n/)
+    .map(l => l.replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g, "").replace(/<\d{1,2}:\d{2}(?:\.\d{1,3})?>/g, "").trim())
+    .filter(l => l && !/^\[(ti|ar|al|by|offset|length):/i.test(l));
+}
+
+function _renderTapSyncUI() {
+  const meta = document.getElementById("tap-sync-meta");
+  const prevEl = document.getElementById("tap-line-prev");
+  const curEl = document.getElementById("tap-line-cur");
+  const nextEl = document.getElementById("tap-line-next");
+  if (!curEl) return;
+
+  const total = _tapSyncLines.length;
+  const tNow = _fmtLrcTimestamp(audio.currentTime || 0);
+  if (meta) {
+    meta.textContent = _tapSyncIdx < total
+      ? `Câu ${_tapSyncIdx + 1} / ${total} • ${tNow}`
+      : `✅ Đã gõ xong ${total}/${total} câu! Bấm "Áp dụng vào lời"`;
+  }
+  if (prevEl) {
+    prevEl.textContent = _tapSyncIdx > 0
+      ? `${_fmtLrcTimestamp(_tapSyncTimes[_tapSyncIdx - 1] || 0)} ${_tapSyncLines[_tapSyncIdx - 1]}`
+      : "";
+  }
+  if (curEl) {
+    curEl.textContent = _tapSyncIdx < total
+      ? _tapSyncLines[_tapSyncIdx]
+      : "🎉 Hoàn tất toàn bộ câu hát! Hãy bấm ✅ Áp dụng vào lời.";
+  }
+  if (nextEl) {
+    nextEl.textContent = (_tapSyncIdx + 1) < total ? `Tiếp: ${_tapSyncLines[_tapSyncIdx + 1]}` : "";
+  }
+}
+
+function toggleTapSyncPanel() {
+  if (tapSyncActive) {
+    closeTapSyncPanel();
+    return;
+  }
+  const ta = document.getElementById("lyrics-textarea");
+  const lines = _extractPlainLinesForTapSync(ta?.value || "");
+  if (!lines.length) {
+    showToast("⚠️ Vui lòng dán hoặc tìm lời bài hát vào ô bên dưới trước khi gõ nhịp.");
+    return;
+  }
+  _tapSyncLines = lines;
+  _tapSyncTimes = new Array(lines.length).fill(null);
+  _tapSyncIdx = 0;
+  tapSyncActive = true;
+  const panel = document.getElementById("tap-sync-panel");
+  if (panel) panel.style.display = "flex";
+  _renderTapSyncUI();
+  clearInterval(_tapSyncTimer);
+  _tapSyncTimer = setInterval(_renderTapSyncUI, 120);
+  if (audio.paused && audio.src) {
+    togglePlay();
+  }
+  showToast("🥁 Chế độ Gõ nhịp đã bật! Bấm Space hoặc nút đỏ mỗi khi ca sĩ bắt đầu câu hát.");
+}
+
+function closeTapSyncPanel() {
+  tapSyncActive = false;
+  clearInterval(_tapSyncTimer);
+  _tapSyncTimer = null;
+  const panel = document.getElementById("tap-sync-panel");
+  if (panel) panel.style.display = "none";
+}
+
+function tapSyncStampCurrent() {
+  if (!tapSyncActive || _tapSyncIdx >= _tapSyncLines.length) return;
+  _tapSyncTimes[_tapSyncIdx] = Math.max(0, audio.currentTime || 0);
+  _tapSyncIdx++;
+  _renderTapSyncUI();
+}
+
+function tapSyncStepBack() {
+  if (!tapSyncActive || _tapSyncIdx <= 0) return;
+  _tapSyncIdx--;
+  const prevT = _tapSyncIdx > 0 ? (_tapSyncTimes[_tapSyncIdx - 1] || 0) : 0;
+  if (audio.src) {
+    audio.currentTime = Math.max(0, prevT - 1.5);
+    syncVocalNow(!audio.paused);
+  }
+  _renderTapSyncUI();
+}
+
+function tapSyncRewindAudio() {
+  if (!audio.src) return;
+  audio.currentTime = Math.max(0, (audio.currentTime || 0) - 5);
+  syncVocalNow(!audio.paused);
+  _renderTapSyncUI();
+}
+
+function applyTapSyncToEditor() {
+  if (!_tapSyncLines.length) return;
+  let lastT = 0;
+  const out = _tapSyncLines.map((line, i) => {
+    const t = _tapSyncTimes[i] != null ? _tapSyncTimes[i] : (lastT + 3.0);
+    lastT = t;
+    return `${_fmtLrcTimestamp(t)} ${line}`;
+  });
+  const ta = document.getElementById("lyrics-textarea");
+  if (ta) ta.value = out.join("\n");
+  closeTapSyncPanel();
+  showToast("✅ Đã áp dụng mốc giờ Gõ nhịp vào ô lời — bấm 💾 Lưu & Áp dụng để lưu lại!");
+}
+
+// ================= CẬP NHẬT YOUTUBE COOKIES TRỰC TIẾP TRÊN WEB =================
+function handleCookiesFilePick(ev) {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const ta = document.getElementById("cookies-textarea");
+    if (ta) ta.value = String(reader.result || "");
+    showToast(`📂 Đã đọc "${file.name}" — bấm 💾 Lưu & Áp dụng Cookies để kích hoạt.`);
+  };
+  reader.readAsText(file);
+  ev.target.value = "";
+}
+
+async function saveRuntimeCookiesFromUI() {
+  const ta = document.getElementById("cookies-textarea");
+  const txt = (ta?.value || "").trim();
+  if (!txt) {
+    showToast("⚠️ Vui lòng chọn file cookies.txt hoặc dán nội dung cookies trước.");
+    return;
+  }
+  try {
+    const res = await fetch("/api/system/cookies", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cookies_text: txt }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không thể lưu cookies");
+    if (ta) ta.value = "";
+    showToast(data.message || "✅ Đã cập nhật cookies YouTube thành công!");
+    openHealthModal();
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
 }
 
 bootstrapApp();

@@ -449,6 +449,7 @@ def reseparate_song_pipeline(video_id: str) -> None:
         check_cancelled(video_id)
         cleanup_redundant_original(song_dir)
         enrich_meta_urls(song_dir, meta_data)
+        meta_data["updated_at"] = round(time.time(), 3)
         meta_file.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
         upload_song_async(video_id, "reseparate")
         jobs_status[video_id] = {"status": "done", "message": "Tách beat hoàn tất!", "data": meta_data}

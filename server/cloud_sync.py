@@ -9,10 +9,22 @@ import threading
 import time
 from pathlib import Path
 
-from server.config import CACHE_DIR, HF_DATASET_REPO, HF_TOKEN
+from server.config import (
+    CACHE_DIR,
+    CLOUD_MODE,
+    HF_DATASET_REPO,
+    HF_TOKEN,
+    SEP_CFG_FILE,
+    apply_runtime_cookies,
+)
 
 _SYNC_ALLOWED_FILES = ("meta.json", "thumb.jpg", "instrumental.mp3", "vocals.mp3", "original.mp3")
 _REMOTE_PREFIX = "songs_cache"
+_REMOTE_SEP_CFG_PATH = "config/separator_config.json"
+_REMOTE_COOKIES_PATH = "config/cookies.txt"
+_REMOTE_PLAYLISTS_PATH = "config/playlists.json"
+_MANIFEST_FILE = CACHE_DIR / ".cloud_sync_manifest.json"
+_LOCAL_PLAYLISTS_FILE = CACHE_DIR / ".playlists.json"
 
 _state_lock = threading.Lock()
 _sync_state: dict = {
@@ -48,6 +60,7 @@ def get_cloud_sync_status() -> dict:
             "repo": HF_DATASET_REPO,
             "syncing": _sync_state["syncing"],
             "last_sync_ok": _sync_state["last_sync_ok"],
+            "last_sync_at": _sync_state["last_sync_at"],
             "synced_songs": _sync_state["synced_songs"],
             "last_error": _sync_state["last_error"],
         }
@@ -63,6 +76,74 @@ def ensure_repo_exists() -> None:
         return
     api = _get_hf_api()
     api.create_repo(repo_id=HF_DATASET_REPO, repo_type="dataset", private=True, exist_ok=True)
+
+
+def _load_manifest() -> dict:
+    if _MANIFEST_FILE.exists():
+        try:
+            d = json.loads(_MANIFEST_FILE.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return {"blobs": {}, "songs": []}
+
+
+def _save_manifest(manifest: dict) -> None:
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _MANIFEST_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_MANIFEST_FILE)
+    except Exception:
+        pass
+
+
+def upload_remote_bytes(remote_path: str, data: bytes, commit_message: str) -> bool:
+    """Đẩy 1 file nhỏ (JSON/cookies/config) lên HF Private Dataset an toàn theo tuần tự."""
+    if not is_cloud_sync_enabled():
+        return False
+    with _upload_queue_lock:
+        try:
+            ensure_repo_exists()
+            api = _get_hf_api()
+            api.upload_file(
+                path_or_fileobj=data,
+                path_in_repo=remote_path,
+                repo_id=HF_DATASET_REPO,
+                repo_type="dataset",
+                commit_message=commit_message,
+            )
+            return True
+        except Exception as exc:
+            print(f"[CloudSync UploadFile Error] {remote_path}: {exc}", flush=True)
+            return False
+
+
+def upload_remote_bytes_async(remote_path: str, data: bytes, commit_message: str) -> None:
+    if not is_cloud_sync_enabled():
+        return
+    threading.Thread(
+        target=upload_remote_bytes, args=(remote_path, data, commit_message), daemon=True
+    ).start()
+
+
+def download_remote_bytes(remote_path: str) -> bytes | None:
+    """Tải nội dung 1 file từ HF Private Dataset (trả về None nếu không tồn tại)."""
+    if not is_cloud_sync_enabled():
+        return None
+    from huggingface_hub import hf_hub_download
+
+    try:
+        cached = hf_hub_download(
+            repo_id=HF_DATASET_REPO,
+            filename=remote_path,
+            repo_type="dataset",
+            token=HF_TOKEN,
+        )
+        return Path(cached).read_bytes()
+    except Exception:
+        return None
 
 
 def _download_single_remote_file(remote_path: str, dest_path: Path) -> bool:
@@ -88,8 +169,141 @@ def _download_single_remote_file(remote_path: str, dest_path: Path) -> bool:
     return False
 
 
+def _merge_remote_meta_file(remote_path: str, dest_path: Path) -> bool:
+    """Tải meta.json từ Cloud và chỉ ghi đè nếu local chưa có hoặc bản Cloud mới hơn (updated_at >= local)."""
+    raw = download_remote_bytes(remote_path)
+    if not raw:
+        return False
+    try:
+        remote_meta = json.loads(raw.decode("utf-8"))
+        if not isinstance(remote_meta, dict):
+            return False
+    except Exception:
+        return False
+
+    if dest_path.exists():
+        try:
+            local_meta = json.loads(dest_path.read_text(encoding="utf-8"))
+            local_ts = float(local_meta.get("updated_at") or 0.0)
+            remote_ts = float(remote_meta.get("updated_at") or 0.0)
+            # Chỉ giữ local nếu local thực sự mới hơn hẳn (> 1s)
+            if local_ts > remote_ts + 1.0:
+                return False
+        except Exception:
+            pass
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_path.with_suffix(".meta.tmp")
+    tmp.write_text(json.dumps(remote_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(dest_path)
+    return True
+
+
+def sync_sep_config_to_cloud(cfg: dict) -> None:
+    """Đẩy các tùy chọn chung trong separator_config.json lên HF Dataset (để Render ngủ dậy không bị reset)."""
+    if not is_cloud_sync_enabled():
+        return
+    payload = {
+        "karaoke_mode": cfg.get("karaoke_mode", "backing"),
+        "prefer_official_inst": bool(cfg.get("prefer_official_inst", True)),
+        "auto_align_lyrics": bool(cfg.get("auto_align_lyrics", True)),
+        "shop_autopilot": bool(cfg.get("shop_autopilot", True)),
+        "updated_at": float(cfg.get("updated_at") or time.time()),
+    }
+    upload_remote_bytes_async(
+        _REMOTE_SEP_CFG_PATH,
+        json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"),
+        "Sync shared separator config",
+    )
+
+
+def _pull_shared_sep_config() -> None:
+    raw = download_remote_bytes(_REMOTE_SEP_CFG_PATH)
+    if not raw:
+        return
+    try:
+        remote_cfg = json.loads(raw.decode("utf-8"))
+        if not isinstance(remote_cfg, dict):
+            return
+    except Exception:
+        return
+
+    local_cfg: dict = {}
+    if SEP_CFG_FILE.exists():
+        try:
+            local_cfg = json.loads(SEP_CFG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            local_cfg = {}
+
+    local_ts = float(local_cfg.get("updated_at") or 0.0)
+    remote_ts = float(remote_cfg.get("updated_at") or 0.0)
+    if local_cfg and local_ts > remote_ts + 1.0:
+        return
+
+    merged = dict(local_cfg)
+    for k in ("karaoke_mode", "prefer_official_inst", "auto_align_lyrics", "shop_autopilot", "updated_at"):
+        if k in remote_cfg:
+            merged[k] = remote_cfg[k]
+    try:
+        SEP_CFG_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def upload_cookies_to_cloud(cookies_text: str) -> None:
+    """Lưu cookies.txt vào kho HF Private Dataset để bản Cloud tự nạp lại sau khi restart."""
+    if not is_cloud_sync_enabled() or not cookies_text.strip():
+        return
+    upload_remote_bytes_async(
+        _REMOTE_COOKIES_PATH,
+        cookies_text.encode("utf-8"),
+        "Update YouTube runtime cookies",
+    )
+
+
+def _pull_runtime_cookies() -> None:
+    if not CLOUD_MODE:
+        return
+    raw = download_remote_bytes(_REMOTE_COOKIES_PATH)
+    if not raw:
+        return
+    try:
+        txt = raw.decode("utf-8", errors="ignore")
+        if txt.strip():
+            apply_runtime_cookies(txt)
+            print("[CloudSync] Restored YouTube cookies from HF Private Dataset.", flush=True)
+    except Exception:
+        pass
+
+
+def _pull_playlists() -> None:
+    raw = download_remote_bytes(_REMOTE_PLAYLISTS_PATH)
+    if not raw:
+        return
+    try:
+        remote_data = json.loads(raw.decode("utf-8"))
+        if not isinstance(remote_data, dict):
+            return
+    except Exception:
+        return
+
+    if _LOCAL_PLAYLISTS_FILE.exists():
+        try:
+            local_data = json.loads(_LOCAL_PLAYLISTS_FILE.read_text(encoding="utf-8"))
+            if float(local_data.get("updated_at") or 0.0) > float(remote_data.get("updated_at") or 0.0) + 1.0:
+                return
+        except Exception:
+            pass
+    try:
+        tmp = _LOCAL_PLAYLISTS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(remote_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(_LOCAL_PLAYLISTS_FILE)
+    except Exception:
+        pass
+
+
 def sync_metadata_from_cloud() -> dict:
-    """Lazy Sync lúc khởi động: chỉ tải nhanh meta.json & thumb.jpg để hiển thị đủ Thư viện ngay lập tức."""
+    """Đồng bộ 2 chiều thông minh: kéo bài mới, cập nhật meta/audio đã sửa ở máy khác, dọn bài đã xóa, đồng bộ config & playlist."""
     if not is_cloud_sync_enabled():
         return {"skipped": True}
 
@@ -102,11 +316,39 @@ def sync_metadata_from_cloud() -> dict:
     try:
         ensure_repo_exists()
         api = _get_hf_api()
-        all_files = api.list_repo_files(repo_id=HF_DATASET_REPO, repo_type="dataset")
+
+        manifest = _load_manifest()
+        prev_blobs: dict[str, str] = manifest.get("blobs") if isinstance(manifest.get("blobs"), dict) else {}
+        prev_songs: set[str] = set(manifest.get("songs") or [])
 
         by_song: dict[str, set[str]] = {}
-        to_download: list[tuple[str, Path]] = []
-        for fpath in all_files:
+        new_blobs: dict[str, str] = {}
+        meta_to_sync: list[tuple[str, Path]] = []
+        thumb_to_sync: list[tuple[str, Path]] = []
+        has_sep_cfg = False
+        has_cookies = False
+        has_playlists = False
+
+        # Dùng list_repo_tree 1 lần duy nhất để lấy cả danh sách file lẫn blob_id (SHA) phát hiện thay đổi!
+        for entry in api.list_repo_tree(repo_id=HF_DATASET_REPO, repo_type="dataset", recursive=True):
+            fpath = getattr(entry, "path", "") or ""
+            blob_id = getattr(entry, "blob_id", "") or ""
+            if not fpath or not blob_id:
+                continue
+
+            if fpath == _REMOTE_SEP_CFG_PATH:
+                has_sep_cfg = True
+                new_blobs[fpath] = blob_id
+                continue
+            if fpath == _REMOTE_COOKIES_PATH:
+                has_cookies = True
+                new_blobs[fpath] = blob_id
+                continue
+            if fpath == _REMOTE_PLAYLISTS_PATH:
+                has_playlists = True
+                new_blobs[fpath] = blob_id
+                continue
+
             if not fpath.startswith(f"{_REMOTE_PREFIX}/"):
                 continue
             parts = fpath.split("/")
@@ -115,26 +357,81 @@ def sync_metadata_from_cloud() -> dict:
             _, vid, fname = parts
             if not vid or vid.startswith("_") or fname not in _SYNC_ALLOWED_FILES:
                 continue
+
             by_song.setdefault(vid, set()).add(fname)
-            if fname in ("meta.json", "thumb.jpg"):
-                dest = CACHE_DIR / vid / fname
-                if not dest.exists() or dest.stat().st_size < 10:
-                    to_download.append((fpath, dest))
+            new_blobs[fpath] = blob_id
+            changed = prev_blobs.get(fpath) != blob_id
+            dest = CACHE_DIR / vid / fname
+
+            if fname == "meta.json":
+                if not dest.exists() or dest.stat().st_size < 10 or changed:
+                    meta_to_sync.append((fpath, dest))
+            elif fname == "thumb.jpg":
+                if not dest.exists() or dest.stat().st_size < 10 or changed:
+                    thumb_to_sync.append((fpath, dest))
+            elif fname in ("instrumental.mp3", "vocals.mp3", "original.mp3"):
+                # Nếu audio trên Cloud vừa bị thay đổi (tách beat lại ở thiết bị khác), xóa bản cũ trên đĩa để phát lại bản mới
+                if changed and prev_blobs.get(fpath) and dest.exists():
+                    try:
+                        dest.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+        # Dọn bài đã bị xóa ở thiết bị khác (chỉ xóa những bài từng có trong manifest trước đó)
+        removed_count = 0
+        for old_vid in prev_songs:
+            if old_vid not in by_song:
+                local_dir = CACHE_DIR / old_vid
+                if local_dir.exists() and local_dir.is_dir():
+                    try:
+                        meta_f = local_dir / "meta.json"
+                        if meta_f.exists() and (time.time() - meta_f.stat().st_mtime) < 60:
+                            continue
+                        shutil.rmtree(local_dir, ignore_errors=True)
+                        removed_count += 1
+                    except Exception:
+                        pass
 
         _remote_song_files.clear()
         _remote_song_files.update(by_song)
 
-        if to_download:
+        updated_meta_count = 0
+        if meta_to_sync:
             with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-                list(pool.map(lambda pair: _download_single_remote_file(pair[0], pair[1]), to_download))
+                results = list(pool.map(lambda pair: _merge_remote_meta_file(pair[0], pair[1]), meta_to_sync))
+                updated_meta_count = sum(1 for r in results if r)
+
+        if thumb_to_sync:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(lambda pair: _download_single_remote_file(pair[0], pair[1]), thumb_to_sync))
+
+        # Đồng bộ cấu hình chung, cookies & playlist nếu thay đổi hoặc chưa có
+        if has_sep_cfg and (not SEP_CFG_FILE.exists() or prev_blobs.get(_REMOTE_SEP_CFG_PATH) != new_blobs.get(_REMOTE_SEP_CFG_PATH)):
+            _pull_shared_sep_config()
+        if has_cookies and (CLOUD_MODE and prev_blobs.get(_REMOTE_COOKIES_PATH) != new_blobs.get(_REMOTE_COOKIES_PATH)):
+            _pull_runtime_cookies()
+        if has_playlists and (not _LOCAL_PLAYLISTS_FILE.exists() or prev_blobs.get(_REMOTE_PLAYLISTS_PATH) != new_blobs.get(_REMOTE_PLAYLISTS_PATH)):
+            _pull_playlists()
+
+        _save_manifest({"blobs": new_blobs, "songs": sorted(by_song.keys()), "synced_at": time.time()})
 
         with _state_lock:
             _sync_state["last_sync_at"] = time.time()
             _sync_state["last_sync_ok"] = True
             _sync_state["synced_songs"] = len(by_song)
             _sync_state["last_error"] = ""
-        print(f"[CloudSync Startup OK] {len(by_song)} songs indexed, {len(to_download)} metadata/thumb files fetched.", flush=True)
-        return {"ok": True, "songs": len(by_song), "downloaded": len(to_download)}
+        print(
+            f"[CloudSync 2-Way OK] {len(by_song)} songs indexed, "
+            f"{updated_meta_count} meta updated, {len(thumb_to_sync)} thumbs, {removed_count} deleted.",
+            flush=True,
+        )
+        return {
+            "ok": True,
+            "songs": len(by_song),
+            "downloaded": updated_meta_count + len(thumb_to_sync),
+            "updated_meta": updated_meta_count,
+            "removed": removed_count,
+        }
     except Exception as exc:
         print(f"[CloudSync Startup Error]: {exc}", flush=True)
         with _state_lock:
@@ -202,12 +499,22 @@ def ensure_song_audio_local(video_id: str) -> None:
 
 
 def upload_song_sync(video_id: str, reason: str = "update") -> bool:
-    """Đẩy gọn 1 thư mục bài hát lên HF Private Dataset trong 1 commit duy nhất."""
+    """Đẩy gọn 1 thư mục bài hát lên HF Private Dataset trong 1 commit duy nhất (tự gắn updated_at)."""
     if not is_cloud_sync_enabled():
         return False
     song_dir = CACHE_DIR / video_id
-    if not song_dir.exists() or not (song_dir / "meta.json").exists():
+    meta_file = song_dir / "meta.json"
+    if not song_dir.exists() or not meta_file.exists():
         return False
+
+    # Đảm bảo meta.json luôn có mốc updated_at mới nhất trước khi đẩy lên Cloud
+    try:
+        meta_obj = json.loads(meta_file.read_text(encoding="utf-8"))
+        if isinstance(meta_obj, dict) and not meta_obj.get("updated_at"):
+            meta_obj["updated_at"] = round(time.time(), 3)
+            meta_file.write_text(json.dumps(meta_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
     with _upload_queue_lock:
         try:
@@ -223,6 +530,11 @@ def upload_song_sync(video_id: str, reason: str = "update") -> bool:
             )
             present = {fn for fn in _SYNC_ALLOWED_FILES if (song_dir / fn).exists()}
             _remote_song_files[video_id] = present
+            manifest = _load_manifest()
+            songs_set = set(manifest.get("songs") or [])
+            songs_set.add(video_id)
+            manifest["songs"] = sorted(songs_set)
+            _save_manifest(manifest)
             with _state_lock:
                 _sync_state["synced_songs"] = max(_sync_state["synced_songs"], len(_remote_song_files))
                 _sync_state["last_sync_ok"] = True
@@ -256,6 +568,9 @@ def delete_song_async(video_id: str) -> None:
                     commit_message=f"Delete {video_id}",
                 )
                 _remote_song_files.pop(video_id, None)
+                manifest = _load_manifest()
+                manifest["songs"] = [s for s in (manifest.get("songs") or []) if s != video_id]
+                _save_manifest(manifest)
                 print(f"[CloudSync Delete OK] {video_id}", flush=True)
             except Exception as exc:
                 print(f"[CloudSync Delete Warning] {video_id}: {exc}", flush=True)

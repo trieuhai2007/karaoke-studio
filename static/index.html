@@ -37,11 +37,13 @@
     <button id="btn-library" onclick="openLibrary(true)">📚 Thư viện</button>
     <button id="btn-queue" onclick="openQueuePanel(true)">🎶 Hàng chờ (0)</button>
     <button id="btn-fullscreen" onclick="toggleFullscreen()" title="Toàn màn hình (Phím F)">⛶</button>
+    <button id="btn-shop-badge" class="shop-badge-btn" onclick="openShopInboxModal()" title="Yêu cầu làm lời chạy chữ từ bản Web" style="display:none;">📩 <span id="shop-badge-count">0</span></button>
     <div class="menu-wrap">
       <button id="btn-menu" onclick="toggleMoreMenu(event)" title="Thêm tùy chọn">☰</button>
       <div id="more-menu">
         <div class="menu-section-title">🎤 Trải nghiệm hát</div>
         <button id="btn-edit-lyrics" onclick="closeMoreMenu(); openLyricsModal();" disabled>📝 Chỉnh / Nhập lời</button>
+        <button id="btn-autoplay" onclick="toggleAutoplay()">🔁 Tự phát tiếp (Autoplay): Tắt</button>
         <button id="btn-roman" class="active" onclick="toggleRomanization()">🔤 Phiên âm KR/JP: Bật</button>
         <button id="btn-webgl" class="active" onclick="toggleWebGL()">✨ Nền động: Bật</button>
         <button id="btn-lite-mode" onclick="toggleLiteMode()" title="Giảm hiệu ứng blur/WebGL/60fps để chạy siêu mượt trên máy cấu hình nhẹ hoặc điện thoại">⚡ Chế độ nhẹ: Tắt</button>
@@ -92,6 +94,7 @@
 
         <div class="menu-divider"></div>
         <div class="menu-section-title">⚙️ Hệ thống</div>
+        <button id="btn-menu-shop-inbox" onclick="closeMoreMenu(); openShopInboxModal();">📩 Yêu cầu làm lời chạy chữ</button>
         <button onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
         <button onclick="closeMoreMenu(); configureSeparator();" title="Chọn Local Mac GPU hoặc MVSep">☁️ Bộ tách beat</button>
         <button onclick="closeMoreMenu(); openHealthModal();">🩺 Kiểm tra hệ thống</button>
@@ -113,6 +116,11 @@
     <div id="stage">
       <div id="status-banner"></div>
       <div id="up-next-banner"></div>
+      <div id="shop-nudge-banner">
+        <span class="shop-nudge-txt">💬 Không thấy chạy chữ rồi kìa!</span>
+        <button type="button" class="primary shop-nudge-cta" onclick="openShopRequestModal()">🙋 Nhắc chủ shop làm lời</button>
+        <button type="button" class="icon-btn" onclick="dismissShopNudge()" title="Đóng">✕</button>
+      </div>
       <div id="vocal-countdown" aria-live="polite">
         <span class="cd-label">Chuẩn bị hát</span>
         <div class="cd-dots">
@@ -148,8 +156,10 @@
       </div>
       <div id="panel-filter" class="panel-filter">
         <input id="library-filter-input" type="text" placeholder="Lọc theo tên bài hát hoặc ca sĩ..." oninput="renderLibraryList()" />
-        <div id="library-toolbar" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
-          <button type="button" id="btn-lib-fav" onclick="toggleLibraryFavFilter()">❤️ Yêu thích</button>
+        <div id="playlist-tabs-bar" class="playlist-tabs-bar"></div>
+        <div id="playlist-active-bar" class="playlist-active-bar" style="display:none;"></div>
+        <div id="library-toolbar" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+          <button type="button" id="btn-lib-fav" onclick="toggleLibraryFavFilter()" style="display:none;">❤️ Yêu thích</button>
           <button type="button" onclick="playAllFavorites()" title="Thêm tất cả bài yêu thích vào hàng chờ">▶ Hát tủ</button>
           <button type="button" onclick="auditLibraryMissing()">🔍 Kiểm tra file</button>
           <button type="button" onclick="triggerImportAudio()">📥 Import nhạc</button>
@@ -221,8 +231,34 @@
         <input id="lyrics-file-input" type="file" accept=".ttml,.xml,.lrc,.txt,.json" style="display:none" onchange="handleLyricsFile(event)" />
         <button onclick="document.getElementById('lyrics-file-input').click()">📂 Chọn file .ttml / .lrc</button>
         <button id="btn-auto-align" class="primary" onclick="autoAlignLyricsAI()" title="Dùng AI (MMS_FA) căn lời từng dòng / văn bản thường thành Word-by-Word chuẩn khớp vocals.mp3">✨ Tự đồng bộ từng chữ (AI)</button>
+        <button id="btn-tap-sync-toggle" onclick="toggleTapSyncPanel()" title="Vừa nghe nhạc vừa bấm Space / chạm màn hình để gán giờ từng câu siêu nhanh">🥁 Gõ nhịp (Tap-to-Sync)</button>
         <button id="btn-restore-lrc" onclick="restoreOriginalLyrics()" style="display:none;" title="Quay về bản lời LRC gốc trước khi căn bằng AI">↩️ Về lời gốc</button>
         <button onclick="exportCurrentTTML()" title="Tải file .ttml để mở hoặc tinh chỉnh thêm trong amll-ttml-tool">⬇️ Xuất .ttml</button>
+      </div>
+      <div id="tap-sync-panel" class="tap-sync-panel" style="display:none;">
+        <div class="tap-sync-top">
+          <strong style="font-size:13px;">🥁 Chế độ Gõ nhịp nhanh (Tap-to-Sync)</strong>
+          <span id="tap-sync-meta" style="font-size:12px;color:var(--muted);">Câu 1 / 0 • 0:00.00</span>
+        </div>
+        <div class="tap-sync-preview">
+          <div id="tap-line-prev" class="tap-line prev"></div>
+          <div id="tap-line-cur" class="tap-line current">Chưa có dòng lời nào để gõ nhịp</div>
+          <div id="tap-line-next" class="tap-line next"></div>
+        </div>
+        <div class="tap-sync-actions">
+          <button type="button" class="primary tap-beat-btn" onclick="tapSyncStampCurrent()">🥁 CHẠM / BẤM SPACE ĐỂ GÁN NHỊP CÂU NÀY</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:space-between;align-items:center;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" onclick="tapSyncStepBack()">↩️ Lùi 1 câu</button>
+            <button type="button" onclick="tapSyncRewindAudio()">⏪ Nhạc -5s</button>
+            <button type="button" id="btn-tap-play" onclick="togglePlay()">▶/⏸ Nhạc</button>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" onclick="closeTapSyncPanel()">Đóng</button>
+            <button type="button" class="primary" onclick="applyTapSyncToEditor()">✅ Áp dụng vào lời</button>
+          </div>
+        </div>
       </div>
       <textarea id="lyrics-textarea" placeholder="Dán nội dung file .ttml hoặc .lrc tại đây..."></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;">
@@ -336,6 +372,18 @@
         <button onclick="closeHealthModal()" style="padding:4px 10px;">✕</button>
       </div>
       <div id="health-body" style="display:flex;flex-direction:column;gap:8px;font-size:13px;">Đang kiểm tra...</div>
+      <details id="cookies-update-box" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.045);border:1px solid var(--glass-border);font-size:12px;">
+        <summary style="cursor:pointer;font-weight:700;color:#fff;">🍪 Cập nhật YouTube Cookies nhanh (không cần chỉnh Render)</summary>
+        <div style="display:flex;flex-direction:column;gap:7px;margin-top:8px;">
+          <div style="color:var(--muted);line-height:1.4;">Chọn file <code>cookies.txt</code> xuất từ trình duyệt (hoặc dán nội dung vào ô dưới) — tự áp dụng ngay & đồng bộ lên kho riêng Hugging Face.</div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <input id="cookies-file-input" type="file" accept=".txt" style="display:none;" onchange="handleCookiesFilePick(event)" />
+            <button type="button" onclick="document.getElementById('cookies-file-input').click()">📂 Chọn file cookies.txt</button>
+            <button type="button" class="primary" onclick="saveRuntimeCookiesFromUI()">💾 Lưu & Áp dụng Cookies</button>
+          </div>
+          <textarea id="cookies-textarea" class="modal-input" style="min-height:74px;font-family:monospace;font-size:11px;resize:vertical;" placeholder="# Netscape HTTP Cookie File..."></textarea>
+        </div>
+      </details>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap;">
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button id="btn-update-ytdlp" onclick="triggerUpdateYtdlp()">⬆️ Cập nhật yt-dlp</button>
@@ -519,6 +567,70 @@
           <button type="button" id="wiz-btn-next" class="primary" onclick="wizardStepDelta(1)">Tiếp tục →</button>
           <button type="button" id="wiz-btn-finish" class="primary" onclick="finishSetupWizard()" style="display:none;">🎉 Lưu & Bắt đầu hát</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Nhắc chủ shop làm lời chạy chữ -->
+  <div id="shop-req-modal" class="modal-backdrop">
+    <div class="modal-box narrow">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="font-size:16px;">🙋 Nhắc chủ shop làm lời chạy chữ</strong>
+        <button onclick="closeShopRequestModal()" style="padding:4px 10px;">✕</button>
+      </div>
+      <div id="shop-req-song-label" style="font-size:13px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid var(--glass-border);"></div>
+      <div style="font-size:12px;color:var(--muted);line-height:1.45;">
+        Bài này hiện chỉ có lời từng dòng. Gửi yêu cầu về máy Mac của chủ shop (kèm thông báo Discord) để AI tự căn khớp từng chữ siêu mượt nhé!
+      </div>
+      <div class="shop-preset-chips">
+        <button type="button" class="chip-btn" onclick="pickShopNotePreset('🔥 Bài này điệp khúc cháy quá, làm gấp giúp tui nha chủ shop!')">🔥 Gấp nha chủ shop</button>
+        <button type="button" class="chip-btn" onclick="pickShopNotePreset('🎤 Bài tủ của tui đó, nhờ chủ shop căn chạy từng chữ nha!')">🎤 Bài tủ của tui</button>
+        <button type="button" class="chip-btn" onclick="pickShopNotePreset('💖 Cảm ơn chủ shop trước nha!')">💖 Cảm ơn chủ shop</button>
+      </div>
+      <input id="shop-req-note" class="modal-input" type="text" maxlength="250" placeholder="Lời nhắn vui cho chủ shop (không bắt buộc)..." />
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button onclick="closeShopRequestModal()">Hủy</button>
+        <button id="btn-submit-shop-req" class="primary" onclick="submitShopRequestNow()">📨 Gửi cho chủ shop</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Hộp thư Yêu cầu làm lời (Chủ shop Mac + Autopilot) -->
+  <div id="shop-inbox-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:16px;">📩 Hộp thư Yêu cầu làm lời chạy chữ</strong>
+        <div style="display:flex;gap:6px;">
+          <button onclick="loadShopInbox(true)">🔄 Làm mới</button>
+          <button onclick="closeShopInboxModal()" style="padding:4px 10px;">✕</button>
+        </div>
+      </div>
+      <div id="shop-inbox-controls" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 11px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid var(--glass-border);font-size:12.5px;">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input id="shop-autopilot-cb" type="checkbox" checked onchange="toggleShopAutopilot(this.checked)" style="accent-color:var(--accent);cursor:pointer;" />
+          <span><strong>🤖 Autopilot trên Mac:</strong> Tự xử lý khi mở app</span>
+        </label>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="shop-discord-status" style="font-size:11.5px;color:var(--muted);"></span>
+          <button id="btn-shop-process-all" class="primary" onclick="processShopRequestsNow('')">✨ Làm tất cả ngay</button>
+        </div>
+      </div>
+      <div id="shop-inbox-list" style="display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow-y:auto;">Đang tải...</div>
+    </div>
+  </div>
+
+  <!-- Modal: Chọn / Tạo Playlist cho bài hát -->
+  <div id="playlist-picker-modal" class="modal-backdrop">
+    <div class="modal-box narrow">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="font-size:15px;">📂 Thêm vào Playlist</strong>
+        <button onclick="closePlaylistPickerModal()" style="padding:4px 10px;">✕</button>
+      </div>
+      <div id="pl-picker-song-name" style="font-size:12.5px;color:var(--muted);"></div>
+      <div id="pl-picker-list" style="display:flex;flex-direction:column;gap:6px;max-height:40vh;overflow-y:auto;"></div>
+      <div style="display:flex;gap:6px;margin-top:4px;">
+        <input id="pl-new-name-input" class="modal-input" style="flex:1;" type="text" maxlength="40" placeholder="Tên playlist mới (VD: Nhạc chill, Ballad)..." />
+        <button class="primary" onclick="createPlaylistQuickFromPicker()">＋ Tạo</button>
       </div>
     </div>
   </div>

@@ -48,6 +48,7 @@ from server.cloud_sync import (
     ensure_song_file_local,
     sync_metadata_async,
     sync_metadata_from_cloud,
+    upload_cookies_to_cloud,
     upload_song_async,
 )
 from server.auth import (
@@ -70,6 +71,7 @@ from server.config import (
     STATIC_DIR,
     THUMBS_DIR,
     YDL_BASE_OPTS,
+    apply_runtime_cookies,
     cancelled_jobs,
     check_cancelled,
     extract_video_id_from_url,
@@ -105,6 +107,20 @@ from server.separator import (
     save_sep_config,
     start_local_ai_install,
 )
+from server.playlists import (
+    create_or_rename_playlist,
+    delete_playlist,
+    get_playlists_and_history,
+    record_play_history,
+    update_playlist_song,
+)
+from server.shop_requests import (
+    delete_shop_request,
+    list_shop_requests,
+    start_shop_autopilot_loop,
+    submit_shop_request,
+    trigger_shop_requests_processing,
+)
 from server.ytmusic import (
     fetch_explore_audio_tracks,
     find_official_instrumental_candidates,
@@ -137,8 +153,9 @@ async def cloud_pin_auth_middleware(request: Request, call_next):
 
 @app.on_event("startup")
 def _on_startup_cloud_sync():
-    """Khởi động đồng bộ metadata (meta.json + thumb.jpg) từ HF Private Dataset nếu có cấu hình."""
+    """Khởi động đồng bộ 2 chiều từ HF Private Dataset & vòng lặp Mac Autopilot làm lời chạy chữ."""
     sync_metadata_async()
+    start_shop_autopilot_loop()
 
 
 @app.get("/cache/{video_id}/{filename}")
@@ -226,6 +243,42 @@ class SepConfigRequest(BaseModel):
 
 class PinLoginRequest(BaseModel):
     pin: str = ""
+
+
+class ShopRequestCreate(BaseModel):
+    video_id: str
+    title: str = ""
+    artist: str = ""
+    note: str = ""
+
+
+class ShopProcessRequest(BaseModel):
+    video_id: str = ""
+
+
+class ShopAutopilotRequest(BaseModel):
+    enabled: bool = True
+
+
+class PlaylistSaveRequest(BaseModel):
+    id: str = ""
+    name: str
+    icon: str = "🎵"
+
+
+class PlaylistSongRequest(BaseModel):
+    video_id: str
+    action: str = "toggle"
+
+
+class HistoryRecordRequest(BaseModel):
+    video_id: str
+    title: str = ""
+    artist: str = ""
+
+
+class UpdateCookiesRequest(BaseModel):
+    cookies_text: str = ""
 
 
 # ================= PIPELINE =================
@@ -992,6 +1045,7 @@ def toggle_favorite_song(video_id: str, req: UpdateFavoriteRequest | None = None
         data["favorite"] = bool(req.favorite)
     else:
         data["favorite"] = not bool(data.get("favorite", False))
+    data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     upload_song_async(vid, "favorite")
     return {"status": "ok", "video_id": vid, "favorite": data["favorite"]}
@@ -1083,6 +1137,7 @@ def update_song_meta(video_id: str, req: UpdateSongMetaRequest):
         data["title"] = req.title.strip()
     if req.artist.strip():
         data["artist"] = req.artist.strip()
+    data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     upload_song_async(vid, "meta")
     return {"status": "ok", "data": data}
@@ -1120,6 +1175,7 @@ def update_lyrics(video_id: str, req: UpdateLyricsRequest):
         data["lrc"] = req.lrc or ""
         data.pop("ttml", None)
 
+    data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)
     upload_song_async(vid, "lyrics")
@@ -1139,6 +1195,7 @@ def restore_original_lyrics(video_id: str):
         raise HTTPException(status_code=400, detail="Bài này không có bản lời LRC gốc dự phòng để khôi phục.")
     data["lrc"] = orig_lrc
     data.pop("ttml", None)
+    data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)
     upload_song_async(vid, "restore-lyrics")
@@ -1166,8 +1223,10 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
 
     data["lrc"] = found_lrc
     data.pop("ttml", None)
+    data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)
+    upload_song_async(vid, "refetch-lyrics")
     return {"status": "ok", "source": source, "is_word": is_word, "data": data}
 
 
@@ -1206,6 +1265,7 @@ def update_offset(video_id: str, req: UpdateOffsetRequest):
         raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
     data = json.loads(meta_file.read_text(encoding="utf-8"))
     data["offset_ms"] = int(req.offset_ms)
+    data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     upload_song_async(vid, "offset")
     return {"status": "ok", "offset_ms": data["offset_ms"]}
@@ -1219,6 +1279,7 @@ def update_pitch(video_id: str, req: UpdatePitchRequest):
         raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
     data = json.loads(meta_file.read_text(encoding="utf-8"))
     data["pitch"] = max(-6, min(6, int(req.pitch)))
+    data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     upload_song_async(vid, "pitch")
     return {"status": "ok", "pitch": data["pitch"]}
@@ -1324,8 +1385,114 @@ def update_ytdlp():
 
 @app.post("/api/system/cloud-sync")
 def trigger_cloud_sync():
-    """Đồng bộ lại metadata thư viện từ HF Private Dataset."""
+    """Đồng bộ 2 chiều metadata thư viện, cấu hình & playlist với HF Private Dataset."""
     return sync_metadata_from_cloud()
+
+
+@app.post("/api/system/cookies")
+def update_runtime_cookies(req: UpdateCookiesRequest):
+    """Cập nhật cookies.txt trực tiếp từ giao diện web & lưu vào HF Private Dataset (đã bảo vệ bởi PIN)."""
+    txt = (req.cookies_text or "").strip()
+    if len(txt) < 30 or ("\t" not in txt and "Netscape" not in txt):
+        raise HTTPException(
+            status_code=400,
+            detail="Nội dung không giống file cookies.txt chuẩn Netscape (cần xuất từ trình duyệt bằng tiện ích Get cookies.txt LOCALLY).",
+        )
+    saved_path = apply_runtime_cookies(txt + "\n")
+    upload_cookies_to_cloud(txt + "\n")
+    return {
+        "status": "ok",
+        "path": str(saved_path),
+        "bytes": len(txt.encode("utf-8")),
+        "message": "✅ Đã cập nhật cookies YouTube và tự động lưu lên kho riêng Cloud!",
+    }
+
+
+# ================= SHOP LYRICS REQUESTS (NHẮC CHỦ SHOP + AUTOPILOT + DISCORD) =================
+
+@app.get("/api/shop-requests")
+def api_list_shop_requests(refresh: bool = False):
+    return list_shop_requests(force_refresh=refresh)
+
+
+@app.post("/api/shop-requests")
+def api_submit_shop_request(req: ShopRequestCreate):
+    vid = _require_safe_id(req.video_id)
+    entry = submit_shop_request(vid, req.title, req.artist, req.note)
+    return {"status": "ok", "request": entry}
+
+
+@app.post("/api/shop-requests/process")
+def api_process_shop_requests(req: ShopProcessRequest | None = None):
+    vid = _require_safe_id(req.video_id) if (req and req.video_id.strip()) else ""
+    return trigger_shop_requests_processing(vid)
+
+
+@app.delete("/api/shop-requests/{video_id}")
+def api_delete_shop_request(video_id: str):
+    vid = _require_safe_id(video_id)
+    ok = delete_shop_request(vid)
+    return {"status": "ok" if ok else "not_found", "video_id": vid}
+
+
+@app.post("/api/shop-requests/autopilot")
+def api_toggle_shop_autopilot(req: ShopAutopilotRequest):
+    cur = load_sep_config()
+    cfg = save_sep_config(
+        cur["engine"],
+        cur["colab_url"],
+        cur["local_model"],
+        cur["karaoke_mode"],
+        cur["auto_align_lyrics"],
+        cur["prefer_official_inst"],
+        shop_autopilot=bool(req.enabled),
+    )
+    if cfg.get("shop_autopilot"):
+        start_shop_autopilot_loop()
+    return {"status": "ok", "autopilot_enabled": cfg.get("shop_autopilot", True)}
+
+
+# ================= PLAYLISTS & RECENT HISTORY =================
+
+@app.get("/api/playlists")
+def api_get_playlists():
+    return get_playlists_and_history()
+
+
+@app.post("/api/playlists")
+def api_save_playlist(req: PlaylistSaveRequest):
+    try:
+        pl = create_or_rename_playlist(req.name, req.icon, req.id)
+        return {"status": "ok", "playlist": pl}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.delete("/api/playlists/{playlist_id}")
+def api_delete_playlist(playlist_id: str):
+    ok = delete_playlist(playlist_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Không tìm thấy playlist.")
+    return {"status": "ok", "deleted": playlist_id}
+
+
+@app.post("/api/playlists/{playlist_id}/songs")
+def api_update_playlist_song(playlist_id: str, req: PlaylistSongRequest):
+    vid = _require_safe_id(req.video_id)
+    try:
+        res = update_playlist_song(playlist_id, vid, req.action)
+        return {"status": "ok", **res}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/history")
+def api_record_history(req: HistoryRecordRequest):
+    vid = _require_safe_id(req.video_id)
+    hist = record_play_history(vid, req.title, req.artist)
+    return {"status": "ok", "count": len(hist)}
 
 
 @app.post("/api/system/cleanup-storage")
