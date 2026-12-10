@@ -1,7 +1,7 @@
 fastapi>=0.115.0
 uvicorn>=0.32.0
 websockets>=14.0
-yt-dlp>=2025.1.1
+yt-dlp[default]>=2026.1.1
 requests>=2.32.0
 python-dotenv>=1.0.1
 python-multipart>=0.0.12

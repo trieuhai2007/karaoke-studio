@@ -356,9 +356,8 @@ def _ensure_downloaded_and_normalized(
             jobs_status[video_id] = {"status": "downloading", "message": "Đang trích xuất thông tin & tải nhạc từ YouTube..."}
 
         raw_audio_template = str(song_dir / "original.%(ext)s")
-        ydl_opts = {
-            **YDL_BASE_OPTS,
-            "format": "bestaudio*/best",
+        ydl_common = {
+            "format": "bestaudio*/best/18/140/251",
             "outtmpl": raw_audio_template,
             "noplaylist": True,
             "progress_hooks": [_ydl_progress_hook],
@@ -369,12 +368,46 @@ def _ensure_downloaded_and_normalized(
             }],
         }
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            raw_title = info.get("title", "Unknown Song")
-            uploader = info.get("artist") or info.get("uploader", "")
-            duration = int(info.get("duration") or 0)
-            yt_thumb = str(info.get("thumbnail") or "").strip()
+        ydl_attempts = [
+            {**YDL_BASE_OPTS, **ydl_common},
+            {
+                **{k: v for k, v in YDL_BASE_OPTS.items() if k != "cookiefile"},
+                "extractor_args": {
+                    "youtube": {
+                        "player_client": ["android_vr", "ios", "tv_embedded", "web"]
+                    }
+                },
+                **ydl_common,
+            },
+        ]
+
+        info = None
+        last_dl_err: Exception | None = None
+        for idx, attempt_opts in enumerate(ydl_attempts):
+            try:
+                if idx > 0 and update_status:
+                    check_cancelled(video_id)
+                    jobs_status[video_id] = {
+                        "status": "downloading",
+                        "message": "🔄 Thử lại tải nhạc YouTube qua luồng dự phòng (android_vr/ios)...",
+                    }
+                with yt_dlp.YoutubeDL(attempt_opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                break
+            except JobCancelledError:
+                raise
+            except Exception as dl_err:
+                last_dl_err = dl_err
+                print(f"[yt-dlp Attempt {idx + 1} Failed] {video_id}: {dl_err}", flush=True)
+                if idx == len(ydl_attempts) - 1:
+                    raise
+
+        if not info:
+            raise last_dl_err or Exception("Không thể tải thông tin bài hát từ YouTube.")
+        raw_title = info.get("title", "Unknown Song")
+        uploader = info.get("artist") or info.get("uploader", "")
+        duration = int(info.get("duration") or 0)
+        yt_thumb = str(info.get("thumbnail") or "").strip()
 
         if update_status:
             check_cancelled(video_id)
@@ -453,9 +486,8 @@ def _try_download_official_instrumental(
                 "engine": "official",
                 "message": f"💿 Đang tải ứng viên #{idx}: {cand.get('title', '')}...",
             }
-            ydl_opts = {
-                **YDL_BASE_OPTS,
-                "format": "bestaudio*/best",
+            cand_common = {
+                "format": "bestaudio*/best/18/140/251",
                 "outtmpl": str(song_dir / "inst_cand.%(ext)s"),
                 "noplaylist": True,
                 "progress_hooks": [_hook],
@@ -465,13 +497,30 @@ def _try_download_official_instrumental(
                     "preferredquality": "192",
                 }],
             }
-            try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    ydl.extract_info(cand["url"], download=True)
-            except JobCancelledError:
-                raise
-            except Exception as dl_err:
-                print(f"[Official Inst DL Skip] {cand.get('video_id')}: {dl_err}", flush=True)
+            cand_attempts = [
+                {**YDL_BASE_OPTS, **cand_common},
+                {
+                    **{k: v for k, v in YDL_BASE_OPTS.items() if k != "cookiefile"},
+                    "extractor_args": {
+                        "youtube": {
+                            "player_client": ["android_vr", "ios", "tv_embedded", "web"]
+                        }
+                    },
+                    **cand_common,
+                },
+            ]
+            dl_ok = False
+            for c_opts in cand_attempts:
+                try:
+                    with yt_dlp.YoutubeDL(c_opts) as ydl:
+                        ydl.extract_info(cand["url"], download=True)
+                    dl_ok = True
+                    break
+                except JobCancelledError:
+                    raise
+                except Exception as dl_err:
+                    print(f"[Official Inst DL Retry] {cand.get('video_id')}: {dl_err}", flush=True)
+            if not dl_ok:
                 continue
 
             check_cancelled(video_id)

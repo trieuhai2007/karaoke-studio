@@ -44,6 +44,8 @@ DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
 YDL_BASE_OPTS: dict = {
     "quiet": True,
     "no_warnings": True,
+    "js_runtimes": {"deno": {"path": None}, "node": {"path": None}},
+    "remote_components": ["ejs:github"],
     "extractor_args": {
         "youtube": {
             "player_client": ["tv", "web_safari", "mweb", "web"]
