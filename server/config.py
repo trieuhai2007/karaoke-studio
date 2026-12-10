@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import base64
+import os
+import re
+import threading
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+CLOUD_MODE = os.getenv("CLOUD_MODE", "0").strip().lower() in ("1", "true", "yes", "on")
+KARAOKE_PIN = os.getenv("KARAOKE_PIN", "").strip()
+AUTH_SALT = os.getenv("KARAOKE_AUTH_SALT", "karaoke-studio-v1").strip()
+
+CACHE_DIR = Path(os.getenv("KARAOKE_CACHE_DIR", str(BASE_DIR / "songs_cache"))).resolve()
+STATIC_DIR = BASE_DIR / "static"
+THUMBS_DIR = CACHE_DIR / "_thumbs"
+SEP_CFG_FILE = BASE_DIR / "separator_config.json"
+COOKIE_FILE = BASE_DIR / "cookies.txt"
+
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+STATIC_DIR.mkdir(exist_ok=True)
+THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+
+# Hỗ trợ nạp cookies.txt an toàn qua biến môi trường bí mật (Hugging Face Secrets) thay vì commit file
+_COOKIES_B64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
+if _COOKIES_B64:
+    try:
+        decoded_cookies = base64.b64decode(_COOKIES_B64).decode("utf-8")
+        if decoded_cookies.strip():
+            runtime_cookie = Path("/tmp/karaoke_yt_cookies.txt") if CLOUD_MODE else COOKIE_FILE
+            runtime_cookie.write_text(decoded_cookies, encoding="utf-8")
+            COOKIE_FILE = runtime_cookie
+    except Exception as _ce:
+        print(f"[Cookies B64 Warning]: {_ce}", flush=True)
+
+MVSEP_API_KEY = os.getenv("MVSEP_API_KEY", "").strip()
+HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
+HF_DATASET_REPO = os.getenv("HF_DATASET_REPO", "").strip()
+
+YDL_BASE_OPTS: dict = {
+    "quiet": True,
+    "no_warnings": True,
+    "extractor_args": {
+        "youtube": {
+            "player_client": ["tv", "web_safari", "mweb", "web"]
+        }
+    },
+    **({"cookiefile": str(COOKIE_FILE)} if COOKIE_FILE.exists() else {}),
+}
+
+AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".webm", ".opus"}
+
+local_lock = threading.Lock()
+mvsep_lock = threading.Lock()
+jobs_status: dict[str, dict] = {}
+cancelled_jobs: set[str] = set()
+
+
+class JobCancelledError(Exception):
+    """Raised when a user cancels an in-progress separation/download job."""
+
+
+def check_cancelled(video_id: str) -> None:
+    if video_id in cancelled_jobs:
+        raise JobCancelledError("Tác vụ đã bị người dùng hủy.")
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def validate_video_id(video_id: str) -> str:
+    """Validate video_id to prevent path traversal."""
+    vid = (video_id or "").strip()
+    if not vid or not _SAFE_ID_RE.match(vid) or vid.startswith("_"):
+        raise ValueError(f"ID bài hát không hợp lệ: {video_id!r}")
+    return vid
+
+
+def extract_video_id_from_url(url: str) -> str | None:
+    """Trích xuất nhanh video_id từ link YouTube / YouTube Music bằng regex."""
+    patterns = [
+        r"(?:v=|\/)([0-9A-Za-z_-]{11})(?:[&?\/#]|$)",
+        r"youtu\.be\/([0-9A-Za-z_-]{11})",
+        r"shorts\/([0-9A-Za-z_-]{11})",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, url)
+        if match:
+            return match.group(1)
+    return None

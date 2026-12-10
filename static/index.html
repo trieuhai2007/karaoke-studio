@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Karaoke Studio — Karaoke nhà nấu, không lo bể beat</title>
+  <link rel="icon" type="image/png" href="/static/icon.png" />
+  <link rel="apple-touch-icon" href="/static/icon.png" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <meta name="theme-color" content="#fa2d48" />
+  <link rel="stylesheet" href="/static/amll-bundle.css" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="bg-layer">
+    <div id="bg-fallback"></div>
+    <div id="bg-webgl"></div>
+  </div>
+  <div class="bg-dim"></div>
+  <div id="toast"></div>
+
+  <header>
+    <div class="search-box">
+      <input id="query-input" type="text" placeholder="Nhập từ khóa tìm kiếm hoặc dán link YouTube rồi nhấn Enter..." />
+      <button type="button" class="icon-paste-btn" onclick="pasteLinkToQueue()" title="Dán link YouTube/YT Music vào hàng chờ" aria-label="Dán link">📋</button>
+      <button type="button" id="btn-submit-query" class="primary icon-enter-btn" onclick="handleSearchOrUrl()" title="Enter: Tìm kiếm (từ khóa) hoặc Tách beat (link YouTube)" aria-label="Tìm hoặc tách beat">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 10 4 15 9 20"></polyline>
+          <path d="M20 4v7a4 4 0 0 1-4 4H4"></path>
+        </svg>
+      </button>
+    </div>
+    <button id="btn-explore" onclick="openExploreModal()">🧭 Khám phá</button>
+    <button id="btn-library" onclick="openLibrary(true)">📚 Thư viện</button>
+    <button id="btn-queue" onclick="openQueuePanel(true)">🎶 Hàng chờ (0)</button>
+    <button id="btn-fullscreen" onclick="toggleFullscreen()" title="Toàn màn hình (Phím F)">⛶</button>
+    <div class="menu-wrap">
+      <button id="btn-menu" onclick="toggleMoreMenu(event)" title="Thêm tùy chọn">☰</button>
+      <div id="more-menu">
+        <div class="menu-section-title">🎤 Trải nghiệm hát</div>
+        <button id="btn-edit-lyrics" onclick="closeMoreMenu(); openLyricsModal();" disabled>📝 Chỉnh / Nhập lời</button>
+        <button id="btn-roman" class="active" onclick="toggleRomanization()">🔤 Phiên âm KR/JP: Bật</button>
+        <button id="btn-webgl" class="active" onclick="toggleWebGL()">✨ Nền động: Bật</button>
+        <button id="btn-lite-mode" onclick="toggleLiteMode()" title="Giảm hiệu ứng blur/WebGL/60fps để chạy siêu mượt trên máy cấu hình nhẹ hoặc điện thoại">⚡ Chế độ nhẹ: Tắt</button>
+
+        <div class="menu-controls">
+          <div class="menu-ctrl-row">
+            <span class="menu-ctrl-label">⏱ Đồng bộ lời</span>
+            <div class="menu-ctrl-right">
+              <button type="button" class="mini-step-btn" onclick="adjustOffset(-250)" title="Sớm hơn 0.25s (Phím [)">−</button>
+              <select id="offset-select" class="menu-select compact" onchange="setOffsetFromSelect(this.value)" title="Độ lệch lời bài hát">
+                <option value="-2000">-2.00s</option>
+                <option value="-1000">-1.00s</option>
+                <option value="-500">-0.50s</option>
+                <option value="-250">-0.25s</option>
+                <option value="0" selected>0.00s</option>
+                <option value="250">+0.25s</option>
+                <option value="500">+0.50s</option>
+                <option value="1000">+1.00s</option>
+                <option value="2000">+2.00s</option>
+              </select>
+              <button type="button" class="mini-step-btn" onclick="adjustOffset(250)" title="Trễ hơn 0.25s (Phím ])">+</button>
+            </div>
+          </div>
+
+          <div class="menu-ctrl-row">
+            <span class="menu-ctrl-label">⏩ Tốc độ bài hát</span>
+            <select id="tempo-select" class="menu-select" onchange="setTempoFromSelect(this.value)" title="Tốc độ phát nhạc">
+              <option value="0.85">0.85x (Chậm)</option>
+              <option value="0.90">0.90x</option>
+              <option value="0.95">0.95x</option>
+              <option value="1.00" selected>1.00x (Chuẩn)</option>
+              <option value="1.05">1.05x</option>
+              <option value="1.10">1.10x</option>
+              <option value="1.15">1.15x (Nhanh)</option>
+            </select>
+          </div>
+
+          <div class="menu-ctrl-row">
+            <span class="menu-ctrl-label">🔠 Cỡ chữ lời</span>
+            <select id="font-size-select" class="menu-select" onchange="setLyricFontSize(this.value)" title="Kích thước chữ lời bài hát">
+              <option value="sm">Nhỏ</option>
+              <option value="md" selected>Vừa (Mặc định)</option>
+              <option value="lg">Lớn</option>
+              <option value="tv">Màn hình TV</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="menu-divider"></div>
+        <div class="menu-section-title">⚙️ Hệ thống</div>
+        <button onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
+        <button onclick="closeMoreMenu(); configureSeparator();" title="Chọn Local Mac GPU hoặc MVSep">☁️ Bộ tách beat</button>
+        <button onclick="closeMoreMenu(); openHealthModal();">🩺 Kiểm tra hệ thống</button>
+        <button onclick="closeMoreMenu(); openShortcutsModal();">⌨️ Phím tắt (?)</button>
+        <button id="btn-logout-pin" class="danger" onclick="closeMoreMenu(); logoutPinSession();" style="display:none;">🔒 Khóa phòng hát (PIN)</button>
+      </div>
+    </div>
+    <button id="btn-power" class="danger icon-power-btn" onclick="openShutdownModal()" title="Tắt Karaoke Studio & thoát" aria-label="Tắt ứng dụng">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2v10"></path>
+        <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+      </svg>
+    </button>
+  </header>
+
+  <div id="search-results-panel"></div>
+
+  <main>
+    <div id="stage">
+      <div id="status-banner"></div>
+      <div id="up-next-banner"></div>
+      <div id="vocal-countdown" aria-live="polite">
+        <span class="cd-label">Chuẩn bị hát</span>
+        <div class="cd-dots">
+          <span class="cd-dot" data-step="3"></span>
+          <span class="cd-dot" data-step="2"></span>
+          <span class="cd-dot" data-step="1"></span>
+        </div>
+        <span id="cd-num" class="cd-num">3</span>
+      </div>
+      <button type="button" id="skip-intro-btn" onclick="skipIntroNow()">⏭ Bỏ qua nhạc dạo</button>
+      <div id="amll-container"></div>
+      <div id="empty-state" class="idle-stage">
+        <div class="idle-orb">
+          <span class="idle-ring"></span>
+          <div class="eq-bars" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+        <h2>🎤 Karaoke Studio</h2>
+        <p style="max-width:520px;line-height:1.55;">Karaoke nhà nấu, không lo bể beat — tự tách nhạc nền chuẩn nét bằng AI cùng giao diện trình diễn đẹp, mượt mà từng câu chữ.</p>
+        <div class="idle-actions">
+          <button type="button" class="primary" onclick="openExploreModal()">🧭 Khám phá nhạc</button>
+          <button type="button" onclick="openLibrary()">📚 Mở Thư viện</button>
+          <button type="button" onclick="pasteLinkToQueue()">📋 Dán link nhanh</button>
+        </div>
+      </div>
+    </div>
+
+    <aside id="side-panel">
+      <div class="panel-header">
+        <span id="panel-title">Danh sách</span>
+        <button onclick="closePanel()">✕</button>
+      </div>
+      <div id="panel-filter" class="panel-filter">
+        <input id="library-filter-input" type="text" placeholder="Lọc theo tên bài hát hoặc ca sĩ..." oninput="renderLibraryList()" />
+        <div id="library-toolbar" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+          <button type="button" id="btn-lib-fav" onclick="toggleLibraryFavFilter()">❤️ Yêu thích</button>
+          <button type="button" onclick="playAllFavorites()" title="Thêm tất cả bài yêu thích vào hàng chờ">▶ Hát tủ</button>
+          <button type="button" onclick="auditLibraryMissing()">🔍 Kiểm tra file</button>
+          <button type="button" onclick="triggerImportAudio()">📥 Import nhạc</button>
+          <button type="button" onclick="normalizeLibraryAll()">🧹 Chuẩn hoá</button>
+          <input id="import-audio-input" type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.webm,.opus" style="display:none" onchange="handleImportAudioFile(event)" />
+        </div>
+      </div>
+      <div id="panel-list" class="panel-list"></div>
+    </aside>
+  </main>
+
+  <footer>
+    <div class="progress-row">
+      <span id="time-cur">0:00</span>
+      <input id="seek-bar" type="range" min="0" max="100" value="0" step="0.1" />
+      <span id="time-dur">0:00</span>
+    </div>
+    <div class="controls-row">
+      <div class="now-playing">
+        <img id="np-thumb" alt="cover" />
+        <div style="min-width:0">
+          <div id="np-title" class="song-title">Chưa chọn bài</div>
+          <div id="np-artist" class="song-sub">—</div>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <button id="btn-play" class="primary" onclick="togglePlay()">▶ Phát</button>
+        <button onclick="playNextInQueue()" title="Chuyển sang bài tiếp theo (Phím N)">⏭ Tiếp</button>
+
+        <div class="ctrl-pill" title="Đổi Tone nhạc (-6 đến +6 nửa cung)">
+          <span>🎹<span class="tone-word"> Tone</span></span>
+          <button type="button" onclick="adjustPitch(-1)">−</button>
+          <span id="pitch-label" onclick="resetPitch()" title="Bấm để về Tone gốc (0)" style="min-width:24px;text-align:center;cursor:pointer;font-weight:700;">0</span>
+          <button type="button" onclick="adjustPitch(1)">+</button>
+        </div>
+
+        <div id="vocal-popover-wrap" class="vocal-popover-wrap">
+          <button type="button" id="btn-vocal-toggle" onclick="toggleVocalPopover(event)" title="Âm lượng giọng ca sĩ gốc (Di chuột / Bấm để chỉnh • Phím ↑ / ↓)">
+            🎤 <span id="vocal-btn-pct">0%</span>
+          </button>
+          <div id="vocal-popover" class="vocal-popover" onclick="event.stopPropagation()">
+            <span id="vocal-pct" class="vocal-pop-pct">0%</span>
+            <div class="vocal-vslider-box">
+              <input id="vocal-slider" type="range" min="0" max="100" value="0" oninput="setVocalLevel(this.value)" />
+            </div>
+            <button type="button" class="vocal-pop-reset" onclick="setVocalLevel(0)" title="Tắt giọng ca sĩ">0%</button>
+          </div>
+        </div>
+        <button type="button" id="btn-guide-vocal" title="Nhấn giữ (hoặc giữ phím G) để nhắc giọng ca sĩ tức thời">✨ Nhắc giọng</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Modal: Chỉnh / Nhập lời -->
+  <div id="lyrics-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>Chỉnh sửa / Nhập lời bài hát (TTML & LRC)</strong>
+        <button onclick="closeLyricsModal()">✕</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="refetch-title" class="modal-input" style="flex:1;min-width:140px;" type="text" placeholder="Tên bài hát..." />
+        <input id="refetch-artist" class="modal-input" style="flex:1;min-width:120px;" type="text" placeholder="Ca sĩ..." />
+        <button id="btn-refetch" class="primary" onclick="refetchLyricsOnline()">🔍 Tìm lời online</button>
+      </div>
+      <div id="refetch-status" style="font-size:12px;color:var(--muted);display:none;"></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input id="lyrics-file-input" type="file" accept=".ttml,.xml,.lrc,.txt,.json" style="display:none" onchange="handleLyricsFile(event)" />
+        <button onclick="document.getElementById('lyrics-file-input').click()">📂 Chọn file .ttml / .lrc</button>
+        <button id="btn-auto-align" class="primary" onclick="autoAlignLyricsAI()" title="Dùng AI (MMS_FA) căn lời từng dòng / văn bản thường thành Word-by-Word chuẩn khớp vocals.mp3">✨ Tự đồng bộ từng chữ (AI)</button>
+        <button id="btn-restore-lrc" onclick="restoreOriginalLyrics()" style="display:none;" title="Quay về bản lời LRC gốc trước khi căn bằng AI">↩️ Về lời gốc</button>
+        <button onclick="exportCurrentTTML()" title="Tải file .ttml để mở hoặc tinh chỉnh thêm trong amll-ttml-tool">⬇️ Xuất .ttml</button>
+      </div>
+      <textarea id="lyrics-textarea" placeholder="Dán nội dung file .ttml hoặc .lrc tại đây..."></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button onclick="closeLyricsModal()">Hủy</button>
+        <button class="primary" onclick="saveLyrics()">💾 Lưu & Áp dụng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Cấu hình bộ tách beat -->
+  <div id="sep-modal" class="modal-backdrop">
+    <div class="modal-box narrow">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="font-size:16px;">☁️ Cấu hình bộ tách beat</strong>
+        <button onclick="closeSeparatorModal()" style="padding:4px 10px;">✕</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);font-weight:600;">Động cơ xử lý:</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        <button id="sep-opt-hybrid" onclick="selectSepEngine('hybrid')">⚡+☁️ Song song</button>
+        <button id="sep-opt-local" onclick="selectSepEngine('local')">⚡ Chỉ Local Mac</button>
+        <button id="sep-opt-mvsep" onclick="selectSepEngine('mvsep')">☁️ Chỉ MVSep</button>
+        <button id="sep-opt-colab" disabled title="Tạm đóng để cải tiến sau" style="opacity:0.45;cursor:not-allowed;">🚀 Colab (Tạm đóng)</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div style="font-size:12px;color:var(--muted);font-weight:600;">Phong cách tách karaoke (áp dụng cho cả Local AI & MVSep):</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <button id="sep-mode-backing" onclick="selectKaraokeMode('backing')">🎤 Giữ lời bè</button>
+          <button id="sep-mode-instrumental" onclick="selectKaraokeMode('instrumental')">🎹 Thuần Instrumental</button>
+        </div>
+        <div id="sep-mode-note" style="font-size:11.5px;color:var(--muted);padding:7px 10px;border-radius:9px;background:rgba(255,255,255,0.05);border:1px solid var(--glass-border);line-height:1.45;"></div>
+      </div>
+
+      <div id="sep-hybrid-note" style="display:none;font-size:12px;color:#86efac;padding:8px 10px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);line-height:1.45;">
+        🚀 <strong>Chế độ Song song (2 bài cùng lúc):</strong> Ưu tiên <strong>Local Mac GPU</strong> tách ngay bài đang thực hiện, đồng thời đẩy bài tiếp theo sang <strong>MVSep</strong> chạy song song!
+      </div>
+
+      <div id="sep-local-box" style="display:none;flex-direction:column;gap:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid var(--glass-border);">
+        <div id="local-ai-badge" style="font-size:12.5px;color:var(--muted);">Đang kiểm tra phần cứng...</div>
+        <label for="sep-local-model" style="font-size:12px;color:var(--muted);">Chọn Model AI tách beat (lưu offline trong models_cache/):</label>
+        <select id="sep-local-model" class="modal-input" style="cursor:pointer;"></select>
+        <div id="local-ai-install-wrap" style="display:none;flex-direction:column;gap:6px;">
+          <button type="button" id="btn-install-local-ai" class="primary" onclick="installLocalAI()">⬇️ Cài đặt AI Local trên máy Mac (1 chạm)</button>
+          <div id="local-ai-install-msg" style="font-size:12px;color:#fcd34d;line-height:1.4;"></div>
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);line-height:1.4;">
+          Tách trực tiếp trên chip Apple Silicon (0 giây xếp hàng, tự giải phóng RAM sau mỗi bài). Lần đầu chạy sẽ tự tải model AI về máy.
+        </div>
+      </div>
+
+      <div id="sep-colab-box" style="display:none;flex-direction:column;gap:6px;">
+        <label for="sep-colab-url" style="font-size:12px;color:var(--muted);">Colab Worker URL (ngrok / public URL)</label>
+        <input id="sep-colab-url" class="modal-input" type="url" placeholder="https://xxxx.ngrok-free.app" />
+      </div>
+
+      <div id="sep-client-ai-box" style="display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:10px;background:rgba(168,85,247,0.1);border:1px solid rgba(168,85,247,0.32);">
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:12px;line-height:1.45;">
+          <input id="sep-client-ai-toggle" type="checkbox" style="margin-top:2px;accent-color:var(--accent);cursor:pointer;" />
+          <span><strong>🖥️ Tách beat bằng trình duyệt này (WebGPU / WASM):</strong> Dùng GPU/CPU máy tính đang mở web để tách beat AI trực tiếp (~50MB model cache 1 lần), không tốn tài nguyên server Cloud. Chỉ áp dụng riêng cho trình duyệt này; điện thoại / Chế độ nhẹ tự bỏ qua.</span>
+        </label>
+        <div id="client-ai-cap-badge" style="font-size:11.5px;color:var(--muted);padding-left:22px;line-height:1.4;">⏳ Đang kiểm tra WebGPU / WASM...</div>
+        <div id="client-ai-cache-row" style="display:none;align-items:center;justify-content:space-between;gap:8px;padding-left:22px;font-size:11.5px;color:var(--muted);">
+          <span id="client-ai-cache-txt"></span>
+          <button type="button" onclick="clearClientAiModelCache()" style="padding:3px 8px;font-size:11px;">🗑️ Xóa cache trình duyệt</button>
+        </div>
+      </div>
+
+      <label style="display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.28);cursor:pointer;font-size:12px;line-height:1.45;">
+        <input id="sep-official-inst" type="checkbox" checked style="margin-top:2px;accent-color:var(--accent);cursor:pointer;" />
+        <span><strong>💿 Ưu tiên Official Instrumental (US-UK / K-Pop / J-Pop):</strong> Tự tìm trên YouTube & YT Music, đối chiếu sóng âm kiểm chứng đúng bản gốc & tự căn lệch nhịp (tự bỏ qua nhạc Việt).</span>
+      </label>
+
+      <label style="display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.045);border:1px solid var(--glass-border);cursor:pointer;font-size:12px;line-height:1.45;">
+        <input id="sep-auto-align" type="checkbox" checked style="margin-top:2px;accent-color:var(--accent);cursor:pointer;" />
+        <span><strong>✨ Tự đồng bộ từng chữ (AI MMS_FA):</strong> Nếu bài tải về chỉ có lời từng dòng (Line-by-Line), tự động căn khớp từng chữ trên <code>vocals.mp3</code>.</span>
+      </label>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+        <button onclick="closeSeparatorModal()">Hủy</button>
+        <button class="primary" onclick="saveSeparatorConfig()">Lưu cấu hình</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Khám phá âm nhạc -->
+  <div id="explore-modal" class="modal-backdrop">
+    <div class="modal-box wide">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:16px;">🧭 Khám phá âm nhạc</strong>
+          <button class="explore-cat-btn" data-cat="trending" onclick="loadExploreFeed('trending', false)">🔥 Thịnh hành</button>
+          <button class="explore-cat-btn" data-cat="vpop" onclick="loadExploreFeed('vpop', false)">🇻🇳 V-Pop</button>
+          <button class="explore-cat-btn" data-cat="kpop" onclick="loadExploreFeed('kpop', false)">🇰🇷 K-Pop</button>
+          <button class="explore-cat-btn" data-cat="pop" onclick="loadExploreFeed('pop', false)">🌍 US-UK</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button onclick="loadExploreFeed(currentExploreCategory, true)" title="Làm mới danh sách">🔄 Làm mới</button>
+          <a href="https://music.youtube.com" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:#fff;opacity:0.85;text-decoration:underline;">Mở YT Music ↗</a>
+          <button onclick="closeExploreModal()">✕</button>
+        </div>
+      </div>
+      <div id="explore-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;overflow-y:auto;padding-right:4px;"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Kiểm tra hệ thống -->
+  <div id="health-modal" class="modal-backdrop">
+    <div class="modal-box narrow">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="font-size:16px;">🩺 Trạng thái hệ thống</strong>
+        <button onclick="closeHealthModal()" style="padding:4px 10px;">✕</button>
+      </div>
+      <div id="health-body" style="display:flex;flex-direction:column;gap:8px;font-size:13px;">Đang kiểm tra...</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btn-update-ytdlp" onclick="triggerUpdateYtdlp()">⬆️ Cập nhật yt-dlp</button>
+          <button id="btn-cleanup-storage" onclick="triggerCleanupStorage()" title="Xóa original.mp3 thừa (bài đã có vocals), model AI không dùng và ảnh preview tạm">🧹 Dọn dung lượng</button>
+        </div>
+        <button class="primary" onclick="openHealthModal()">🔄 Quét lại</button>
+      </div>
+      <div id="ytdlp-update-msg" style="font-size:12px;color:#fcd34d;display:none;"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Phím tắt -->
+  <div id="shortcuts-modal" class="modal-backdrop">
+    <div class="modal-box narrow">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="font-size:16px;">⌨️ Phím tắt nhanh</strong>
+        <button onclick="closeShortcutsModal()" style="padding:4px 10px;">✕</button>
+      </div>
+      <div class="kbd-grid">
+        <span class="kbd-key">Space</span><span>Phát / Tạm dừng</span>
+        <span class="kbd-key">← / →</span><span>Tua lùi / Tua tới 5 giây</span>
+        <span class="kbd-key">↑ / ↓</span><span>Tăng / Giảm giọng ca sĩ (±10%)</span>
+        <span class="kbd-key">G</span><span>Giữ để nhắc giọng ca sĩ tức thời (thả ra tự tắt)</span>
+        <span class="kbd-key">[ / ]</span><span>Chỉnh lệch lời (-0.25s / +0.25s)</span>
+        <span class="kbd-key">F</span><span>Toàn màn hình (tự ẩn thanh điều khiển khi hát)</span>
+        <span class="kbd-key">N</span><span>Chuyển sang bài tiếp theo trong hàng chờ</span>
+        <span class="kbd-key">S</span><span>Bỏ qua nhạc dạo / giang tấu (nhảy tới trước câu hát 3s)</span>
+        <span class="kbd-key">Esc</span><span>Đóng hộp thoại / bảng đang mở</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Xác nhận tắt ứng dụng -->
+  <div id="shutdown-modal" class="modal-backdrop">
+    <div class="modal-box narrow shutdown-box">
+      <div class="shutdown-icon-wrap">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2v10"></path>
+          <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+        </svg>
+      </div>
+      <div style="text-align:center;display:flex;flex-direction:column;gap:6px;">
+        <strong style="font-size:17px;">Tắt Karaoke Studio?</strong>
+        <p style="font-size:13px;color:var(--muted);line-height:1.5;">
+          Server cục bộ sẽ dừng hoạt động và cửa sổ ứng dụng sẽ đóng lại. Các bài hát đã tách vẫn được lưu an toàn trong Thư viện.
+        </p>
+      </div>
+      <div id="shutdown-active-warn" class="shutdown-warn" style="display:none;"></div>
+      <div style="display:flex;gap:8px;margin-top:4px;">
+        <button type="button" style="flex:1;" onclick="closeShutdownModal()">Ở lại</button>
+        <button type="button" class="danger shutdown-confirm-btn" style="flex:1;" onclick="confirmShutdownServer()">⏻ Tắt & Thoát</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Thiết lập nhanh cho người mới (Setup Wizard) -->
+  <div id="setup-wizard-modal" class="modal-backdrop">
+    <div class="modal-box setup-wizard-box">
+      <div class="wizard-top">
+        <div class="wizard-badge">🎤 KARAOKE STUDIO • THIẾT LẬP NHANH</div>
+        <div class="wizard-steps-bar">
+          <span class="wizard-step-dot active" data-wstep="1">1</span>
+          <span class="wizard-step-line"></span>
+          <span class="wizard-step-dot" data-wstep="2">2</span>
+          <span class="wizard-step-line"></span>
+          <span class="wizard-step-dot" data-wstep="3">3</span>
+        </div>
+      </div>
+
+      <!-- Bước 1: Động cơ xử lý -->
+      <div class="wizard-pane active" data-wpane="1">
+        <h3 class="wizard-title">Chào mừng bạn đến với Karaoke nhà nấu!</h3>
+        <p class="wizard-sub">Thiết lập nhanh 3 bước (15 giây) để tối ưu chất lượng beat và giao diện theo đúng sở thích của bạn.</p>
+        <div id="wizard-hw-pill" class="wizard-hw-pill">⏳ Đang kiểm tra phần cứng & kết nối...</div>
+        <div class="wizard-section-label">Chọn động cơ tách beat ưu tiên:</div>
+        <div class="wizard-card-grid cols-3">
+          <button type="button" class="wizard-card" data-weng="hybrid" onclick="wizardSelectEngine('hybrid')">
+            <div class="wc-icon">⚡+☁️</div>
+            <div class="wc-title">Song song</div>
+            <div class="wc-desc">Ưu tiên Local GPU + MVSep chạy cùng lúc 2 bài</div>
+          </button>
+          <button type="button" class="wizard-card" data-weng="local" onclick="wizardSelectEngine('local')">
+            <div class="wc-icon">⚡</div>
+            <div class="wc-title">Chỉ Local</div>
+            <div class="wc-desc">Chạy hoàn toàn trên máy, 0 giây xếp hàng</div>
+          </button>
+          <button type="button" class="wizard-card" data-weng="mvsep" onclick="wizardSelectEngine('mvsep')">
+            <div class="wc-icon">☁️</div>
+            <div class="wc-title">Chỉ MVSep</div>
+            <div class="wc-desc">Nhẹ máy, đẩy xử lý lên server đám mây</div>
+          </button>
+        </div>
+        <label id="wizard-client-ai-row" class="wizard-toggle-row" style="display:none;">
+          <input id="wiz-client-ai" type="checkbox" />
+          <div>
+            <strong>🖥️ Dùng GPU/CPU trình duyệt này tách beat (WebGPU / WASM)</strong>
+            <div id="wizard-client-ai-sub" class="wt-sub">Tách beat AI ngay trên máy tính khách, lưu model 1 lần (~50MB) vào trình duyệt.</div>
+          </div>
+        </label>
+      </div>
+
+      <!-- Bước 2: Phong cách tách & Tối ưu thông minh -->
+      <div class="wizard-pane" data-wpane="2">
+        <h3 class="wizard-title">Phong cách tách beat & Tối ưu tốc độ</h3>
+        <p class="wizard-sub">Chọn kiểu beat bạn thích hát nhất — có thể đổi lại bất cứ lúc nào trong ☰ → Bộ tách beat.</p>
+        <div class="wizard-card-grid cols-2">
+          <button type="button" class="wizard-card" data-wmode="backing" onclick="wizardSelectMode('backing')">
+            <div class="wc-icon">🎤</div>
+            <div class="wc-title">Giữ lời bè (Karaoke)</div>
+            <div class="wc-desc">Giữ hòa âm & bè nền — hợp bài solo, ballad</div>
+          </button>
+          <button type="button" class="wizard-card" data-wmode="instrumental" onclick="wizardSelectMode('instrumental')">
+            <div class="wc-icon">🎹</div>
+            <div class="wc-title">Thuần Instrumental</div>
+            <div class="wc-desc">Tách sạch 100% không bè — hợp K-Pop, nhóm nhạc</div>
+          </button>
+        </div>
+
+        <label class="wizard-toggle-row">
+          <input id="wiz-official-inst" type="checkbox" checked />
+          <div>
+            <strong>💿 Ưu tiên Official Instrumental (US-UK / K-Pop / J-Pop)</strong>
+            <div class="wt-sub">Tự tìm trên YouTube & YT Music, đối chiếu sóng âm kiểm chứng đúng bản gốc + tự căn khớp nhịp từng mili-giây; tự bỏ qua nhạc Việt để tách AI chuẩn hơn.</div>
+          </div>
+        </label>
+
+        <label class="wizard-toggle-row">
+          <input id="wiz-auto-align" type="checkbox" checked />
+          <div>
+            <strong>✨ Tự đồng bộ lời từng chữ bằng AI (MMS_FA)</strong>
+            <div class="wt-sub">Tự chuyển các bài chỉ có lời từng dòng sang chạy chữ Word-by-Word mượt mà.</div>
+          </div>
+        </label>
+      </div>
+
+      <!-- Bước 3: Giao diện & Mẹo nhanh -->
+      <div class="wizard-pane" data-wpane="3">
+        <h3 class="wizard-title">Giao diện trình diễn & Mẹo hát hay</h3>
+        <p class="wizard-sub">Tùy chỉnh hiển thị chữ cho màn hình máy tính hoặc TV của bạn.</p>
+
+        <div class="wizard-section-label">Cỡ chữ lời bài hát:</div>
+        <div class="wizard-size-row">
+          <button type="button" class="wizard-size-btn" data-wsize="sm" onclick="wizardSelectFontSize('sm')">Nhỏ</button>
+          <button type="button" class="wizard-size-btn" data-wsize="md" onclick="wizardSelectFontSize('md')">Vừa</button>
+          <button type="button" class="wizard-size-btn" data-wsize="lg" onclick="wizardSelectFontSize('lg')">Lớn</button>
+          <button type="button" class="wizard-size-btn" data-wsize="tv" onclick="wizardSelectFontSize('tv')">Màn hình TV</button>
+        </div>
+        <div id="wizard-lyric-preview" class="wizard-lyric-preview">Karaoke nhà nấu, không lo bể beat ♪</div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <label class="wizard-toggle-row compact">
+            <input id="wiz-webgl" type="checkbox" checked />
+            <span><strong>✨ Nền động WebGL</strong></span>
+          </label>
+          <label class="wizard-toggle-row compact">
+            <input id="wiz-roman" type="checkbox" checked />
+            <span><strong>🔤 Phiên âm KR/JP</strong></span>
+          </label>
+        </div>
+
+        <label class="wizard-toggle-row">
+          <input id="wiz-lite-mode" type="checkbox" />
+          <div>
+            <strong>⚡ Chế độ Máy nhẹ (Tùy chọn)</strong>
+            <div id="wizard-perf-hint" class="wt-sub">Giảm hiệu ứng mờ nền, tắt WebGL & giảm FPS cho máy yếu/điện thoại.</div>
+          </div>
+        </label>
+
+        <div class="wizard-tips">
+          <span><strong>Space</strong> Phát/Dừng</span>
+          <span><strong>S</strong> Bỏ qua nhạc dạo</span>
+          <span><strong>Giữ G</strong> Nhắc giọng tức thời</span>
+          <span><strong>F</strong> Toàn màn hình</span>
+        </div>
+      </div>
+
+      <div class="wizard-footer">
+        <button type="button" id="wiz-btn-skip" onclick="skipSetupWizard()">Bỏ qua</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="wiz-btn-prev" onclick="wizardStepDelta(-1)" style="display:none;">← Quay lại</button>
+          <button type="button" id="wiz-btn-next" class="primary" onclick="wizardStepDelta(1)">Tiếp tục →</button>
+          <button type="button" id="wiz-btn-finish" class="primary" onclick="finishSetupWizard()" style="display:none;">🎉 Lưu & Bắt đầu hát</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cloud PIN Gate (chỉ hiện khi CLOUD_MODE=1 và có KARAOKE_PIN) -->
+  <div id="pin-gate" class="modal-backdrop">
+    <div class="modal-box narrow pin-gate-box">
+      <div class="pin-icon-wrap">🔒</div>
+      <div style="text-align:center;display:flex;flex-direction:column;gap:5px;">
+        <div class="wizard-badge" style="align-self:center;">🎤 KARAOKE STUDIO CLOUD</div>
+        <strong style="font-size:18px;margin-top:4px;">Nhập mã PIN phòng hát</strong>
+        <p style="font-size:13px;color:var(--muted);line-height:1.45;">
+          Phiên bản web riêng tư được bảo vệ bằng mã PIN. Phiên đăng nhập sẽ được ghi nhớ trong 30 ngày.
+        </p>
+      </div>
+      <form onsubmit="submitPinLogin(event)" style="display:flex;flex-direction:column;gap:10px;">
+        <input id="pin-input" class="modal-input pin-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Nhập mã PIN..." required />
+        <div id="pin-error" style="display:none;font-size:12.5px;color:#fca5a5;text-align:center;"></div>
+        <button id="btn-pin-submit" type="submit" class="primary" style="padding:10px 14px;font-size:14px;">🔓 Mở khóa vào phòng hát</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Intro splash -->
+  <div id="app-intro" onclick="dismissIntro()" title="Nhấn để vào ngay">
+    <div class="intro-inner">
+      <div class="intro-badge">🎤 KARAOKE STUDIO</div>
+      <div class="intro-title">Karaoke nhà nấu, không lo bể beat</div>
+      <div class="intro-sub">Tự tách nhạc nền chuẩn nét bằng AI — đang khởi động phòng hát...</div>
+    </div>
+  </div>
+
+  <audio id="audio-player" crossorigin="anonymous"></audio>
+  <audio id="vocal-player" crossorigin="anonymous"></audio>
+  <script src="/static/amll-bundle.js"></script>
+  <script src="/static/client-sep.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

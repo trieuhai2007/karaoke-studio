@@ -1,0 +1,23 @@
+# Môi trường ảo & cache Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+.DS_Store
+
+# Bí mật & cấu hình cục bộ (KHÔNG bao giờ commit)
+.env
+.env.*
+!.env.example
+cookies.txt
+separator_config.json
+
+# Kho nhạc & model nặng
+songs_cache/
+models_cache/
+
+# Thành phần cục bộ macOS / build frontend
+Karaoke Studio.app/
+amll_build/node_modules/

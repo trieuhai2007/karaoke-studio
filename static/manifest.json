@@ -1,0 +1,17 @@
+{
+  "name": "Karaoke Studio",
+  "short_name": "Karaoke",
+  "description": "Karaoke nhà nấu, không lo bể beat — tự tách nhạc nền chuẩn nét bằng AI cùng giao diện trình diễn đẹp, mượt mà.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0b10",
+  "theme_color": "#fa2d48",
+  "icons": [
+    {
+      "src": "/static/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

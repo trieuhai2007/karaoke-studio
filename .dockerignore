@@ -1,0 +1,27 @@
+# Môi trường ảo & cache cục bộ
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+
+# Dữ liệu riêng tư & bí mật (tuyệt đối không đóng gói vào image)
+.env
+.env.*
+!.env.example
+cookies.txt
+separator_config.json
+
+# Kho nhạc & model nặng (sẽ đồng bộ qua Google Drive / tải runtime trên Cloud)
+songs_cache/
+models_cache/
+
+# Thành phần chỉ dùng trên macOS Local / build JS
+Karaoke Studio.app/
+amll_build/
+*.command
+.git/
+.gitignore
+ROADMAP_CLOUD.md
+README.md

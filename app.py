@@ -1,0 +1,1416 @@
+from __future__ import annotations
+
+import concurrent.futures
+import datetime
+import json
+import os
+import re
+import shutil
+import signal
+import threading
+import time
+from pathlib import Path
+
+import requests
+import yt_dlp
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from server.aligner import (
+    align_song_lyrics_sync,
+    get_align_status,
+    is_aligner_ready,
+    run_auto_align_job,
+)
+from server.audio_utils import (
+    compress_song_dir_audio,
+    encode_audio_to_mp3,
+    get_system_health,
+    normalize_audio_loudness,
+    start_ytdlp_update,
+    verify_and_align_instrumental,
+)
+from server.cloud_sync import (
+    delete_song_async,
+    ensure_song_audio_local,
+    ensure_song_file_local,
+    sync_metadata_async,
+    sync_metadata_from_cloud,
+    upload_song_async,
+)
+from server.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_MAX_AGE_SECONDS,
+    check_rate_limited,
+    clear_failed_attempts,
+    get_client_ip,
+    is_pin_required,
+    is_request_authenticated,
+    make_session_token,
+    record_failed_attempt,
+    verify_pin,
+)
+from server.config import (
+    AUDIO_EXTS,
+    CACHE_DIR,
+    CLOUD_MODE,
+    JobCancelledError,
+    STATIC_DIR,
+    THUMBS_DIR,
+    YDL_BASE_OPTS,
+    cancelled_jobs,
+    check_cancelled,
+    extract_video_id_from_url,
+    jobs_status,
+    validate_video_id,
+)
+from server.library import (
+    cleanup_redundant_original,
+    enrich_meta_urls,
+    ensure_song_thumbnail,
+    get_cache_size_bytes,
+    inspect_song_dir,
+    iter_song_dirs,
+    normalize_single_dir,
+    reseparate_song_pipeline,
+    save_imported_audio,
+    search_local_library,
+)
+from server.lyrics import (
+    clean_song_title,
+    extract_ttml_from_input,
+    fetch_lyrics_with_meta,
+    is_ttml_content,
+    romanize_lines_list,
+)
+from server.separator import (
+    cleanup_unused_models,
+    ensure_client_onnx_model_file,
+    get_client_onnx_model_info,
+    get_local_ai_status,
+    load_sep_config,
+    run_separation,
+    save_sep_config,
+    start_local_ai_install,
+)
+from server.ytmusic import (
+    fetch_explore_audio_tracks,
+    find_official_instrumental_candidates,
+    is_vietnamese_song,
+    search_songs_audio_first,
+)
+
+app = FastAPI(title="Karaoke Studio Server")
+
+_PUBLIC_API_PREFIXES = (
+    "/api/auth/",
+    "/api/healthz",
+)
+
+
+@app.middleware("http")
+async def cloud_pin_auth_middleware(request: Request, call_next):
+    """Chỉ bật khóa mã PIN khi chạy trên Cloud (CLOUD_MODE=1 & có KARAOKE_PIN); Local Mac đi thẳng 0 ma sát."""
+    if is_pin_required():
+        path = request.url.path or "/"
+        is_protected = path.startswith("/api/") or path.startswith("/cache/")
+        if is_protected and not any(path.startswith(p) for p in _PUBLIC_API_PREFIXES):
+            if not is_request_authenticated(request):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Vui lòng nhập mã PIN để sử dụng Karaoke Studio.", "pin_required": True},
+                )
+    return await call_next(request)
+
+
+@app.on_event("startup")
+def _on_startup_cloud_sync():
+    """Khởi động đồng bộ metadata (meta.json + thumb.jpg) từ HF Private Dataset nếu có cấu hình."""
+    sync_metadata_async()
+
+
+@app.get("/cache/{video_id}/{filename}")
+def serve_cached_song_file(video_id: str, filename: str):
+    """Phục vụ file audio/ảnh của bài hát kèm tự tải theo yêu cầu (Lazy Sync) từ HF Private Dataset."""
+    vid = _require_safe_id(video_id)
+    safe_name = Path(filename).name
+    if safe_name != filename or safe_name.startswith("."):
+        raise HTTPException(status_code=400, detail="Tên file không hợp lệ.")
+    target = CACHE_DIR / vid / safe_name
+    if not target.exists():
+        fetched = ensure_song_file_local(vid, safe_name)
+        if fetched and fetched.exists():
+            target = fetched
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file trong cache.")
+    return FileResponse(str(target))
+
+
+app.mount("/cache", StaticFiles(directory=str(CACHE_DIR)), name="cache")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+_ACTIVE_JOB_STATES = ("starting", "downloading", "fetching_lyrics", "queued", "uploading", "separating", "saving")
+
+
+def _require_safe_id(video_id: str) -> str:
+    try:
+        return validate_video_id(video_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ================= MODELS =================
+
+class ProcessRequest(BaseModel):
+    url: str
+    custom_title: str = ""
+    custom_artist: str = ""
+    prefer_engine: str = ""
+
+
+class UpdateLyricsRequest(BaseModel):
+    lrc: str = ""
+    ttml: str = ""
+
+
+class RefetchLyricsRequest(BaseModel):
+    title: str = ""
+    artist: str = ""
+
+
+class AutoAlignRequest(BaseModel):
+    lyrics: str = ""
+
+
+class UpdateOffsetRequest(BaseModel):
+    offset_ms: int
+
+
+class UpdatePitchRequest(BaseModel):
+    pitch: int
+
+
+class UpdateFavoriteRequest(BaseModel):
+    favorite: bool | None = None
+
+
+class UpdateSongMetaRequest(BaseModel):
+    title: str = ""
+    artist: str = ""
+
+
+class RomanizeRequest(BaseModel):
+    lines: list[str]
+
+
+class SepConfigRequest(BaseModel):
+    engine: str = "hybrid"
+    colab_url: str = ""
+    local_model: str = ""
+    karaoke_mode: str = ""
+    auto_align_lyrics: bool | None = None
+    prefer_official_inst: bool | None = None
+
+
+class PinLoginRequest(BaseModel):
+    pin: str = ""
+
+
+# ================= PIPELINE =================
+
+_download_locks_guard = threading.Lock()
+_download_locks: dict[str, threading.Lock] = {}
+
+
+def _get_download_lock(video_id: str) -> threading.Lock:
+    with _download_locks_guard:
+        if video_id not in _download_locks:
+            _download_locks[video_id] = threading.Lock()
+        return _download_locks[video_id]
+
+
+def _ensure_downloaded_and_normalized(
+    video_id: str,
+    url: str,
+    custom_title: str,
+    custom_artist: str,
+    update_status: bool = True,
+) -> tuple[str, str, int]:
+    """Tải YouTube -> chuẩn hóa âm lượng -14 LUFS (dùng chung cho prefetch & process)."""
+    song_dir = CACHE_DIR / video_id
+    song_dir.mkdir(exist_ok=True)
+    original_mp3 = song_dir / "original.mp3"
+    prefetch_file = song_dir / ".prefetch.json"
+
+    def _ydl_progress_hook(_d):
+        if update_status:
+            check_cancelled(video_id)
+
+    with _get_download_lock(video_id):
+        if original_mp3.exists() and original_mp3.stat().st_size > 10_000 and prefetch_file.exists():
+            try:
+                pf = json.loads(prefetch_file.read_text(encoding="utf-8"))
+                return (
+                    custom_title.strip() or pf.get("title") or video_id,
+                    custom_artist.strip() or pf.get("artist") or "YouTube",
+                    int(pf.get("duration") or 0),
+                )
+            except Exception:
+                pass
+
+        if update_status:
+            check_cancelled(video_id)
+            jobs_status[video_id] = {"status": "downloading", "message": "Đang trích xuất thông tin & tải nhạc từ YouTube..."}
+
+        raw_audio_template = str(song_dir / "original.%(ext)s")
+        ydl_opts = {
+            **YDL_BASE_OPTS,
+            "format": "bestaudio*/best",
+            "outtmpl": raw_audio_template,
+            "noplaylist": True,
+            "progress_hooks": [_ydl_progress_hook],
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }],
+        }
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            raw_title = info.get("title", "Unknown Song")
+            uploader = info.get("artist") or info.get("uploader", "")
+            duration = int(info.get("duration") or 0)
+            yt_thumb = str(info.get("thumbnail") or "").strip()
+
+        if update_status:
+            check_cancelled(video_id)
+        if not original_mp3.exists():
+            raise Exception("Không tìm thấy file âm thanh sau khi tải từ YouTube.")
+
+        ensure_song_thumbnail(video_id, song_dir, yt_thumb)
+
+        if update_status:
+            jobs_status[video_id] = {"status": "downloading", "message": "Đang chuẩn hóa âm lượng (-14 LUFS)..."}
+        normalize_audio_loudness(original_mp3)
+
+        parsed_title, parsed_artist = clean_song_title(raw_title)
+        final_title = custom_title.strip() or parsed_title or raw_title
+        final_artist = custom_artist.strip() or parsed_artist or uploader
+
+        try:
+            prefetch_file.write_text(
+                json.dumps({"title": final_title, "artist": final_artist, "duration": duration}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        return final_title, final_artist, duration
+
+
+def prefetch_song_task(video_id: str, url: str, custom_title: str, custom_artist: str) -> None:
+    """Tải sẵn bài kế tiếp trong hàng chờ ở chế độ nền (không chiếm lock tách beat)."""
+    try:
+        song_dir = CACHE_DIR / video_id
+        if (song_dir / "meta.json").exists():
+            return
+        _ensure_downloaded_and_normalized(video_id, url, custom_title, custom_artist, update_status=False)
+        print(f"[Prefetch Ready] {video_id}", flush=True)
+    except Exception as exc:
+        print(f"[Prefetch Warning] {video_id}: {exc}", flush=True)
+
+
+def _try_download_official_instrumental(
+    song_dir: Path,
+    video_id: str,
+    title: str,
+    artist: str,
+    duration: int,
+) -> dict | None:
+    """Tìm Official Instrumental trên cả YouTube & YT Music, tải thử rồi KIỂM CHỨNG ÂM HỌC + tự căn lệch nhịp với bản gốc.
+    Tự động bỏ qua nhạc Việt (luôn tách beat bằng AI cho chuẩn)."""
+    if is_vietnamese_song(title, artist):
+        print(f"[Official Inst Skip - Nhạc Việt] {video_id}: {title} - {artist}", flush=True)
+        return None
+
+    orig_path = song_dir / "original.mp3"
+    cand_mp3 = song_dir / "inst_cand.mp3"
+    inst_out = song_dir / "instrumental.mp3"
+
+    try:
+        jobs_status[video_id] = {
+            "status": "separating",
+            "engine": "official",
+            "message": "💿 Đang tìm bản Official Instrumental trên YouTube & YT Music...",
+        }
+        candidates = find_official_instrumental_candidates(
+            title, artist, duration, exclude_video_id=video_id, max_candidates=2
+        )
+        if not candidates:
+            return None
+
+        def _hook(_d):
+            check_cancelled(video_id)
+
+        for idx, cand in enumerate(candidates, start=1):
+            check_cancelled(video_id)
+            cand_mp3.unlink(missing_ok=True)
+            jobs_status[video_id] = {
+                "status": "downloading",
+                "engine": "official",
+                "message": f"💿 Đang tải ứng viên #{idx}: {cand.get('title', '')}...",
+            }
+            ydl_opts = {
+                **YDL_BASE_OPTS,
+                "format": "bestaudio*/best",
+                "outtmpl": str(song_dir / "inst_cand.%(ext)s"),
+                "noplaylist": True,
+                "progress_hooks": [_hook],
+                "postprocessors": [{
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }],
+            }
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl.extract_info(cand["url"], download=True)
+            except JobCancelledError:
+                raise
+            except Exception as dl_err:
+                print(f"[Official Inst DL Skip] {cand.get('video_id')}: {dl_err}", flush=True)
+                continue
+
+            check_cancelled(video_id)
+            if not (cand_mp3.exists() and cand_mp3.stat().st_size > 10_000):
+                continue
+
+            jobs_status[video_id] = {
+                "status": "separating",
+                "engine": "official",
+                "message": "🔬 Đang đối chiếu sóng âm & căn khớp nhịp với bản gốc...",
+            }
+            ver = verify_and_align_instrumental(orig_path, cand_mp3)
+            print(f"[Official Inst Verify] {video_id} vs {cand.get('video_id')}: {ver}", flush=True)
+
+            if ver.get("matched"):
+                cand_mp3.replace(inst_out)
+                normalize_audio_loudness(inst_out)
+                cand["verify"] = ver
+                print(f"[Official Inst ACCEPTED] {video_id} -> {cand['video_id']} ({cand.get('title')})", flush=True)
+                return cand
+            else:
+                cand_mp3.unlink(missing_ok=True)
+                print(f"[Official Inst REJECTED - Không khớp bản gốc] {cand.get('video_id')}", flush=True)
+    except JobCancelledError:
+        cand_mp3.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        cand_mp3.unlink(missing_ok=True)
+        print(f"[Official Inst Skip] {video_id}: {exc}", flush=True)
+    finally:
+        cand_mp3.unlink(missing_ok=True)
+    return None
+
+
+def process_song_pipeline(
+    video_id: str,
+    url: str,
+    custom_title: str,
+    custom_artist: str,
+    prefer_engine: str = "",
+) -> None:
+    """Luồng xử lý ngầm: Tải/Chuẩn hóa -14 LUFS -> (Song song: Official Inst hoặc Tách Beat AI + Tìm Lyrics)."""
+    song_dir = CACHE_DIR / video_id
+    song_dir.mkdir(exist_ok=True)
+    meta_file = song_dir / "meta.json"
+    prefetch_file = song_dir / ".prefetch.json"
+
+    try:
+        check_cancelled(video_id)
+        final_title, final_artist, duration = _ensure_downloaded_and_normalized(
+            video_id, url, custom_title, custom_artist, update_status=True
+        )
+        check_cancelled(video_id)
+
+        sep_cfg_now = load_sep_config()
+        # Chạy tìm lời SONG SONG với kiểm tra Official Instrumental / tách beat AI!
+        is_word_lrc = False
+        official_hit: dict | None = None
+        sep_info: dict = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            lyrics_future = pool.submit(fetch_lyrics_with_meta, final_title, final_artist, duration)
+            if sep_cfg_now.get("prefer_official_inst", True):
+                official_hit = _try_download_official_instrumental(
+                    song_dir, video_id, final_title, final_artist, duration
+                )
+            if official_hit:
+                sep_info = {"karaoke_mode": "official_inst", "engine": "official"}
+            else:
+                sep_info = run_separation(song_dir, video_id, prefer_engine=prefer_engine) or {}
+            check_cancelled(video_id)
+            try:
+                lrc_content, _, is_word_lrc = lyrics_future.result(timeout=20)
+            except Exception as _le:
+                print(f"[Parallel Lyrics Warning]: {_le}", flush=True)
+                lrc_content = ""
+
+        check_cancelled(video_id)
+
+        # Nếu bài chỉ có lời từng dòng (Line-by-Line) và bật tự căn AI -> nâng cấp lên Word-by-Word TTML ngay!
+        ttml_aligned = ""
+        if (
+            lrc_content
+            and not is_word_lrc
+            and not is_ttml_content(lrc_content)
+            and sep_cfg_now.get("auto_align_lyrics", True)
+            and is_aligner_ready()
+        ):
+            try:
+                jobs_status[video_id] = {
+                    "status": "separating",
+                    "engine": "local",
+                    "message": "✨ AI đang tự chuyển lời từng dòng → từng chữ...",
+                }
+                ttml_aligned = align_song_lyrics_sync(song_dir, video_id, lrc_content)
+            except Exception as align_err:
+                print(f"[AutoAlign Pipeline Warning] {video_id}: {align_err}", flush=True)
+
+        check_cancelled(video_id)
+        cleanup_redundant_original(song_dir)
+        compress_song_dir_audio(song_dir)
+
+        meta_data = {
+            "video_id": video_id,
+            "title": final_title,
+            "artist": final_artist,
+            "duration": duration,
+            "instrumental_url": f"/cache/{video_id}/instrumental.mp3",
+            "vocals_url": f"/cache/{video_id}/vocals.mp3" if (song_dir / "vocals.mp3").exists() else "",
+            "original_url": f"/cache/{video_id}/original.mp3" if (song_dir / "original.mp3").exists() else "",
+            "lrc": lrc_content,
+            **({"ttml": ttml_aligned} if ttml_aligned else {}),
+            **({"official_inst_id": official_hit["video_id"]} if official_hit else {}),
+            "offset_ms": 0,
+            "pitch": 0,
+            "favorite": False,
+            "karaoke_mode": sep_info.get("karaoke_mode") or "backing",
+        }
+        meta_file.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        prefetch_file.unlink(missing_ok=True)
+        upload_song_async(video_id, "process")
+        jobs_status[video_id] = {"status": "done", "message": "Hoàn tất!", "data": meta_data}
+
+    except JobCancelledError:
+        print(f"[Pipeline Cancelled]: {video_id}")
+        jobs_status[video_id] = {"status": "cancelled", "message": "Đã hủy tác vụ."}
+        if not meta_file.exists():
+            shutil.rmtree(song_dir, ignore_errors=True)
+    except Exception as e:
+        print(f"[Pipeline Error]: {e}")
+        jobs_status[video_id] = {"status": "error", "message": str(e)}
+    finally:
+        cancelled_jobs.discard(video_id)
+
+
+# ================= PAGES =================
+
+@app.get("/")
+def serve_home():
+    index_path = STATIC_DIR / "index.html"
+    if index_path.exists():
+        return FileResponse(
+            str(index_path),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+    return {"message": "Backend đã sẵn sàng!"}
+
+
+# ================= SEARCH & EXPLORE =================
+
+@app.get("/api/search")
+def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1, le=20)):
+    local_hits = search_local_library(q, limit=min(5, limit))
+    seen_ids = {item["video_id"] for item in local_hits}
+
+    online_hits = []
+    try:
+        online_hits = search_songs_audio_first(q, limit=limit)
+    except Exception as e:
+        if not local_hits:
+            raise HTTPException(status_code=500, detail=f"Lỗi tìm kiếm: {e}")
+        print(f"[Online Search Warning]: {e}")
+
+    merged = list(local_hits)
+    for item in online_hits:
+        if item["video_id"] in seen_ids:
+            continue
+        seen_ids.add(item["video_id"])
+        merged.append(item)
+        if len(merged) >= limit + len(local_hits):
+            break
+
+    return {"results": merged, "local_count": len(local_hits)}
+
+
+_EXPLORE_CACHE: dict[str, dict] = {}
+_EXPLORE_TTL = 1800  # 30 phút
+
+_EXPLORE_FALLBACK = {
+    "trending": [
+        {"video_id": "EWz4fITO5qg", "title": "Vì Yêu Cứ Đâm Đầu", "artist": "MIN, Đen, JustaTee", "duration": 242, "badge": "Audio"},
+        {"video_id": "abPmRFsN7lA", "title": "Đừng Làm Trái Tim Anh Đau", "artist": "Sơn Tùng M-TP", "duration": 278, "badge": "Audio"},
+    ],
+    "vpop": [
+        {"video_id": "EWz4fITO5qg", "title": "Vì Yêu Cứ Đâm Đầu", "artist": "MIN, Đen, JustaTee", "duration": 242, "badge": "Audio"},
+        {"video_id": "abPmRFsN7lA", "title": "Đừng Làm Trái Tim Anh Đau", "artist": "Sơn Tùng M-TP", "duration": 278, "badge": "Audio"},
+    ],
+    "kpop": [
+        {"video_id": "ekr2nIex040", "title": "APT.", "artist": "ROSÉ & Bruno Mars", "duration": 173, "badge": "Audio"},
+    ],
+    "pop": [
+        {"video_id": "kPa7bsKwL-c", "title": "Die With A Smile", "artist": "Lady Gaga & Bruno Mars", "duration": 252, "badge": "Audio"},
+    ],
+}
+
+
+@app.get("/api/explore")
+def get_explore_feed(category: str = "trending", refresh: bool = False):
+    cat = category if category in ("trending", "vpop", "kpop", "pop") else "trending"
+    now = time.time()
+    cached = _EXPLORE_CACHE.get(cat)
+    if not refresh and cached and (now - cached["ts"] < _EXPLORE_TTL):
+        return {"category": cat, "items": cached["items"], "cached": True}
+
+    items = fetch_explore_audio_tracks(category=cat, limit=16)
+
+    if not items:
+        items = [
+            {
+                **row,
+                "url": f"https://www.youtube.com/watch?v={row['video_id']}",
+                "thumbnail": f"/api/thumb/{row['video_id']}",
+            }
+            for row in _EXPLORE_FALLBACK.get(cat, [])
+        ]
+
+    _EXPLORE_CACHE[cat] = {"ts": now, "items": items}
+    return {"category": cat, "items": items, "cached": False}
+
+
+# ================= PROCESS & STATUS =================
+
+@app.post("/api/process")
+def start_process(req: ProcessRequest, background_tasks: BackgroundTasks):
+    video_id = extract_video_id_from_url(req.url)
+
+    if not video_id:
+        try:
+            ydl_opts = {**YDL_BASE_OPTS, "noplaylist": True, "extract_flat": True, "skip_download": True}
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(req.url, download=False)
+                video_id = info.get("id")
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Link YouTube không hợp lệ hoặc không truy cập được: {e}")
+
+    video_id = _require_safe_id(video_id or "")
+
+    song_dir = CACHE_DIR / video_id
+    meta_file = song_dir / "meta.json"
+    if meta_file.exists():
+        cached_data = json.loads(meta_file.read_text(encoding="utf-8"))
+        enrich_meta_urls(song_dir, cached_data)
+        return {"video_id": video_id, "status": "done", "data": cached_data}
+
+    current = jobs_status.get(video_id, {})
+    if current.get("status") not in _ACTIVE_JOB_STATES:
+        cancelled_jobs.discard(video_id)
+        jobs_status[video_id] = {"status": "starting", "engine": req.prefer_engine or "", "message": "Đang khởi tạo tác vụ..."}
+        background_tasks.add_task(
+            process_song_pipeline,
+            video_id,
+            req.url,
+            req.custom_title,
+            req.custom_artist,
+            req.prefer_engine,
+        )
+
+    return {"video_id": video_id, "status": "processing"}
+
+
+@app.post("/api/prefetch")
+def start_prefetch(req: ProcessRequest, background_tasks: BackgroundTasks):
+    """Tải trước nhạc nền gốc & chuẩn hóa âm lượng cho bài kế tiếp trong hàng chờ."""
+    video_id = extract_video_id_from_url(req.url)
+    if not video_id:
+        return {"status": "skipped"}
+    try:
+        video_id = validate_video_id(video_id)
+    except ValueError:
+        return {"status": "skipped"}
+
+    song_dir = CACHE_DIR / video_id
+    if (song_dir / "meta.json").exists() or (song_dir / ".prefetch.json").exists():
+        return {"status": "already_ready", "video_id": video_id}
+
+    background_tasks.add_task(prefetch_song_task, video_id, req.url, req.custom_title, req.custom_artist)
+    return {"status": "prefetching", "video_id": video_id}
+
+
+@app.post("/api/cancel/{video_id}")
+def cancel_job(video_id: str):
+    vid = _require_safe_id(video_id)
+    cancelled_jobs.add(vid)
+    jobs_status[vid] = {"status": "cancelled", "message": "Đã hủy tác vụ."}
+    return {"status": "cancelled", "video_id": vid}
+
+
+@app.get("/api/status/{video_id}")
+def get_status(video_id: str):
+    vid = _require_safe_id(video_id)
+    active = jobs_status.get(vid)
+    if active and active.get("status") in _ACTIVE_JOB_STATES:
+        return active
+    if active and active.get("status") in ("error", "cancelled") and not (CACHE_DIR / vid / "meta.json").exists():
+        return active
+
+    song_dir = CACHE_DIR / vid
+    meta_file = song_dir / "meta.json"
+    if meta_file.exists():
+        if not (song_dir / "instrumental.mp3").exists():
+            ensure_song_audio_local(vid)
+        data = json.loads(meta_file.read_text(encoding="utf-8"))
+        enrich_meta_urls(song_dir, data)
+        return {"status": "done", "data": data}
+    return jobs_status.get(vid, {"status": "not_found", "message": "Không tìm thấy tác vụ."})
+
+
+# ================= CLIENT-SIDE ONNX SEPARATION (WEBGPU / WASM) =================
+
+@app.get("/api/client-ai/model-info")
+def get_client_ai_model_info(mode: str = ""):
+    sep_cfg = load_sep_config()
+    target_mode = mode if mode in ("backing", "instrumental") else sep_cfg.get("karaoke_mode", "backing")
+    return get_client_onnx_model_info(target_mode)
+
+
+@app.get("/api/client-ai/model/{model_id}")
+def serve_client_ai_model(model_id: str):
+    try:
+        model_path, mdx_params = ensure_client_onnx_model_file(model_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Không thể tải model ONNX ({model_id}): {e}")
+    return FileResponse(
+        str(model_path),
+        media_type="application/octet-stream",
+        filename=model_path.name,
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-MDX-Params": json.dumps(mdx_params, separators=(",", ":")),
+        },
+    )
+
+
+@app.post("/api/client-sep/prepare")
+def prepare_client_separation(req: ProcessRequest):
+    """Chuẩn bị tách beat phía trình duyệt: tải nhạc gốc, kiểm tra Official Inst & tìm lời song song."""
+    video_id = extract_video_id_from_url(req.url)
+    if not video_id:
+        try:
+            ydl_opts = {**YDL_BASE_OPTS, "noplaylist": True, "extract_flat": True, "skip_download": True}
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(req.url, download=False)
+                video_id = info.get("id")
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Link YouTube không hợp lệ hoặc không truy cập được: {e}")
+
+    vid = _require_safe_id(video_id or "")
+    song_dir = CACHE_DIR / vid
+    song_dir.mkdir(exist_ok=True)
+    meta_file = song_dir / "meta.json"
+
+    if meta_file.exists():
+        if not (song_dir / "instrumental.mp3").exists():
+            ensure_song_audio_local(vid)
+        cached_data = json.loads(meta_file.read_text(encoding="utf-8"))
+        enrich_meta_urls(song_dir, cached_data)
+        return {"video_id": vid, "status": "done", "data": cached_data}
+
+    cancelled_jobs.discard(vid)
+    try:
+        final_title, final_artist, duration = _ensure_downloaded_and_normalized(
+            vid, req.url, req.custom_title, req.custom_artist, update_status=False
+        )
+        check_cancelled(vid)
+
+        sep_cfg = load_sep_config()
+        karaoke_mode = sep_cfg.get("karaoke_mode") or "backing"
+        official_hit: dict | None = None
+        is_word_lrc = False
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            lyrics_future = pool.submit(fetch_lyrics_with_meta, final_title, final_artist, duration)
+            if sep_cfg.get("prefer_official_inst", True):
+                official_hit = _try_download_official_instrumental(
+                    song_dir, vid, final_title, final_artist, duration
+                )
+            check_cancelled(vid)
+            try:
+                lrc_content, _, is_word_lrc = lyrics_future.result(timeout=20)
+            except Exception as _le:
+                print(f"[ClientPrep Lyrics Warning]: {_le}", flush=True)
+                lrc_content = ""
+
+        check_cancelled(vid)
+
+        if official_hit:
+            ttml_aligned = ""
+            if (
+                lrc_content
+                and not is_word_lrc
+                and not is_ttml_content(lrc_content)
+                and sep_cfg.get("auto_align_lyrics", True)
+                and is_aligner_ready()
+            ):
+                try:
+                    ttml_aligned = align_song_lyrics_sync(song_dir, vid, lrc_content)
+                except Exception as align_err:
+                    print(f"[ClientPrep AutoAlign Warning] {vid}: {align_err}", flush=True)
+
+            compress_song_dir_audio(song_dir)
+            meta_data = {
+                "video_id": vid,
+                "title": final_title,
+                "artist": final_artist,
+                "duration": duration,
+                "instrumental_url": f"/cache/{vid}/instrumental.mp3",
+                "vocals_url": "",
+                "original_url": f"/cache/{vid}/original.mp3" if (song_dir / "original.mp3").exists() else "",
+                "lrc": lrc_content,
+                **({"ttml": ttml_aligned} if ttml_aligned else {}),
+                "official_inst_id": official_hit["video_id"],
+                "offset_ms": 0,
+                "pitch": 0,
+                "favorite": False,
+                "karaoke_mode": "official_inst",
+            }
+            meta_file.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
+            (song_dir / ".prefetch.json").unlink(missing_ok=True)
+            upload_song_async(vid, "official")
+            return {"video_id": vid, "status": "done", "data": meta_data}
+
+        prep_data = {
+            "title": final_title,
+            "artist": final_artist,
+            "duration": duration,
+            "lrc": lrc_content,
+            "is_word_lrc": is_word_lrc,
+            "karaoke_mode": karaoke_mode,
+        }
+        (song_dir / ".client_prep.json").write_text(
+            json.dumps(prep_data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return {
+            "video_id": vid,
+            "status": "ready_for_client",
+            "audio_url": f"/cache/{vid}/original.mp3",
+            "title": final_title,
+            "artist": final_artist,
+            "duration": duration,
+            "karaoke_mode": karaoke_mode,
+            "model": get_client_onnx_model_info(karaoke_mode),
+        }
+    except JobCancelledError:
+        if not meta_file.exists():
+            shutil.rmtree(song_dir, ignore_errors=True)
+        return {"video_id": vid, "status": "cancelled", "message": "Đã hủy tác vụ."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        cancelled_jobs.discard(vid)
+
+
+@app.post("/api/client-sep/complete/{video_id}")
+async def complete_client_separation(
+    video_id: str,
+    instrumental: UploadFile = File(...),
+    vocals: UploadFile | None = File(None),
+    karaoke_mode: str = Form("backing"),
+    title: str = Form(""),
+    artist: str = Form(""),
+    duration: int = Form(0),
+):
+    """Nhận beat + giọng đã tách từ trình duyệt (WebGPU/WASM), nén 160k/96k MP3, căn lời & đồng bộ Cloud."""
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    song_dir.mkdir(exist_ok=True)
+
+    inst_ext = Path(instrumental.filename or "inst.wav").suffix.lower() or ".wav"
+    if inst_ext not in AUDIO_EXTS:
+        inst_ext = ".wav"
+    tmp_inst = song_dir / f".client_inst{inst_ext}"
+    tmp_voc = song_dir / ".client_voc.wav"
+
+    try:
+        with tmp_inst.open("wb") as out_f:
+            while True:
+                chunk = await instrumental.read(1024 * 1024)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+        if tmp_inst.stat().st_size < 10_000:
+            raise HTTPException(status_code=400, detail="File instrumental tải lên rỗng hoặc lỗi.")
+
+        has_voc_upload = False
+        if vocals is not None:
+            voc_ext = Path(vocals.filename or "voc.wav").suffix.lower() or ".wav"
+            if voc_ext not in AUDIO_EXTS:
+                voc_ext = ".wav"
+            tmp_voc = song_dir / f".client_voc{voc_ext}"
+            with tmp_voc.open("wb") as out_f:
+                while True:
+                    chunk = await vocals.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+            has_voc_upload = tmp_voc.stat().st_size >= 10_000
+
+        inst_dst = song_dir / "instrumental.mp3"
+        if not encode_audio_to_mp3(tmp_inst, inst_dst, bitrate_kbps=160):
+            raise HTTPException(status_code=500, detail="Không thể mã hóa instrumental.mp3 bằng ffmpeg.")
+
+        voc_dst = song_dir / "vocals.mp3"
+        if has_voc_upload:
+            encode_audio_to_mp3(tmp_voc, voc_dst, bitrate_kbps=96)
+    finally:
+        tmp_inst.unlink(missing_ok=True)
+        tmp_voc.unlink(missing_ok=True)
+
+    prep_file = song_dir / ".client_prep.json"
+    prep: dict = {}
+    if prep_file.exists():
+        try:
+            prep = json.loads(prep_file.read_text(encoding="utf-8"))
+        except Exception:
+            prep = {}
+
+    final_title = title.strip() or prep.get("title") or vid
+    final_artist = artist.strip() or prep.get("artist") or "YouTube"
+    final_duration = int(duration or prep.get("duration") or 0)
+    lrc_content = str(prep.get("lrc") or "")
+    is_word_lrc = bool(prep.get("is_word_lrc", False))
+    norm_mode = "instrumental" if karaoke_mode == "instrumental" else "backing"
+
+    sep_cfg = load_sep_config()
+    ttml_aligned = ""
+    if (
+        lrc_content
+        and not is_word_lrc
+        and not is_ttml_content(lrc_content)
+        and sep_cfg.get("auto_align_lyrics", True)
+        and is_aligner_ready()
+    ):
+        try:
+            ttml_aligned = align_song_lyrics_sync(song_dir, vid, lrc_content)
+        except Exception as align_err:
+            print(f"[ClientComplete AutoAlign Warning] {vid}: {align_err}", flush=True)
+
+    cleanup_redundant_original(song_dir)
+    meta_data = {
+        "video_id": vid,
+        "title": final_title,
+        "artist": final_artist,
+        "duration": final_duration,
+        "instrumental_url": f"/cache/{vid}/instrumental.mp3",
+        "vocals_url": f"/cache/{vid}/vocals.mp3" if (song_dir / "vocals.mp3").exists() else "",
+        "original_url": f"/cache/{vid}/original.mp3" if (song_dir / "original.mp3").exists() else "",
+        "lrc": lrc_content,
+        **({"ttml": ttml_aligned} if ttml_aligned else {}),
+        "offset_ms": 0,
+        "pitch": 0,
+        "favorite": False,
+        "karaoke_mode": norm_mode,
+        "separated_by": "client_onnx",
+    }
+    (song_dir / "meta.json").write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    prep_file.unlink(missing_ok=True)
+    (song_dir / ".prefetch.json").unlink(missing_ok=True)
+    upload_song_async(vid, "client-sep")
+    return {"status": "done", "video_id": vid, "data": meta_data}
+
+
+# ================= LIBRARY =================
+
+@app.get("/api/library")
+def list_cached_songs():
+    songs = []
+    for song_dir in iter_song_dirs():
+        meta_file = song_dir / "meta.json"
+        if not meta_file.exists():
+            continue
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            songs.append({
+                "video_id": data.get("video_id") or song_dir.name,
+                "title": data.get("title") or song_dir.name,
+                "artist": data.get("artist") or "YouTube",
+                "duration": int(data.get("duration") or 0),
+                "has_lyrics": bool(data.get("lrc") or data.get("ttml")),
+                "has_vocals": (song_dir / "vocals.mp3").exists(),
+                "favorite": bool(data.get("favorite", False)),
+                "pitch": int(data.get("pitch") or 0),
+                "karaoke_mode": data.get("karaoke_mode") or "",
+            })
+        except Exception:
+            continue
+    total_mb = round(get_cache_size_bytes() / (1024 * 1024), 1)
+    return {"songs": songs, "total_size_mb": total_mb}
+
+
+@app.post("/api/library/{video_id}/favorite")
+def toggle_favorite_song(video_id: str, req: UpdateFavoriteRequest | None = None):
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+    if req is not None and req.favorite is not None:
+        data["favorite"] = bool(req.favorite)
+    else:
+        data["favorite"] = not bool(data.get("favorite", False))
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    upload_song_async(vid, "favorite")
+    return {"status": "ok", "video_id": vid, "favorite": data["favorite"]}
+
+
+@app.get("/api/library/audit")
+def audit_library_songs():
+    items = [inspect_song_dir(d) for d in iter_song_dirs()]
+    incomplete = [x for x in items if x["is_incomplete"]]
+    return {"total": len(items), "incomplete_count": len(incomplete), "songs": items, "incomplete": incomplete}
+
+
+@app.post("/api/library/normalize")
+def normalize_library_songs(video_id: str | None = None):
+    if video_id:
+        vid = _require_safe_id(video_id)
+        d = CACHE_DIR / vid
+        if not d.exists() or not d.is_dir():
+            raise HTTPException(status_code=404, detail="Không tìm thấy thư mục bài hát.")
+        target_dirs = [d]
+    else:
+        target_dirs = iter_song_dirs()
+
+    normalized = [normalize_single_dir(d) for d in target_dirs]
+    return {"status": "ok", "count": len(normalized), "songs": normalized}
+
+
+@app.post("/api/library/import")
+async def import_song_manual(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    artist: str = Form("Imported"),
+    use_as_instrumental: bool = Form(False),
+    separate_now: bool = Form(False),
+):
+    orig_name = Path(file.filename or "audio.mp3").name
+    ext = Path(orig_name).suffix.lower() or ".mp3"
+    if ext not in AUDIO_EXTS:
+        raise HTTPException(status_code=400, detail=f"Định dạng file không hỗ trợ: {ext}")
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="File tải lên rỗng.")
+
+    vid, meta_data = save_imported_audio(
+        orig_name=orig_name,
+        raw_bytes=raw_bytes,
+        title=title,
+        artist=artist,
+        use_as_instrumental=use_as_instrumental,
+        separate_now=separate_now,
+    )
+
+    if separate_now and not use_as_instrumental:
+        jobs_status[vid] = {"status": "starting", "message": "Đang khởi tạo tác vụ tách beat..."}
+        background_tasks.add_task(reseparate_song_pipeline, vid)
+    else:
+        compress_song_dir_audio(CACHE_DIR / vid)
+        upload_song_async(vid, "import")
+
+    return {"status": "ok", "video_id": vid, "data": meta_data, "separate_now": separate_now}
+
+
+@app.post("/api/library/{video_id}/reseparate")
+def reseparate_song(video_id: str, background_tasks: BackgroundTasks):
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    if not song_dir.exists() or not (song_dir / "meta.json").exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+
+    current = jobs_status.get(vid, {})
+    if current.get("status") not in _ACTIVE_JOB_STATES:
+        cancelled_jobs.discard(vid)
+        jobs_status[vid] = {"status": "starting", "message": "Đang khởi tạo tách beat lại..."}
+        background_tasks.add_task(reseparate_song_pipeline, vid)
+
+    return {"status": "processing", "video_id": vid}
+
+
+@app.patch("/api/library/{video_id}")
+def update_song_meta(video_id: str, req: UpdateSongMetaRequest):
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+    if req.title.strip():
+        data["title"] = req.title.strip()
+    if req.artist.strip():
+        data["artist"] = req.artist.strip()
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    upload_song_async(vid, "meta")
+    return {"status": "ok", "data": data}
+
+
+@app.delete("/api/library/{video_id}")
+def delete_song(video_id: str):
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    if not song_dir.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    shutil.rmtree(song_dir, ignore_errors=True)
+    jobs_status.pop(vid, None)
+    delete_song_async(vid)
+    return {"status": "ok", "deleted": vid}
+
+
+# ================= LYRICS, OFFSET, ROMANIZE =================
+
+@app.post("/api/lyrics/{video_id}")
+def update_lyrics(video_id: str, req: UpdateLyricsRequest):
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+
+    raw_ttml = extract_ttml_from_input(req.ttml) or extract_ttml_from_input(req.lrc)
+    if raw_ttml:
+        if data.get("lrc") and not data.get("original_lrc"):
+            data["original_lrc"] = data["lrc"]
+        data["ttml"] = raw_ttml
+        data["lrc"] = ""
+    else:
+        data["lrc"] = req.lrc or ""
+        data.pop("ttml", None)
+
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    enrich_meta_urls(CACHE_DIR / vid, data)
+    upload_song_async(vid, "lyrics")
+    return {"status": "ok", "data": data}
+
+
+@app.post("/api/lyrics/{video_id}/restore-original")
+def restore_original_lyrics(video_id: str):
+    """Khôi phục bản lời LRC gốc trước khi căn chỉnh TTML bằng AI."""
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+    orig_lrc = (data.get("lrc") or data.get("original_lrc") or "").strip()
+    if not orig_lrc:
+        raise HTTPException(status_code=400, detail="Bài này không có bản lời LRC gốc dự phòng để khôi phục.")
+    data["lrc"] = orig_lrc
+    data.pop("ttml", None)
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    enrich_meta_urls(CACHE_DIR / vid, data)
+    upload_song_async(vid, "restore-lyrics")
+    return {"status": "ok", "data": data}
+
+
+@app.post("/api/lyrics/{video_id}/refetch")
+def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+
+    title = req.title.strip() or data.get("title", "")
+    artist = req.artist.strip() or data.get("artist", "")
+    duration = int(data.get("duration") or 0)
+
+    found_lrc, source, is_word = fetch_lyrics_with_meta(title, artist, duration)
+    if not found_lrc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Không tìm thấy lời cho '{title}' - '{artist}' trên LyricsPlus, lrc.red và LRCLIB.",
+        )
+
+    data["lrc"] = found_lrc
+    data.pop("ttml", None)
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    enrich_meta_urls(CACHE_DIR / vid, data)
+    return {"status": "ok", "source": source, "is_word": is_word, "data": data}
+
+
+@app.post("/api/lyrics/{video_id}/auto-align")
+def start_auto_align_lyrics(video_id: str, req: AutoAlignRequest, background_tasks: BackgroundTasks):
+    """Tự động căn lời Line-by-Line / plain text thành Word-by-Word TTML bằng AI MMS_FA trên vocals.mp3."""
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    if not is_aligner_ready():
+        raise HTTPException(status_code=503, detail="Chưa cài thư viện torchaudio để tự căn lời bằng AI.")
+
+    cur = get_align_status(vid)
+    if cur.get("status") == "aligning":
+        return {"status": "aligning", "video_id": vid, "message": cur.get("message", "Đang căn lời...")}
+
+    background_tasks.add_task(run_auto_align_job, vid, req.lyrics or "")
+    return {"status": "aligning", "video_id": vid, "message": "✨ Đang khởi chạy AI căn lời từng chữ..."}
+
+
+@app.get("/api/lyrics/{video_id}/align-status")
+def auto_align_lyrics_status(video_id: str):
+    vid = _require_safe_id(video_id)
+    st = get_align_status(vid)
+    if st.get("status") == "done" and isinstance(st.get("data"), dict):
+        enrich_meta_urls(CACHE_DIR / vid, st["data"])
+    return st
+
+
+@app.post("/api/offset/{video_id}")
+def update_offset(video_id: str, req: UpdateOffsetRequest):
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+    data["offset_ms"] = int(req.offset_ms)
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    upload_song_async(vid, "offset")
+    return {"status": "ok", "offset_ms": data["offset_ms"]}
+
+
+@app.post("/api/pitch/{video_id}")
+def update_pitch(video_id: str, req: UpdatePitchRequest):
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+    data["pitch"] = max(-6, min(6, int(req.pitch)))
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    upload_song_async(vid, "pitch")
+    return {"status": "ok", "pitch": data["pitch"]}
+
+
+@app.post("/api/romanize")
+def romanize_lines(req: RomanizeRequest):
+    return {"romanized": romanize_lines_list(req.lines)}
+
+
+# ================= SEPARATOR CONFIG, THUMBNAILS, SHUTDOWN =================
+
+@app.get("/api/separator-config")
+def get_sep_config():
+    return {**load_sep_config(), "local_ai": get_local_ai_status()}
+
+
+@app.post("/api/separator-config")
+def set_sep_config(req: SepConfigRequest):
+    cfg = save_sep_config(
+        req.engine,
+        req.colab_url,
+        req.local_model,
+        req.karaoke_mode,
+        req.auto_align_lyrics,
+        req.prefer_official_inst,
+    )
+    return {"status": "ok", "config": cfg}
+
+
+@app.get("/api/local-ai/status")
+def local_ai_status():
+    return get_local_ai_status()
+
+
+@app.get("/api/healthz")
+def healthz():
+    """Health check nhẹ cho Docker / Hugging Face Spaces."""
+    return {"ok": True, "cloud_mode": CLOUD_MODE}
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request):
+    return {
+        "cloud_mode": CLOUD_MODE,
+        "pin_required": is_pin_required(),
+        "authenticated": is_request_authenticated(request),
+    }
+
+
+@app.post("/api/auth/login")
+def auth_login(req: PinLoginRequest, request: Request, response: Response):
+    if not is_pin_required():
+        return {"status": "ok", "authenticated": True}
+    ip = get_client_ip(request)
+    limited, retry_after = check_rate_limited(ip)
+    if limited:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Nhập sai quá nhiều lần. Vui lòng thử lại sau {retry_after} giây.",
+        )
+    if not verify_pin(req.pin):
+        record_failed_attempt(ip)
+        raise HTTPException(status_code=401, detail="Mã PIN không đúng.")
+    clear_failed_attempts(ip)
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=make_session_token(),
+        max_age=SESSION_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return {"status": "ok", "authenticated": True}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(response: Response):
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"status": "ok", "authenticated": False}
+
+
+@app.post("/api/local-ai/install")
+def local_ai_install():
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Chế độ Cloud không hỗ trợ cài đặt thư viện trực tiếp.")
+    return start_local_ai_install()
+
+
+@app.get("/api/system-health")
+def system_health():
+    return {**get_system_health(), "cloud_mode": CLOUD_MODE}
+
+
+@app.post("/api/system/update-ytdlp")
+def update_ytdlp():
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Chế độ Cloud không hỗ trợ cập nhật yt-dlp trực tiếp.")
+    return start_ytdlp_update()
+
+
+@app.post("/api/system/cloud-sync")
+def trigger_cloud_sync():
+    """Đồng bộ lại metadata thư viện từ HF Private Dataset."""
+    return sync_metadata_from_cloud()
+
+
+@app.post("/api/system/cleanup-storage")
+def cleanup_storage():
+    """Dọn dung lượng: xóa original.mp3 thừa, nén MP3 (beat 160k / vocals 96k), xóa model thừa & ảnh preview tạm."""
+    originals_freed = 0
+    originals_count = 0
+    compressed_freed = 0
+    compressed_count = 0
+    for song_dir in iter_song_dirs():
+        freed = cleanup_redundant_original(song_dir)
+        if freed > 0:
+            originals_freed += freed
+            originals_count += 1
+        c_freed = compress_song_dir_audio(song_dir)
+        if c_freed > 0:
+            compressed_freed += c_freed
+            compressed_count += 1
+
+    models_res = cleanup_unused_models()
+
+    thumbs_freed = 0
+    thumbs_count = 0
+    if THUMBS_DIR.exists():
+        for f in THUMBS_DIR.iterdir():
+            if f.is_file():
+                try:
+                    thumbs_freed += f.stat().st_size
+                    f.unlink()
+                    thumbs_count += 1
+                except OSError:
+                    pass
+
+    total_freed = originals_freed + compressed_freed + models_res["freed_bytes"] + thumbs_freed
+    return {
+        "status": "ok",
+        "originals_removed": originals_count,
+        "originals_freed_mb": round(originals_freed / (1024 * 1024), 1),
+        "compressed_songs": compressed_count,
+        "compressed_freed_mb": round(compressed_freed / (1024 * 1024), 1),
+        "models_removed": models_res["removed_files"],
+        "models_freed_mb": round(models_res["freed_bytes"] / (1024 * 1024), 1),
+        "thumbs_removed": thumbs_count,
+        "thumbs_freed_mb": round(thumbs_freed / (1024 * 1024), 1),
+        "total_freed_mb": round(total_freed / (1024 * 1024), 1),
+    }
+
+
+@app.get("/api/thumb/{video_id}")
+def get_thumbnail(video_id: str):
+    safe_id = "".join(ch for ch in str(video_id) if ch.isalnum() or ch in ("-", "_"))
+    if not safe_id:
+        raise HTTPException(status_code=400, detail="ID ảnh bìa không hợp lệ.")
+
+    song_dir = CACHE_DIR / safe_id
+    if song_dir.is_dir():
+        saved = ensure_song_thumbnail(safe_id, song_dir)
+        if saved and saved.exists():
+            return FileResponse(str(saved), media_type="image/jpeg")
+
+    THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+    thumb_path = THUMBS_DIR / f"{safe_id}.jpg"
+    if not thumb_path.exists():
+        for quality in ("maxresdefault.jpg", "hqdefault.jpg"):
+            try:
+                r = requests.get(f"https://i.ytimg.com/vi/{safe_id}/{quality}", timeout=4)
+                if r.status_code == 200 and len(r.content) > 1000:
+                    thumb_path.write_bytes(r.content)
+                    break
+            except Exception:
+                continue
+    if thumb_path.exists():
+        return FileResponse(str(thumb_path), media_type="image/jpeg")
+    raise HTTPException(status_code=404, detail="Không tải được ảnh bìa.")
+
+
+@app.post("/api/shutdown")
+def shutdown_server():
+    """Tắt an toàn tiến trình Uvicorn khi người dùng bấm nút trên máy Local (khóa khi chạy Cloud)."""
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Chế độ Cloud không cho phép tắt server từ trình duyệt.")
+
+    def kill_soon():
+        time.sleep(0.5)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=kill_soon, daemon=True).start()
+    return {"status": "shutting_down", "message": "Server đang tắt..."}
