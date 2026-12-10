@@ -117,6 +117,7 @@ from server.playlists import (
 )
 from server.shop_requests import (
     delete_shop_request,
+    get_autopilot_progress,
     list_shop_requests,
     register_song_processor,
     send_discord_notification,
@@ -1495,6 +1496,11 @@ def update_runtime_cookies(req: UpdateCookiesRequest):
 @app.get("/api/shop-requests")
 def api_list_shop_requests(refresh: bool = False):
     return list_shop_requests(force_refresh=refresh)
+
+
+@app.get("/api/shop-requests/progress")
+def api_shop_requests_progress():
+    return get_autopilot_progress()
 
 
 @app.post("/api/shop-requests")

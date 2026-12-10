@@ -1344,7 +1344,9 @@ function _renderSingleJobHtml(item) {
   const eng = item._engine || item._assignedEngine || "";
   const engTag = eng === "align"
     ? `<span class="src-badge lib">✨ Căn lời AI</span>`
-    : eng === "client"
+    : eng === "autopilot"
+      ? `<span class="src-badge ytm">🤖 Autopilot</span>`
+      : eng === "client"
       ? `<span class="src-badge audio">🖥️ Trình duyệt AI</span>`
       : eng === "official"
         ? `<span class="src-badge lib">💿 Official</span>`
@@ -1398,6 +1400,9 @@ function renderStatusBanner(overrideItem) {
   }
   for (const alignJob of activeAlignJobs.values()) {
     items.push(alignJob);
+  }
+  if (autopilotTracker && !items.includes(autopilotTracker)) {
+    items.push(autopilotTracker);
   }
   if (manualTracker && !items.includes(manualTracker)) {
     items.push(manualTracker);
@@ -3746,7 +3751,8 @@ function _startAppAfterAuth() {
   Promise.all([syncSepRuntimeConfig(), refreshClientAiRuntimeState()]).then(() => restoreQueue());
   refreshShopRequestsState(false);
   if (!cloudModeActive) {
-    setInterval(() => refreshShopRequestsState(false), 90000);
+    pollAutopilotProgressOnce();
+    setInterval(() => refreshShopRequestsState(false), 30000);
   }
   setTimeout(() => {
     dismissIntro();
@@ -3912,6 +3918,68 @@ async function _playAutoplayNext() {
 let shopRequestsCache = [];
 let shopCanProcessLocal = true;
 let _shopNudgeTimer = null;
+let autopilotTracker = null;
+let _autopilotLastDoneAt = 0;
+let _autopilotPollTimer = null;
+
+async function pollAutopilotProgressOnce() {
+  if (cloudModeActive) return;
+  try {
+    const res = await fetch("/api/shop-requests/progress");
+    if (!res.ok) return;
+    const p = await res.json();
+
+    const badgeBtn = document.getElementById("btn-shop-badge");
+    const badgeCnt = document.getElementById("shop-badge-count");
+    if (badgeBtn && badgeCnt) {
+      const pending = Number(p.pending_count || 0);
+      badgeCnt.textContent = String(pending);
+      badgeBtn.style.display = (!cloudModeActive && (pending > 0 || p.running)) ? "inline-flex" : "none";
+    }
+
+    if (p.last_finished_at && p.last_finished_at > _autopilotLastDoneAt) {
+      const firstInit = _autopilotLastDoneAt === 0;
+      _autopilotLastDoneAt = p.last_finished_at;
+      if (!firstInit && p.last_finished_title) {
+        showToast(`🤖 Autopilot đã hoàn tất "${p.last_finished_title}" & đồng bộ lên Cloud!`);
+        refreshShopRequestsState(false);
+        if (currentPanelMode === "library" && document.getElementById("side-panel")?.classList.contains("open")) {
+          openLibrary(false);
+        }
+        if (document.getElementById("shop-inbox-modal")?.classList.contains("open")) {
+          loadShopInbox(false);
+        }
+      }
+    }
+
+    if (p.running) {
+      const stepLabel = p.total > 1 ? `(${p.index}/${p.total}) ` : "";
+      const kindTxt = p.kind === "song" ? "Tải & tách bài mới" : "Căn lời chạy chữ";
+      autopilotTracker = {
+        uid: "autopilot-active",
+        _engine: "autopilot",
+        title: `${stepLabel}${p.title || p.video_id || "Đang xử lý..."}`,
+        message: p.message || "🤖 Autopilot đang xử lý...",
+        queueInfo: p.queue || { status: "processing", detail: kindTxt },
+      };
+      renderStatusBanner();
+      _scheduleAutopilotPoll(2000);
+    } else {
+      if (autopilotTracker) {
+        autopilotTracker = null;
+        renderStatusBanner();
+      }
+      _scheduleAutopilotPoll(5000);
+    }
+  } catch (_) {
+    _scheduleAutopilotPoll(8000);
+  }
+}
+
+function _scheduleAutopilotPoll(ms) {
+  clearTimeout(_autopilotPollTimer);
+  _autopilotPollTimer = setTimeout(pollAutopilotProgressOnce, ms);
+}
 
 function _isWordSyncedLyrics(song) {
   if (!song) return true;
@@ -4230,6 +4298,7 @@ async function processShopRequestsNow(vid) {
     });
     const data = await res.json();
     showToast(data.message || "Đang xử lý yêu cầu...");
+    setTimeout(pollAutopilotProgressOnce, 400);
     setTimeout(() => loadShopInbox(true), 2500);
   } catch (e) {
     showToast("❌ Lỗi: " + e.message);

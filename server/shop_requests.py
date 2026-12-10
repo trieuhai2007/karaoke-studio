@@ -7,7 +7,7 @@ from typing import Callable
 
 import requests
 
-from server.aligner import align_song_lyrics_sync, is_aligner_ready
+from server.aligner import align_song_lyrics_sync, get_align_status, is_aligner_ready
 from server.cloud_sync import (
     download_remote_bytes,
     ensure_song_audio_local,
@@ -29,10 +29,51 @@ _autopilot_started = False
 _song_processor: Callable[[str, str, str, str, str], None] | None = None
 _processing_state: dict = {
     "running": False,
+    "kind": "",
     "current_video_id": "",
     "current_title": "",
+    "index": 0,
+    "total": 0,
     "message": "",
+    "last_finished_title": "",
+    "last_finished_at": 0.0,
 }
+
+
+def get_autopilot_progress() -> dict:
+    """Trả tiến độ tức thời của Mac Autopilot từ RAM (0 request mạng) để UI hiện thanh tiến trình 2s/lần."""
+    running = bool(_processing_state["running"])
+    vid = str(_processing_state["current_video_id"] or "")
+    kind = str(_processing_state["kind"] or "")
+    msg = str(_processing_state["message"] or "")
+    q_info = None
+
+    if running and vid:
+        if kind == "song":
+            j = jobs_status.get(vid) or {}
+            if j.get("message") and j.get("status") not in ("done", "error", "cancelled"):
+                msg = str(j["message"])
+            q_info = j.get("queue")
+        else:
+            a = get_align_status(vid) or {}
+            if a.get("message") and a.get("status") == "aligning":
+                msg = str(a["message"])
+
+    items = _load_local_requests()
+    pending_cnt = sum(1 for x in items if x.get("status") == "pending")
+    return {
+        "running": running,
+        "kind": kind,
+        "video_id": vid,
+        "title": str(_processing_state["current_title"] or ""),
+        "index": int(_processing_state["index"] or 0),
+        "total": int(_processing_state["total"] or 0),
+        "message": msg,
+        "queue": q_info,
+        "pending_count": pending_cnt,
+        "last_finished_title": str(_processing_state["last_finished_title"] or ""),
+        "last_finished_at": float(_processing_state["last_finished_at"] or 0.0),
+    }
 
 
 def register_song_processor(fn: Callable[[str, str, str, str, str], None]) -> None:
@@ -195,13 +236,15 @@ def list_shop_requests(force_refresh: bool = False) -> dict:
         items = _pull_requests_from_cloud(force=force_refresh)
     pending = [x for x in items if x.get("status") == "pending"]
     cfg = load_sep_config()
+    if pending and cfg.get("shop_autopilot", True) and _can_process_on_this_machine() and not _processing_state["running"]:
+        threading.Thread(target=_process_requests_worker, args=("",), daemon=True).start()
     return {
         "requests": items,
         "pending_count": len(pending),
         "autopilot_enabled": bool(cfg.get("shop_autopilot", True)),
         "can_process_local": _can_process_on_this_machine(),
         "discord_configured": bool(DISCORD_WEBHOOK_URL),
-        "processing": dict(_processing_state),
+        "processing": get_autopilot_progress(),
     }
 
 
@@ -290,7 +333,8 @@ def _process_requests_worker(target_video_id: str = "") -> None:
             return
 
         _processing_state["running"] = True
-        for req in targets:
+        _processing_state["total"] = len(targets)
+        for idx, req in enumerate(targets, start=1):
             vid = str(req.get("video_id") or "").strip()
             if not vid:
                 continue
@@ -299,14 +343,16 @@ def _process_requests_worker(target_video_id: str = "") -> None:
             artist = str(req.get("artist") or "YouTube")
             url = str(req.get("url") or f"https://www.youtube.com/watch?v={vid}")
 
+            _processing_state["index"] = idx
+            _processing_state["kind"] = req_kind
             _processing_state["current_video_id"] = vid
             _processing_state["current_title"] = title
             _processing_state["message"] = (
-                f"💿 Autopilot đang tải & tách bài mới '{title}'..."
+                f"💿 ({idx}/{len(targets)}) Đang tải & tách bài mới '{title}'..."
                 if req_kind == "song"
-                else f"✨ Autopilot đang căn lời từng chữ cho '{title}'..."
+                else f"✨ ({idx}/{len(targets)}) Đang căn lời từng chữ cho '{title}'..."
             )
-            print(f"[ShopAutopilot] Processing {req_kind}:{vid} ({title})...", flush=True)
+            print(f"[ShopAutopilot] Processing ({idx}/{len(targets)}) {req_kind}:{vid} ({title})...", flush=True)
 
             try:
                 song_dir = CACHE_DIR / vid
@@ -326,6 +372,7 @@ def _process_requests_worker(target_video_id: str = "") -> None:
                     meta["updated_at"] = round(time.time(), 3)
                     meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
                     # Đồng bộ đồng bộ (sync) để khi Discord báo xong là Cloud đã có ngay bài để hát!
+                    _processing_state["message"] = f"☁️ Đang đồng bộ '{title}' lên kho Hugging Face..."
                     upload_song_sync(vid, "shop-song-autopilot")
                 else:
                     if not is_aligner_ready():
@@ -362,6 +409,8 @@ def _process_requests_worker(target_video_id: str = "") -> None:
                     _push_requests_to_cloud(cur_items, f"done {req_kind}:{vid}")
 
                 send_discord_notification(title, artist, vid, completed=True, blocking=True, kind=req_kind, url=url)
+                _processing_state["last_finished_title"] = title
+                _processing_state["last_finished_at"] = round(time.time(), 3)
                 print(f"[ShopAutopilot] Done {req_kind}:{vid} ({title})!", flush=True)
             except Exception as exc:
                 print(f"[ShopAutopilot Error] {req_kind}:{vid}: {exc}", flush=True)
@@ -374,8 +423,11 @@ def _process_requests_worker(target_video_id: str = "") -> None:
                     _push_requests_to_cloud(cur_items, f"error {req_kind}:{vid}")
     finally:
         _processing_state["running"] = False
+        _processing_state["kind"] = ""
         _processing_state["current_video_id"] = ""
         _processing_state["current_title"] = ""
+        _processing_state["index"] = 0
+        _processing_state["total"] = 0
         _processing_state["message"] = ""
         _process_lock.release()
 
@@ -390,14 +442,14 @@ def trigger_shop_requests_processing(target_video_id: str = "") -> dict:
 
 
 def start_shop_autopilot_loop() -> None:
-    """Trên máy Mac (không phải Cloud Mode), tự động kiểm tra & xử lý yêu cầu làm bài / làm lời định kỳ."""
+    """Trên máy Mac (không phải Cloud Mode), tự động kiểm tra mỗi 15 giây & xử lý yêu cầu làm bài / làm lời."""
     global _autopilot_started
     if _autopilot_started or not _can_process_on_this_machine():
         return
     _autopilot_started = True
 
     def _loop() -> None:
-        time.sleep(7)
+        time.sleep(3)
         while True:
             try:
                 cfg = load_sep_config()
@@ -409,6 +461,6 @@ def start_shop_autopilot_loop() -> None:
                         _process_requests_worker("")
             except Exception as exc:
                 print(f"[ShopAutopilot Loop Warning]: {exc}", flush=True)
-            time.sleep(180)
+            time.sleep(15)
 
     threading.Thread(target=_loop, daemon=True).start()
