@@ -323,7 +323,7 @@ function getActiveSkipTarget() {
         kind: "interlude",
         targetSec: nextTargetSec,
         vocalSec: nextWordSec,
-        label: `⏭ Bỏ qua giang tấu (vào lời ${fmtTime(nextWordSec)})`,
+        label: `⏭ Bỏ qua nhạc dạo (vào lời ${fmtTime(nextWordSec)})`,
       };
     }
     const curEndSec = (parsedVocalTimeline[i].endMs - syncOffsetMs) / 1000;
@@ -360,7 +360,7 @@ function skipIntroNow() {
   showToast(
     target.kind === "intro"
       ? `⏭ Đã nhảy tới ${fmtTime(target.targetSec)} (còn 3s vào lời)!`
-      : `⏭ Đã bỏ qua giang tấu (còn 3s vào lời)!`
+      : `⏭ Đã bỏ qua nhạc dạo (còn 3s vào lời)!`
   );
 }
 
