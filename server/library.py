@@ -13,9 +13,10 @@ from pathlib import Path
 from mutagen import File as MutagenFile
 import requests
 
-from server.cloud_sync import upload_song_async
+from server.aligner import align_song_lyrics_sync, is_aligner_ready
+from server.cloud_sync import upload_song_async, upload_song_sync
 from server.config import AUDIO_EXTS, CACHE_DIR, THUMBS_DIR, JobCancelledError, cancelled_jobs, check_cancelled, jobs_status
-from server.lyrics import clean_song_title, fetch_lyrics_with_meta
+from server.lyrics import clean_song_title, fetch_lyrics_with_meta, is_ttml_content
 from server.separator import run_separation
 
 
@@ -298,6 +299,102 @@ def enrich_meta_urls(song_dir: Path, data: dict) -> dict:
     return data
 
 
+def _is_unseparated_copy(song_dir: Path) -> bool:
+    """Phát hiện bài có instrumental.mp3 thực chất chỉ là bản copy nguyên từ original.mp3 (chưa tách giọng)."""
+    orig = song_dir / "original.mp3"
+    inst = song_dir / "instrumental.mp3"
+    voc = song_dir / "vocals.mp3"
+    if voc.exists() or not orig.exists() or not inst.exists():
+        return False
+    try:
+        if orig.stat().st_size != inst.stat().st_size:
+            return False
+        h1 = hashlib.md5(orig.read_bytes()).hexdigest()
+        h2 = hashlib.md5(inst.read_bytes()).hexdigest()
+        return h1 == h2
+    except OSError:
+        return False
+
+
+def _fetch_youtube_oembed_info(video_id: str) -> tuple[str, str]:
+    """Lấy nhanh tên bài & tên kênh YouTube bằng oEmbed (0.2s, không bị YouTube chặn)."""
+    if not video_id or len(video_id) != 11:
+        return "", ""
+    try:
+        r = requests.get(
+            "https://www.youtube.com/oembed",
+            params={"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"},
+            timeout=6,
+        )
+        if r.ok:
+            data = r.json()
+            raw_title = str(data.get("title") or "").strip()
+            author = str(data.get("author_name") or "").strip()
+            author = re.sub(r"\s*-\s*Topic$", "", author, flags=re.IGNORECASE).strip()
+            if raw_title:
+                parsed_t, parsed_a = clean_song_title(raw_title)
+                return parsed_t or raw_title, parsed_a or author
+    except Exception:
+        pass
+    return "", ""
+
+
+def _resolve_missing_song_info(song_dir: Path, meta: dict) -> tuple[str, str, int]:
+    """Khôi phục tên bài, ca sĩ, thời lượng thật từ .prefetch.json hoặc YouTube oEmbed nếu bị thiếu/trùng video_id."""
+    vid = song_dir.name
+    placeholder_artists = {"", "imported / local", "unknown", "youtube"}
+
+    title = str(meta.get("title") or "").strip()
+    artist = str(meta.get("artist") or "").strip()
+    duration = int(meta.get("duration") or 0)
+
+    needs_title = (not title) or (title == vid)
+    needs_artist = artist.lower() in placeholder_artists
+
+    # 1) Ưu tiên đọc .prefetch.json có sẵn trên đĩa (không tốn mạng)
+    prefetch_file = song_dir / ".prefetch.json"
+    if (needs_title or needs_artist or duration <= 0) and prefetch_file.exists():
+        try:
+            pf = json.loads(prefetch_file.read_text(encoding="utf-8"))
+            if isinstance(pf, dict):
+                pf_t = str(pf.get("title") or "").strip()
+                pf_a = str(pf.get("artist") or "").strip()
+                pf_d = int(pf.get("duration") or 0)
+                if needs_title and pf_t and pf_t != vid:
+                    title = pf_t
+                    needs_title = False
+                if needs_artist and pf_a and pf_a.lower() not in placeholder_artists:
+                    artist = pf_a
+                    needs_artist = False
+                if duration <= 0 and pf_d > 0:
+                    duration = pf_d
+        except Exception:
+            pass
+
+    # 2) Nếu vẫn thiếu và vid là YouTube ID 11 ký tự -> tra YouTube oEmbed
+    if needs_title or needs_artist:
+        oe_t, oe_a = _fetch_youtube_oembed_info(vid)
+        if needs_title and oe_t:
+            title = oe_t
+        if needs_artist and oe_a:
+            artist = oe_a
+
+    # Dọn số thứ tự đầu tên bài (vd: "04 Chiec Khan Gio Am" -> "Chiec Khan Gio Am")
+    if title:
+        cleaned_num = re.sub(r"^\d{1,2}\s*[-._]?\s+(?=[A-Za-zÀ-ỹ])", "", title).strip()
+        if cleaned_num:
+            title = cleaned_num
+
+    if duration <= 0:
+        orig_mp3 = song_dir / "original.mp3"
+        inst_mp3 = song_dir / "instrumental.mp3"
+        probe_src = orig_mp3 if orig_mp3.exists() else inst_mp3
+        if probe_src.exists():
+            duration = probe_audio_duration(probe_src)
+
+    return title or vid, artist or "Imported / Local", duration
+
+
 def inspect_song_dir(song_dir: Path) -> dict:
     vid = song_dir.name
     meta_file = song_dir / "meta.json"
@@ -316,6 +413,7 @@ def inspect_song_dir(song_dir: Path) -> dict:
     has_orig = (song_dir / "original.mp3").exists()
     has_inst = (song_dir / "instrumental.mp3").exists()
     has_vocals = (song_dir / "vocals.mp3").exists()
+    unseparated = _is_unseparated_copy(song_dir)
 
     missing = []
     if not meta_ok:
@@ -324,6 +422,10 @@ def inspect_song_dir(song_dir: Path) -> dict:
         missing.append("original.mp3")
     if not has_inst:
         missing.append("instrumental.mp3")
+    elif unseparated and meta.get("karaoke_mode") != "official_inst":
+        missing.append("chưa tách beat")
+    if (meta.get("title") or vid) == vid:
+        missing.append("tên bài")
 
     return {
         "video_id": vid,
@@ -335,6 +437,7 @@ def inspect_song_dir(song_dir: Path) -> dict:
         "has_original": has_orig,
         "has_instrumental": has_inst,
         "has_vocals": has_vocals,
+        "unseparated_copy": unseparated,
         "favorite": bool(meta.get("favorite", False)),
         "pitch": int(meta.get("pitch") or 0),
         "karaoke_mode": meta.get("karaoke_mode") or "",
@@ -390,9 +493,6 @@ def normalize_single_dir(song_dir: Path) -> dict:
         except Exception:
             pass
 
-    if not inst_mp3.exists() and orig_mp3.exists():
-        shutil.copy2(orig_mp3, inst_mp3)
-
     for tmp_f in song_dir.glob("*.tmp"):
         try:
             tmp_f.unlink()
@@ -400,17 +500,9 @@ def normalize_single_dir(song_dir: Path) -> dict:
             pass
 
     ensure_song_thumbnail(vid, song_dir)
-
-    duration = int(meta.get("duration") or 0)
-    if duration <= 0:
-        probe_src = orig_mp3 if orig_mp3.exists() else inst_mp3
-        if probe_src.exists():
-            duration = probe_audio_duration(probe_src)
-
+    title, artist, duration = _resolve_missing_song_info(song_dir, meta)
     cleanup_redundant_original(song_dir)
 
-    title = (meta.get("title") or vid).strip()
-    artist = (meta.get("artist") or "Imported / Local").strip()
     normalized_meta = {
         "video_id": vid,
         "title": title,
@@ -425,9 +517,88 @@ def normalize_single_dir(song_dir: Path) -> dict:
         "pitch": int(meta.get("pitch") or 0),
         "favorite": bool(meta.get("favorite", False)),
         **({"karaoke_mode": meta["karaoke_mode"]} if meta.get("karaoke_mode") else {}),
+        "updated_at": round(time.time(), 3),
     }
     meta_file.write_text(json.dumps(normalized_meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return inspect_song_dir(song_dir)
+
+
+def recover_single_song_dir(song_dir: Path, prefer_engine: str = "local", sync_cloud: bool = True) -> dict:
+    """Khôi phục trọn vẹn 1 bài thiếu thông tin / chưa tách beat: lấy tên thật + tách AI + tìm/căn lời + nén + đồng bộ Cloud."""
+    vid = song_dir.name
+    meta_file = song_dir / "meta.json"
+    meta: dict = {}
+    if meta_file.exists():
+        try:
+            loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except Exception:
+            meta = {}
+
+    title, artist, duration = _resolve_missing_song_info(song_dir, meta)
+    ensure_song_thumbnail(vid, song_dir)
+
+    inst_mp3 = song_dir / "instrumental.mp3"
+    orig_mp3 = song_dir / "original.mp3"
+    need_sep = (not inst_mp3.exists()) or _is_unseparated_copy(song_dir)
+
+    sep_info: dict = {}
+    if need_sep:
+        if not orig_mp3.exists():
+            _ensure_reseparate_source(song_dir, vid)
+        if inst_mp3.exists() and _is_unseparated_copy(song_dir):
+            inst_mp3.unlink(missing_ok=True)
+        jobs_status[vid] = {"status": "separating", "message": f"🔧 Đang tách beat khôi phục cho '{title}'..."}
+        sep_info = run_separation(song_dir, vid, prefer_engine=prefer_engine) or {}
+
+    lrc_content = str(meta.get("lrc") or "").strip()
+    ttml_content = str(meta.get("ttml") or "").strip()
+    is_word_lrc = False
+    if not lrc_content and not ttml_content:
+        jobs_status[vid] = {"status": "fetching_lyrics", "message": f"🔍 Đang tìm lời cho '{title}'..."}
+        lrc_content, _, is_word_lrc = fetch_lyrics_with_meta(title, artist, duration)
+
+    if (
+        lrc_content
+        and not ttml_content
+        and not is_word_lrc
+        and not is_ttml_content(lrc_content)
+        and is_aligner_ready()
+    ):
+        try:
+            jobs_status[vid] = {"status": "separating", "message": f"✨ Đang căn lời từng chữ AI cho '{title}'..."}
+            ttml_content = align_song_lyrics_sync(song_dir, vid, lrc_content)
+        except Exception as align_err:
+            print(f"[Recover AutoAlign Warning] {vid}: {align_err}", flush=True)
+
+    from server.audio_utils import compress_song_dir_audio
+
+    cleanup_redundant_original(song_dir)
+    compress_song_dir_audio(song_dir)
+
+    final_meta = {
+        "video_id": vid,
+        "title": title,
+        "artist": artist,
+        "duration": duration,
+        "instrumental_url": f"/cache/{vid}/instrumental.mp3",
+        "vocals_url": f"/cache/{vid}/vocals.mp3" if (song_dir / "vocals.mp3").exists() else "",
+        "original_url": f"/cache/{vid}/original.mp3" if orig_mp3.exists() else "",
+        "lrc": lrc_content,
+        **({"ttml": ttml_content} if ttml_content else {}),
+        "offset_ms": int(meta.get("offset_ms") or 0),
+        "pitch": int(meta.get("pitch") or 0),
+        "favorite": bool(meta.get("favorite", False)),
+        "karaoke_mode": sep_info.get("karaoke_mode") or meta.get("karaoke_mode") or "backing",
+        "updated_at": round(time.time(), 3),
+    }
+    meta_file.write_text(json.dumps(final_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    (song_dir / ".prefetch.json").unlink(missing_ok=True)
+    if sync_cloud:
+        upload_song_sync(vid, "recover")
+    jobs_status[vid] = {"status": "done", "message": "Khôi phục hoàn tất!", "data": final_meta}
+    return final_meta
 
 
 def reseparate_song_pipeline(video_id: str) -> None:

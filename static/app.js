@@ -4745,4 +4745,28 @@ async function saveRuntimeCookiesFromUI() {
   }
 }
 
+async function recoverIncompleteLibrary() {
+  try {
+    const res = await fetch("/api/library/recover", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không thể khôi phục");
+    showToast(data.message || "🔧 Đang khôi phục thư viện...");
+    if (data.queued > 0 && Array.isArray(data.video_ids)) {
+      const tracker = { title: `Khôi phục ${data.queued} bài thiếu thông tin`, message: data.message, queueInfo: null };
+      renderStatusBanner(tracker);
+      for (let i = 0; i < data.video_ids.length; i++) {
+        const vid = data.video_ids[i];
+        tracker.title = `(${i + 1}/${data.queued}) Khôi phục ${vid}`;
+        renderStatusBanner(tracker);
+        await pollJobStatus(vid, tracker);
+      }
+      renderStatusBanner(null);
+      showToast(`✅ Đã khôi phục xong ${data.queued} bài hát!`);
+      openLibrary(false);
+    }
+  } catch (e) {
+    showToast("❌ Lỗi khôi phục: " + e.message);
+  }
+}
+
 bootstrapApp();

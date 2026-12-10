@@ -87,6 +87,7 @@ from server.library import (
     inspect_song_dir,
     iter_song_dirs,
     normalize_single_dir,
+    recover_single_song_dir,
     reseparate_song_pipeline,
     save_imported_audio,
     search_local_library,
@@ -1154,6 +1155,40 @@ def normalize_library_songs(video_id: str | None = None):
 
     normalized = [normalize_single_dir(d) for d in target_dirs]
     return {"status": "ok", "count": len(normalized), "songs": normalized}
+
+
+@app.post("/api/library/recover")
+def recover_incomplete_songs(background_tasks: BackgroundTasks, video_id: str | None = None):
+    """Khôi phục bài thiếu tên/ca sĩ hoặc chưa tách beat (chỉ có original.mp3 / instrumental copy chưa tách)."""
+    if video_id:
+        vid = _require_safe_id(video_id)
+        d = CACHE_DIR / vid
+        if not d.exists() or not d.is_dir():
+            raise HTTPException(status_code=404, detail="Không tìm thấy thư mục bài hát.")
+        targets = [d]
+    else:
+        targets = [d for d in iter_song_dirs() if inspect_song_dir(d)["is_incomplete"]]
+
+    if not targets:
+        return {"status": "ok", "queued": 0, "video_ids": [], "message": "✅ Tất cả bài hát trong Thư viện đều đã đầy đủ!"}
+
+    vids = [d.name for d in targets]
+
+    def _run_batch(dirs: list[Path]) -> None:
+        for d in dirs:
+            try:
+                recover_single_song_dir(d, prefer_engine="local", sync_cloud=True)
+            except Exception as exc:
+                print(f"[Recover Error] {d.name}: {exc}", flush=True)
+                jobs_status[d.name] = {"status": "error", "message": str(exc)}
+
+    background_tasks.add_task(_run_batch, targets)
+    return {
+        "status": "processing",
+        "queued": len(vids),
+        "video_ids": vids,
+        "message": f"🔧 Đang khôi phục & tách beat cho {len(vids)} bài thiếu thông tin...",
+    }
 
 
 @app.post("/api/library/import")
