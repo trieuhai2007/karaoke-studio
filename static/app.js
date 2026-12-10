@@ -1674,6 +1674,7 @@ async function _processSingleQueueItem(nextItem, assignedEngine) {
       nextItem.message = outcome.message;
       updateQueueBadge();
       showToast(`❌ Lỗi tách "${nextItem.title}": ${outcome.message}`);
+      if (cloudModeActive) _showCloudSongErrorShopNudge(nextItem);
     }
   } catch (e) {
     if (nextItem._cancelled || e.name === "AbortError") {
@@ -1682,6 +1683,7 @@ async function _processSingleQueueItem(nextItem, assignedEngine) {
     nextItem.status = "error";
     nextItem.message = e.message;
     updateQueueBadge();
+    if (cloudModeActive) _showCloudSongErrorShopNudge(nextItem);
   } finally {
     delete nextItem._abortCtrl;
     activeJobs.delete(nextItem);
@@ -1789,6 +1791,7 @@ function renderQueueList(animate = false) {
       </div>
       <div class="song-actions">
         ${item.status === "ready" ? `<button class="icon-btn primary" title="Hát ngay" onclick="playQueueIndex(${idx})">▶</button>` : ""}
+        ${(item.status === "error" && cloudModeActive) ? `<button class="icon-btn primary" title="Gửi về máy Mac chủ shop tải & tách hộ" onclick="requestShopForQueueIndex(${idx})">💻 Nhờ tách</button>` : ""}
         ${idx > 0 ? `<button class="icon-btn" title="Đưa lên đầu" onclick="moveQueueTop(${idx})">⬆</button>` : ""}
         <button class="icon-btn danger" title="Xóa khỏi hàng chờ" onclick="removeQueueIndex(${idx})">✕</button>
       </div>
@@ -1903,13 +1906,30 @@ async function runDirectSearch(queryText) {
       const durText = item.duration || (item.duration_sec ? fmtTime(item.duration_sec) : "");
       const cachedBadge = item.is_cached && item.source !== "library" ? " • ✅ Đã lưu" : "";
       const srcBadge = renderSourceBadge(item);
+      const shopBtnHtml = (cloudModeActive && !item.is_cached)
+        ? `<button type="button" class="icon-btn" data-act="shop-song" title="Nhờ chủ shop (máy Mac M1) tải, tách beat & làm lời chạy chữ hộ">📩</button>`
+        : "";
       row.innerHTML = `
         ${item.thumbnail ? `<img src="${escapeHtml(item.thumbnail)}" alt="" onerror="this.style.display='none'" style="width:46px;height:46px;border-radius:8px;object-fit:cover;" />` : ""}
         <div class="song-meta">
           <div class="song-title">${escapeHtml(item.title)}</div>
           <div class="song-sub">${srcBadge}${escapeHtml(channelName)}${durText ? " • " + escapeHtml(durText) : ""}${cachedBadge}</div>
         </div>
+        ${shopBtnHtml}
       `;
+      const sBtn = row.querySelector('[data-act="shop-song"]');
+      if (sBtn) {
+        sBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          closeSearchPanel();
+          openShopSongRequestModal({
+            video_id: item.video_id || "",
+            url: item.url || (item.video_id ? `https://www.youtube.com/watch?v=${item.video_id}` : ""),
+            title: item.title,
+            artist: channelName,
+          });
+        };
+      }
       row.onclick = () => selectSearchResult(item);
       panel.appendChild(row);
     });
@@ -2015,9 +2035,25 @@ async function loadExploreFeed(category = "trending", refresh = false) {
         </div>
         <div style="padding:10px;display:flex;flex-direction:column;gap:4px;">
           <div style="font-size:13px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.title)}</div>
-          <div style="font-size:12px;opacity:0.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.artist || "YouTube Music")}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <div style="font-size:12px;opacity:0.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">${escapeHtml(item.artist || "YouTube Music")}</div>
+            ${cloudModeActive ? `<button type="button" class="icon-btn" data-act="explore-shop" title="Nhờ chủ shop (máy Mac M1) tải & tách bài này hộ" style="padding:3px 6px;font-size:11px;">📩</button>` : ""}
+          </div>
         </div>
       `;
+      const expShopBtn = card.querySelector('[data-act="explore-shop"]');
+      if (expShopBtn) {
+        expShopBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          closeExploreModal();
+          openShopSongRequestModal({
+            video_id: item.video_id,
+            url: item.url || `https://www.youtube.com/watch?v=${item.video_id}`,
+            title: item.title,
+            artist: item.artist || "YouTube Music",
+          });
+        });
+      }
       card.addEventListener("click", () => {
         const watchUrl = item.url || `https://www.youtube.com/watch?v=${item.video_id}`;
         closeExploreModal();
@@ -3951,16 +3987,104 @@ function _maybeShowShopNudge(song) {
   }, 1500);
 }
 
-function openShopRequestModal() {
-  if (!currentSong) return;
+let _shopReqDraft = { kind: "align", video_id: "", url: "", title: "", artist: "" };
+
+function _showCloudSongErrorShopNudge(queueItem) {
+  if (!queueItem) return;
   dismissShopNudge();
+  const banner = document.getElementById("shop-nudge-banner");
+  if (!banner) return;
+  const txt = banner.querySelector(".shop-nudge-txt");
+  const cta = banner.querySelector(".shop-nudge-cta");
+  if (txt) txt.textContent = `⚠️ Cloud bị YouTube chặn bài "${queueItem.title || queueItem.video_id}"!`;
+  if (cta) {
+    cta.textContent = "💻 Nhờ chủ shop tải & tách hộ";
+    cta.onclick = () => {
+      dismissShopNudge();
+      openShopSongRequestModal({
+        video_id: queueItem.video_id || "",
+        url: queueItem.url || "",
+        title: queueItem.title || queueItem.url,
+        artist: queueItem.artist || "YouTube",
+      });
+    };
+  }
+  banner.classList.add("visible");
+  _shopNudgeTimer = setTimeout(() => dismissShopNudge(), 18000);
+}
+
+function requestShopForQueueIndex(idx) {
+  const item = playQueue[idx];
+  if (!item) return;
+  openShopSongRequestModal({
+    video_id: item.video_id || "",
+    url: item.url || "",
+    title: item.title || item.url,
+    artist: item.artist || "YouTube",
+  });
+}
+
+function _openShopRequestModalWithDraft(draft) {
+  dismissShopNudge();
+  _shopReqDraft = draft;
+  const isSong = draft.kind === "song";
+  const titleEl = document.getElementById("shop-req-title");
+  if (titleEl) {
+    titleEl.textContent = isSong
+      ? "💻 Nhờ chủ shop tải & tách bài mới"
+      : "🙋 Nhắc chủ shop làm lời chạy chữ";
+  }
+  const descEl = document.getElementById("shop-req-desc");
+  if (descEl) {
+    descEl.textContent = isSong
+      ? "Gửi bài này về máy Mac của chủ shop (kèm tin Discord): máy Mac dùng IP nhà tải YouTube + tách bằng GPU M1 + tự căn lời chạy từng chữ rồi đẩy thẳng lên Cloud cho bạn hát!"
+      : "Bài này hiện chỉ có lời từng dòng. Gửi yêu cầu về máy Mac của chủ shop (kèm thông báo Discord) để AI tự căn khớp từng chữ siêu mượt nhé!";
+  }
+  const chipsEl = document.getElementById("shop-req-chips");
+  if (chipsEl) {
+    const presets = isSong
+      ? [
+          ["🔥 Tách gấp nha chủ shop", "🔥 Chủ shop ơi tách gấp bài này giúp tui nha, Cloud bị YouTube chặn rùi!"],
+          ["🎤 Bài tủ không thể thiếu", "🎤 Bài tủ của tui đó, nhờ chủ shop tách M1 + làm chạy chữ luôn nha!"],
+          ["💖 Cảm ơn chủ shop", "💖 Cảm ơn chủ shop nhiều lắm nha!"],
+        ]
+      : [
+          ["🔥 Gấp nha chủ shop", "🔥 Bài này điệp khúc cháy quá, làm gấp giúp tui nha chủ shop!"],
+          ["🎤 Bài tủ của tui", "🎤 Bài tủ của tui đó, nhờ chủ shop căn chạy từng chữ nha!"],
+          ["💖 Cảm ơn chủ shop", "💖 Cảm ơn chủ shop trước nha!"],
+        ];
+    chipsEl.innerHTML = presets
+      .map(([lbl, val]) => `<button type="button" class="chip-btn" onclick="pickShopNotePreset('${escapeHtml(val).replace(/'/g, "\\'")}')">${escapeHtml(lbl)}</button>`)
+      .join("");
+  }
   const label = document.getElementById("shop-req-song-label");
   if (label) {
-    label.innerHTML = `<strong>${escapeHtml(currentSong.title || currentSong.video_id)}</strong><br><span style="color:var(--muted);font-size:12px;">${escapeHtml(currentSong.artist || "YouTube")}</span>`;
+    label.innerHTML = `<strong>${escapeHtml(draft.title || draft.video_id || draft.url)}</strong><br><span style="color:var(--muted);font-size:12px;">${escapeHtml(draft.artist || "YouTube")}</span>`;
   }
   const inp = document.getElementById("shop-req-note");
   if (inp) inp.value = "";
   document.getElementById("shop-req-modal")?.classList.add("open");
+}
+
+function openShopRequestModal() {
+  if (!currentSong) return;
+  _openShopRequestModalWithDraft({
+    kind: "align",
+    video_id: currentSong.video_id || "",
+    url: currentSong.video_id ? `https://www.youtube.com/watch?v=${currentSong.video_id}` : "",
+    title: currentSong.title || currentSong.video_id,
+    artist: currentSong.artist || "YouTube",
+  });
+}
+
+function openShopSongRequestModal({ video_id = "", url = "", title = "", artist = "YouTube" }) {
+  _openShopRequestModalWithDraft({
+    kind: "song",
+    video_id,
+    url,
+    title: title || video_id || url,
+    artist: artist || "YouTube",
+  });
 }
 
 function closeShopRequestModal() {
@@ -3973,7 +4097,8 @@ function pickShopNotePreset(text) {
 }
 
 async function submitShopRequestNow() {
-  if (!currentSong) return;
+  const d = _shopReqDraft;
+  if (!d || (!d.video_id && !d.url)) return;
   const btn = document.getElementById("btn-submit-shop-req");
   const note = (document.getElementById("shop-req-note")?.value || "").trim();
   if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang gửi..."; }
@@ -3982,9 +4107,11 @@ async function submitShopRequestNow() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        video_id: currentSong.video_id,
-        title: currentSong.title || currentSong.video_id,
-        artist: currentSong.artist || "YouTube",
+        kind: d.kind || "align",
+        video_id: d.video_id || "",
+        url: d.url || "",
+        title: d.title || d.video_id || "",
+        artist: d.artist || "YouTube",
         note,
       }),
     });
@@ -3993,10 +4120,11 @@ async function submitShopRequestNow() {
     closeShopRequestModal();
     await refreshShopRequestsState(false);
     const reqInfo = data.request || {};
+    const actionTxt = d.kind === "song" ? "nhờ chủ shop tải & tách bài mới" : "nhắc chủ shop làm lời";
     if (reqInfo.discord_sent) {
-      showToast("📨 Đã nhắc chủ shop & bắn thông báo về Discord thành công!");
+      showToast(`📨 Đã ${actionTxt} & bắn thông báo về Discord thành công!`);
     } else {
-      showToast("📨 Đã lưu yêu cầu lên Cloud (máy Mac sẽ tự làm khi mở app; chưa gắn Discord Webhook trên server này).");
+      showToast(`📨 Đã lưu yêu cầu ${actionTxt} lên Cloud (máy Mac sẽ tự xử lý khi mở app)!`);
     }
   } catch (e) {
     showToast("❌ Lỗi gửi yêu cầu: " + e.message);
@@ -4048,20 +4176,23 @@ async function loadShopInbox(force = true) {
   items.forEach((it) => {
     const row = document.createElement("div");
     row.className = "song-item";
+    const kindBadge = it.kind === "song"
+      ? `<span class="src-badge ytm">💿 Tách bài mới</span>`
+      : `<span class="src-badge audio">✨ Làm lời</span>`;
     const stBadge = it.status === "done"
       ? `<span class="src-badge lib">✅ Đã xong</span>`
       : it.status === "error"
         ? `<span class="src-badge" style="background:rgba(239,68,68,0.28);color:#fca5a5;">⚠️ Lỗi</span>`
-        : `<span class="src-badge audio">⏳ Chờ làm lời</span>`;
+        : `<span class="src-badge">⏳ Chờ</span>`;
     const noteHtml = it.note ? `<div style="font-size:11.5px;color:#fde68a;margin-top:2px;">💬 "${escapeHtml(it.note)}"</div>` : "";
     const errHtml = it.error ? `<div style="font-size:11px;color:#fca5a5;margin-top:2px;">${escapeHtml(it.error)}</div>` : "";
     const actionBtn = (data.can_process_local && it.status !== "done")
-      ? `<button class="icon-btn primary" data-act="run" title="Chạy AI căn lời ngay">✨ Làm</button>`
+      ? `<button class="icon-btn primary" data-act="run" title="Xử lý ngay trên máy Mac">✨ Làm</button>`
       : "";
     row.innerHTML = `
       <img src="/api/thumb/${escapeHtml(it.video_id)}" alt="" onerror="this.style.display='none'" />
       <div class="song-meta">
-        <div class="song-title">${stBadge} ${escapeHtml(it.title || it.video_id)}</div>
+        <div class="song-title">${kindBadge}${stBadge} ${escapeHtml(it.title || it.video_id)}</div>
         <div class="song-sub">${escapeHtml(it.artist || "YouTube")}</div>
         ${noteHtml}${errHtml}
       </div>

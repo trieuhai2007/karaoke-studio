@@ -118,6 +118,7 @@ from server.playlists import (
 from server.shop_requests import (
     delete_shop_request,
     list_shop_requests,
+    register_song_processor,
     send_discord_notification,
     start_shop_autopilot_loop,
     submit_shop_request,
@@ -178,7 +179,8 @@ async def cloud_pin_auth_middleware(request: Request, call_next):
 
 @app.on_event("startup")
 def _on_startup_cloud_sync():
-    """Khởi động đồng bộ 2 chiều từ HF Private Dataset & vòng lặp Mac Autopilot làm lời chạy chữ."""
+    """Khởi động đồng bộ 2 chiều từ HF Private Dataset & vòng lặp Mac Autopilot (tách bài + làm lời)."""
+    register_song_processor(process_song_pipeline)
     sync_metadata_async()
     start_shop_autopilot_loop()
 
@@ -274,10 +276,12 @@ class PinLoginRequest(BaseModel):
 
 
 class ShopRequestCreate(BaseModel):
-    video_id: str
+    video_id: str = ""
     title: str = ""
     artist: str = ""
     note: str = ""
+    kind: str = "align"
+    url: str = ""
 
 
 class ShopProcessRequest(BaseModel):
@@ -637,6 +641,7 @@ def process_song_pipeline(
             "pitch": 0,
             "favorite": False,
             "karaoke_mode": sep_info.get("karaoke_mode") or "backing",
+            "updated_at": round(time.time(), 3),
         }
         meta_file.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
         prefetch_file.unlink(missing_ok=True)
@@ -1494,8 +1499,16 @@ def api_list_shop_requests(refresh: bool = False):
 
 @app.post("/api/shop-requests")
 def api_submit_shop_request(req: ShopRequestCreate):
-    vid = _require_safe_id(req.video_id)
-    entry = submit_shop_request(vid, req.title, req.artist, req.note)
+    raw_vid = (req.video_id or "").strip() or (extract_video_id_from_url(req.url) or "")
+    vid = _require_safe_id(raw_vid)
+    entry = submit_shop_request(
+        vid,
+        req.title,
+        req.artist,
+        req.note,
+        kind=req.kind,
+        url=req.url,
+    )
     return {"status": "ok", "request": entry}
 
 

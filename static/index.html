@@ -571,18 +571,18 @@
     </div>
   </div>
 
-  <!-- Modal: Nhắc chủ shop làm lời chạy chữ -->
+  <!-- Modal: Nhắc chủ shop (làm lời chạy chữ HOẶC tải & tách bài mới bằng máy Mac) -->
   <div id="shop-req-modal" class="modal-backdrop">
     <div class="modal-box narrow">
       <div style="display:flex;align-items:center;justify-content:space-between;">
-        <strong style="font-size:16px;">🙋 Nhắc chủ shop làm lời chạy chữ</strong>
+        <strong id="shop-req-title" style="font-size:16px;">🙋 Nhắc chủ shop làm lời chạy chữ</strong>
         <button onclick="closeShopRequestModal()" style="padding:4px 10px;">✕</button>
       </div>
       <div id="shop-req-song-label" style="font-size:13px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid var(--glass-border);"></div>
-      <div style="font-size:12px;color:var(--muted);line-height:1.45;">
+      <div id="shop-req-desc" style="font-size:12px;color:var(--muted);line-height:1.45;">
         Bài này hiện chỉ có lời từng dòng. Gửi yêu cầu về máy Mac của chủ shop (kèm thông báo Discord) để AI tự căn khớp từng chữ siêu mượt nhé!
       </div>
-      <div class="shop-preset-chips">
+      <div id="shop-req-chips" class="shop-preset-chips">
         <button type="button" class="chip-btn" onclick="pickShopNotePreset('🔥 Bài này điệp khúc cháy quá, làm gấp giúp tui nha chủ shop!')">🔥 Gấp nha chủ shop</button>
         <button type="button" class="chip-btn" onclick="pickShopNotePreset('🎤 Bài tủ của tui đó, nhờ chủ shop căn chạy từng chữ nha!')">🎤 Bài tủ của tui</button>
         <button type="button" class="chip-btn" onclick="pickShopNotePreset('💖 Cảm ơn chủ shop trước nha!')">💖 Cảm ơn chủ shop</button>
@@ -595,11 +595,11 @@
     </div>
   </div>
 
-  <!-- Modal: Hộp thư Yêu cầu làm lời (Chủ shop Mac + Autopilot) -->
+  <!-- Modal: Hộp thư Yêu cầu (Chủ shop Mac + Autopilot) -->
   <div id="shop-inbox-modal" class="modal-backdrop">
     <div class="modal-box">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <strong style="font-size:16px;">📩 Hộp thư Yêu cầu làm lời chạy chữ</strong>
+        <strong style="font-size:16px;">📩 Hộp thư Chủ shop (Tách bài & Làm lời)</strong>
         <div style="display:flex;gap:6px;">
           <button onclick="loadShopInbox(true)">🔄 Làm mới</button>
           <button onclick="closeShopInboxModal()" style="padding:4px 10px;">✕</button>
