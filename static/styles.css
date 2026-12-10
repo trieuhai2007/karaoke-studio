@@ -1185,6 +1185,9 @@ footer {
 }
 .modal-box {
   width: min(680px, 100%);
+  max-height: min(90dvh, calc(100dvh - 28px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: #161620;
   border: 1px solid var(--glass-border);
   border-radius: 16px;
@@ -1197,11 +1200,26 @@ footer {
   transform: translateY(16px) scale(0.955);
   transition: transform 0.32s var(--ease-spring), opacity 0.22s ease;
 }
+.modal-box.narrow {
+  width: min(490px, 100%);
+  gap: 10px;
+}
+.modal-sticky-footer {
+  position: sticky;
+  bottom: -18px;
+  margin: 4px -18px -18px;
+  padding: 10px 18px 14px;
+  background: linear-gradient(180deg, rgba(22, 22, 32, 0.88), #161620 26%);
+  border-top: 1px solid var(--glass-border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  z-index: 4;
+}
 .modal-backdrop.open .modal-box {
   opacity: 1;
   transform: translateY(0) scale(1);
 }
-.modal-box.narrow { width: min(460px, 100%); }
 .modal-box.wide { width: min(920px, 96vw); max-height: 86vh; overflow: hidden; }
 .modal-box textarea {
   width: 100%;
@@ -1637,6 +1655,11 @@ body.lite-mode #btn-play.primary {
     max-height: 88dvh;
     padding: 14px;
     border-radius: 16px;
+  }
+  .modal-sticky-footer {
+    bottom: -14px;
+    margin: 4px -14px -14px;
+    padding: 10px 14px 12px;
   }
   #explore-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
