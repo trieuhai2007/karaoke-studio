@@ -118,6 +118,7 @@ from server.playlists import (
 from server.shop_requests import (
     delete_shop_request,
     list_shop_requests,
+    send_discord_notification,
     start_shop_autopilot_loop,
     submit_shop_request,
     trigger_shop_requests_processing,
@@ -1477,6 +1478,21 @@ def api_toggle_shop_autopilot(req: ShopAutopilotRequest):
     if cfg.get("shop_autopilot"):
         start_shop_autopilot_loop()
     return {"status": "ok", "autopilot_enabled": cfg.get("shop_autopilot", True)}
+
+
+@app.post("/api/shop-requests/test-discord")
+def api_test_discord_webhook():
+    ok, msg = send_discord_notification(
+        title="Kiểm tra kết nối Discord",
+        artist="Karaoke Studio",
+        video_id="test",
+        note="🔔 Tin nhắn thử nghiệm — nếu thấy dòng này nghĩa là Discord Bot đã kết nối thành công!",
+        completed=False,
+        blocking=True,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"status": "ok", "detail": msg}
 
 
 # ================= PLAYLISTS & RECENT HISTORY =================

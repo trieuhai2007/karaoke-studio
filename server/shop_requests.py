@@ -96,13 +96,14 @@ def send_discord_notification(
     video_id: str,
     note: str = "",
     completed: bool = False,
-) -> None:
+    blocking: bool = False,
+) -> tuple[bool, str]:
     """Gửi thông báo đẹp qua Discord Webhook (nếu đã cấu hình DISCORD_WEBHOOK_URL)."""
     webhook_url = DISCORD_WEBHOOK_URL
     if not webhook_url:
-        return
+        return False, "Chưa cấu hình DISCORD_WEBHOOK_URL."
 
-    def _post() -> None:
+    def _post() -> tuple[bool, str]:
         try:
             if completed:
                 embed = {
@@ -132,11 +133,26 @@ def send_discord_notification(
                     "fields": fields,
                     "footer": {"text": f"Karaoke Studio Cloud • {video_id}"},
                 }
-            requests.post(webhook_url, json={"embeds": [embed]}, timeout=8)
+            resp = requests.post(
+                webhook_url,
+                json={"username": "Karaoke Studio", "embeds": [embed]},
+                headers={"User-Agent": "KaraokeStudio/1.0"},
+                timeout=8,
+            )
+            if resp.status_code in (200, 204):
+                print(f"[Discord Webhook OK] {video_id} (HTTP {resp.status_code})", flush=True)
+                return True, f"HTTP {resp.status_code}"
+            err_msg = f"Discord trả HTTP {resp.status_code}: {resp.text[:160]}"
+            print(f"[Discord Webhook Error] {err_msg}", flush=True)
+            return False, err_msg
         except Exception as exc:
             print(f"[Discord Webhook Warning]: {exc}", flush=True)
+            return False, str(exc)
 
+    if blocking:
+        return _post()
     threading.Thread(target=_post, daemon=True).start()
+    return True, "queued"
 
 
 def list_shop_requests(force_refresh: bool = False) -> dict:
@@ -184,8 +200,10 @@ def submit_shop_request(video_id: str, title: str, artist: str, note: str = "") 
         items = items[:80]
         _push_requests_to_cloud(items, f"add {video_id}")
 
-    send_discord_notification(entry["title"], entry["artist"], video_id, clean_note, completed=False)
-    return entry
+    discord_ok, discord_msg = send_discord_notification(
+        entry["title"], entry["artist"], video_id, clean_note, completed=False, blocking=True
+    )
+    return {**entry, "discord_sent": discord_ok, "discord_detail": discord_msg}
 
 
 def delete_shop_request(video_id: str) -> bool:
@@ -237,9 +255,9 @@ def _process_requests_worker(target_video_id: str = "") -> None:
 
                 ensure_song_audio_local(vid, include_vocals=True)
                 meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                lrc_src = str(meta.get("lrc") or "").strip()
+                lrc_src = str(meta.get("lrc") or "").strip() or str(meta.get("ttml") or "").strip()
                 if not lrc_src:
-                    raise RuntimeError("Bài hát chưa có lời gốc (LRC) để căn chỉnh.")
+                    raise RuntimeError("Bài hát chưa có lời gốc (LRC/TTML) để căn chỉnh.")
 
                 ttml_out = align_song_lyrics_sync(song_dir, vid, lrc_src)
                 if not ttml_out:

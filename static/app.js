@@ -3992,7 +3992,12 @@ async function submitShopRequestNow() {
     if (!res.ok) throw new Error(data.detail || "Không gửi được yêu cầu");
     closeShopRequestModal();
     await refreshShopRequestsState(false);
-    showToast("📨 Đã nhắc chủ shop thành công! Khi máy Mac mở lên AI sẽ tự căn lời chạy chữ ngay.");
+    const reqInfo = data.request || {};
+    if (reqInfo.discord_sent) {
+      showToast("📨 Đã nhắc chủ shop & bắn thông báo về Discord thành công!");
+    } else {
+      showToast("📨 Đã lưu yêu cầu lên Cloud (máy Mac sẽ tự làm khi mở app; chưa gắn Discord Webhook trên server này).");
+    }
   } catch (e) {
     showToast("❌ Lỗi gửi yêu cầu: " + e.message);
   } finally {
@@ -4105,6 +4110,21 @@ async function deleteShopRequestItem(vid) {
     await fetch(`/api/shop-requests/${encodeURIComponent(vid)}`, { method: "DELETE" });
     await loadShopInbox(false);
   } catch (_) {}
+}
+
+async function testDiscordWebhookNow() {
+  const btn = document.getElementById("btn-test-discord");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang gửi..."; }
+  try {
+    const res = await fetch("/api/shop-requests/test-discord", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không gửi được Discord");
+    showToast("✅ Đã gửi tin thử nghiệm vào Discord — mở Discord kiểm tra nhé!");
+  } catch (e) {
+    showToast("❌ " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🔔 Test Discord"; }
+  }
 }
 
 // ================= PLAYLISTS & LỊCH SỬ VỪA HÁT =================
