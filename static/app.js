@@ -1042,7 +1042,7 @@ async function applyLyricsToPlayer(songData) {
   }
 
   if (romanEnabled) {
-    const krJpRe = /[\uAC00-\uD7A3\u3040-\u30FF\u4E00-\u9FFF]/;
+    const krJpRe = /[\uAC00-\uD7A3\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]/;
     const wordRefs = [];
     const lineRefs = [];
 
@@ -2594,7 +2594,7 @@ function toggleRomanization() {
   romanEnabled = !romanEnabled;
   const btn = document.getElementById("btn-roman");
   btn.classList.toggle("active", romanEnabled);
-  btn.textContent = `🔤 Phiên âm KR/JP: ${romanEnabled ? "Bật" : "Tắt"}`;
+  btn.textContent = `🔤 Phiên âm KR/JP/CN: ${romanEnabled ? "Bật" : "Tắt"}`;
   if (currentSong) applyLyricsToPlayer(currentSong);
 }
 

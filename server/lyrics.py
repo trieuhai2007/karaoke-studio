@@ -11,6 +11,12 @@ try:
 except Exception:
     _kks = None
 
+try:
+    from pypinyin import Style as _PinyinStyle, lazy_pinyin as _lazy_pinyin
+except Exception:
+    _PinyinStyle = None
+    _lazy_pinyin = None
+
 _KO_INIT = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"]
 _KO_MED = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"]
 _KO_FIN = ["", "k", "k", "k", "n", "n", "n", "t", "l", "l", "l", "l", "l", "l", "l", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"]
@@ -297,18 +303,51 @@ def _romanize_japanese(text: str) -> str:
     return " ".join(item.get("hepburn", "") for item in res if item.get("hepburn")).strip()
 
 
+_HANZI_CHUNK_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF]+|[^\u3400-\u4DBF\u4E00-\u9FFF]+")
+_KANA_RE = re.compile(r"[\u3040-\u30FF]")
+_HANGUL_RE = re.compile(r"[\uAC00-\uD7A3]")
+_HANZI_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF]")
+
+
+def _romanize_chinese(text: str) -> str:
+    """Chuyển chữ Hán (Giản thể & Phồn thể) sang Pinyin có dấu thanh điệu, giữ nguyên từ tiếng Anh & dấu câu."""
+    if not _lazy_pinyin or not _PinyinStyle:
+        return ""
+    parts: list[str] = []
+    for chunk in _HANZI_CHUNK_RE.findall(text):
+        if _HANZI_RE.search(chunk):
+            py = " ".join(p for p in _lazy_pinyin(chunk, style=_PinyinStyle.TONE) if p)
+            if py:
+                if parts and parts[-1] and parts[-1][-1].isalnum():
+                    parts.append(" ")
+                parts.append(py)
+        else:
+            if parts and chunk and chunk[0].isalnum() and parts[-1] and parts[-1][-1].isalnum():
+                parts.append(" ")
+            parts.append(chunk)
+    return re.sub(r"\s+", " ", "".join(parts)).strip()
+
+
 def romanize_lines_list(lines: list[str]) -> list[str]:
+    # Nhận diện cấp toàn bài: có Hiragana/Katakana => tiếng Nhật (Kanji đọc theo Nhật);
+    # không có Kana nhưng có chữ Hán => tiếng Trung (đọc theo Pinyin)!
+    song_has_kana = any(bool(line and _KANA_RE.search(line)) for line in lines)
+
     results = []
     for line in lines:
         if not line or not line.strip():
             results.append("")
             continue
-        has_ko = bool(re.search(r"[\uAC00-\uD7A3]", line))
-        has_jp = bool(re.search(r"[\u3040-\u30FF\u4E00-\u9FFF]", line))
+        has_ko = bool(_HANGUL_RE.search(line))
+        has_kana = bool(_KANA_RE.search(line))
+        has_hanzi = bool(_HANZI_RE.search(line))
+
         if has_ko:
             results.append(_romanize_korean(line))
-        elif has_jp:
+        elif has_kana or (has_hanzi and song_has_kana):
             results.append(_romanize_japanese(line))
+        elif has_hanzi:
+            results.append(_romanize_chinese(line))
         else:
             results.append("")
     return results
