@@ -1888,6 +1888,59 @@ body.lite-mode #btn-play.primary {
   gap: 4px;
 }
 
+.guest-timeline-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.guest-time-lbl {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(248, 250, 252, 0.78);
+  min-width: 34px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.guest-seek-bar {
+  flex: 1;
+  height: 6px;
+  -webkit-appearance: none;
+  appearance: none;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--accent, #a855f7) 0%,
+    var(--accent, #a855f7) var(--pct, 0%),
+    rgba(255, 255, 255, 0.18) var(--pct, 0%),
+    rgba(255, 255, 255, 0.18) 100%
+  );
+  outline: none;
+  cursor: pointer;
+}
+
+.guest-seek-bar::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent, #a855f7);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.guest-seek-bar::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent, #a855f7);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
 .guest-controls-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

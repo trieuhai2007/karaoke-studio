@@ -163,6 +163,7 @@ _ALLOWED_ACTIONS = {
     "pitch_up",
     "pitch_down",
     "replay",
+    "seek",
 }
 
 

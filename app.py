@@ -233,6 +233,45 @@ def _on_startup_cloud_sync():
     start_shop_autopilot_loop()
 
 
+_vocal_prewarm_lock = threading.Lock()
+_vocal_prewarm_inflight: set[str] = set()
+
+
+def _prewarm_guide_track_async(vid: str) -> None:
+    """Kéo trước vocals.mp3 (hoặc original.mp3 với bài Official Inst) từ HF về đĩa cục bộ server
+    ngay khi khách bắt đầu phát instrumental.mp3 -> bấm Nhắc giọng trên bản Cloud sẽ không bị chờ HF."""
+    song_dir = CACHE_DIR / vid
+    meta_file = song_dir / "meta.json"
+    candidate = "vocals.mp3"
+    try:
+        if meta_file.exists():
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            if not meta.get("vocals_url") and meta.get("original_url"):
+                candidate = "original.mp3"
+            elif not meta.get("vocals_url"):
+                return
+    except Exception:
+        pass
+    if (song_dir / candidate).exists():
+        return
+    key = f"{vid}/{candidate}"
+    with _vocal_prewarm_lock:
+        if key in _vocal_prewarm_inflight:
+            return
+        _vocal_prewarm_inflight.add(key)
+
+    def _worker():
+        try:
+            ensure_song_file_local(vid, candidate)
+        except Exception:
+            pass
+        finally:
+            with _vocal_prewarm_lock:
+                _vocal_prewarm_inflight.discard(key)
+
+    threading.Thread(target=_worker, daemon=True, name=f"prewarm-{vid}").start()
+
+
 @app.get("/cache/{video_id}/{filename}")
 def serve_cached_song_file(video_id: str, filename: str):
     """Phục vụ file audio/ảnh của bài hát kèm tự tải theo yêu cầu (Lazy Sync) từ HF Private Dataset."""
@@ -247,6 +286,8 @@ def serve_cached_song_file(video_id: str, filename: str):
             target = fetched
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Không tìm thấy file trong cache.")
+    if safe_name == "instrumental.mp3":
+        _prewarm_guide_track_async(vid)
     return FileResponse(
         str(target),
         headers={"Cache-Control": "private, max-age=604800"},

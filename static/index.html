@@ -12,7 +12,7 @@
   <link rel="manifest" href="/static/manifest.json" />
   <meta name="theme-color" content="#fa2d48" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261211c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261211d" />
 </head>
 <body>
   <div id="bg-layer">
@@ -797,8 +797,13 @@
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.6px;color:var(--muted);">Đang phát trên màn hình chính</div>
       <div id="guest-now-title" style="font-size:15px;font-weight:700;margin-top:2px;">Chưa phát bài nào</div>
       <div id="guest-now-artist" style="font-size:12.5px;color:var(--muted);">Chọn bài bên dưới để đẩy lên màn hình!</div>
+      <div id="guest-timeline-wrap" class="guest-timeline-wrap" style="display:none;">
+        <span id="guest-time-cur" class="guest-time-lbl">0:00</span>
+        <input id="guest-seek-bar" type="range" min="0" max="100" step="0.5" value="0" class="guest-seek-bar" aria-label="Tiến độ bài hát" />
+        <span id="guest-time-dur" class="guest-time-lbl">0:00</span>
+      </div>
       <div class="guest-controls-grid">
-        <button type="button" class="primary" onclick="sendGuestCmd('play_pause')">⏯ Phát/Dừng</button>
+        <button type="button" id="guest-btn-playpause" class="primary" onclick="sendGuestCmd('play_pause')">⏯ Phát/Dừng</button>
         <button type="button" onclick="sendGuestCmd('next')">⏭ Bài kế</button>
         <button type="button" onclick="sendGuestCmd('skip_intro')">⏩ Bỏ dạo</button>
         <button type="button" onclick="sendGuestCmd('toggle_vocal')">✨ Nhắc giọng (3s)</button>
@@ -905,6 +910,6 @@
   <audio id="vocal-player" crossorigin="anonymous"></audio>
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261211c"></script>
-  <script src="/static/app.js?v=20261211c"></script>
+  <script src="/static/app.js?v=20261211d"></script>
 </body>
 </html>

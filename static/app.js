@@ -508,8 +508,54 @@ function _animateVocalMixTo(targetLevel, durationMs) {
   _guideAnimRaf = requestAnimationFrame(tick);
 }
 
+let _vocalPreloadTimer = null;
+let _guideAutoStopTimer = null;
+let _guideTickTimer = null;
+let _guideWaitSafetyTimer = null;
+let _guideReadyCleanup = null;
+
+function _cancelGuideReadyWait() {
+  clearTimeout(_guideWaitSafetyTimer);
+  _guideWaitSafetyTimer = null;
+  if (typeof _guideReadyCleanup === "function") {
+    try { _guideReadyCleanup(); } catch (_) {}
+  }
+  _guideReadyCleanup = null;
+}
+
+function _scheduleVocalPreload(song, guideUrl) {
+  clearTimeout(_vocalPreloadTimer);
+  _vocalPreloadTimer = null;
+  if (!song || !guideUrl || !vocalAudio || liteMode) return;
+  const vid = song.video_id;
+  // Chờ 3.5 giây sau khi phát nhạc mới âm thầm đệm trước vocals.mp3:
+  // - Lướt qua bài < 3.5s tốn 0 byte băng thông Render
+  // - Nghe quá 3.5s thì vocal đã đệm sẵn & đồng bộ âm thầm (gain=0) -> bấm Nhắc giọng lên tức thì (0ms)
+  _vocalPreloadTimer = setTimeout(() => {
+    _vocalPreloadTimer = null;
+    if (!currentSong || currentSong.video_id !== vid) return;
+    if (vocalAudio.getAttribute("src")) return;
+    vocalAudio.preload = "auto";
+    vocalAudio.src = guideUrl;
+    const onMeta = () => {
+      if (!currentSong || currentSong.video_id !== vid) return;
+      const t = Math.max(0, audio.currentTime || 0);
+      if (t > 0.25 && vocalAudio.readyState >= 1) {
+        try { vocalAudio.currentTime = t; } catch (_) {}
+      }
+      if (!audio.paused && vocalAudio.paused) {
+        vocalAudio.play().catch(() => {});
+      }
+    };
+    vocalAudio.addEventListener("loadedmetadata", onMeta, { once: true });
+    vocalAudio.load();
+  }, 3500);
+}
+
 function _ensureVocalTrackActive() {
   if (!vocalAudio || !currentSong) return false;
+  clearTimeout(_vocalPreloadTimer);
+  _vocalPreloadTimer = null;
   if (!_audioCtx && typeof initAudioGraph === "function") {
     try { initAudioGraph(); } catch (_) {}
   }
@@ -519,7 +565,7 @@ function _ensureVocalTrackActive() {
 
   const syncAndPlay = () => {
     const targetTime = Math.max(0, audio.currentTime || 0);
-    if (vocalAudio.readyState >= 1 && Math.abs((vocalAudio.currentTime || 0) - targetTime) > 0.08) {
+    if (vocalAudio.readyState >= 1 && !vocalAudio.seeking && Math.abs((vocalAudio.currentTime || 0) - targetTime) > 0.12) {
       try { vocalAudio.currentTime = targetTime; } catch (_) {}
     }
     if (!audio.paused && vocalAudio.paused) {
@@ -530,17 +576,16 @@ function _ensureVocalTrackActive() {
   if (!vocalAudio.getAttribute("src")) {
     const fallbackUrl = currentSong.vocals_url || currentSong.original_url || "";
     if (!fallbackUrl) return false;
+    vocalAudio.preload = "auto";
     vocalAudio.src = fallbackUrl;
     vocalAudio.addEventListener("loadedmetadata", syncAndPlay, { once: true });
     vocalAudio.addEventListener("canplay", syncAndPlay, { once: true });
     vocalAudio.load();
+  } else {
+    syncAndPlay();
   }
-  syncAndPlay();
   return true;
 }
-
-let _guideAutoStopTimer = null;
-let _guideTickTimer = null;
 
 function triggerGuideVocal3s() {
   if (!currentSong) {
@@ -560,31 +605,89 @@ function startGuideVocal(durationMs = 3000) {
     showToast("⚠️ Bài này chưa có track giọng gốc để nhắc lời.");
     return;
   }
+  _cancelGuideReadyWait();
   clearTimeout(_guideAutoStopTimer);
   clearInterval(_guideTickTimer);
   guideVocalActive = true;
   const btn = document.getElementById("btn-guide-vocal");
   btn?.classList.add("guiding");
-  // Với Official Instrumental (dùng original.mp3), chuyển mượt 100% sang bản gốc để không bị dội pha (comb-filter)
-  const target = hasSeparateVocals ? Math.max(vocalLevel, GUIDE_TARGET_LEVEL) : 1.0;
-  _animateVocalMixTo(target, 140);
 
-  if (durationMs > 0) {
-    let rem = Math.max(1, Math.ceil(durationMs / 1000));
-    if (btn) btn.textContent = `🎤 Đang nhắc (${rem}s)`;
-    _guideTickTimer = setInterval(() => {
-      rem -= 1;
-      if (rem > 0 && btn && guideVocalActive) {
-        btn.textContent = `🎤 Đang nhắc (${rem}s)`;
-      }
-    }, 1000);
-    _guideAutoStopTimer = setTimeout(() => {
-      stopGuideVocal();
-    }, durationMs);
+  const beginAudibleGuide = () => {
+    _cancelGuideReadyWait();
+    if (!guideVocalActive || !currentSong) return;
+    // Đồng bộ chính xác lần cuối trước khi fade-in
+    const targetTime = Math.max(0, audio.currentTime || 0);
+    if (vocalAudio.readyState >= 2 && !vocalAudio.seeking && Math.abs((vocalAudio.currentTime || 0) - targetTime) > 0.18) {
+      try { vocalAudio.currentTime = targetTime; } catch (_) {}
+    }
+    if (!audio.paused && vocalAudio.paused) {
+      vocalAudio.play().catch(() => {});
+    }
+    // Với Official Instrumental (dùng original.mp3), chuyển mượt 100% sang bản gốc để không bị dội pha (comb-filter)
+    const target = hasSeparateVocals ? Math.max(vocalLevel, GUIDE_TARGET_LEVEL) : 1.0;
+    _animateVocalMixTo(target, 140);
+
+    if (durationMs > 0) {
+      let rem = Math.max(1, Math.ceil(durationMs / 1000));
+      if (btn) btn.textContent = `🎤 Đang nhắc (${rem}s)`;
+      clearInterval(_guideTickTimer);
+      clearTimeout(_guideAutoStopTimer);
+      _guideTickTimer = setInterval(() => {
+        rem -= 1;
+        if (rem > 0 && btn && guideVocalActive) {
+          btn.textContent = `🎤 Đang nhắc (${rem}s)`;
+        }
+      }, 1000);
+      _guideAutoStopTimer = setTimeout(() => {
+        stopGuideVocal();
+      }, durationMs);
+    }
+  };
+
+  // Kiểm tra xem vocalAudio đã đệm sẵn ở vị trí hiện tại chưa
+  const driftNow = Math.abs((vocalAudio.currentTime || 0) - (audio.currentTime || 0));
+  const isReadyNow =
+    Boolean(vocalAudio.getAttribute("src")) &&
+    vocalAudio.readyState >= 3 &&
+    !vocalAudio.seeking &&
+    driftNow < 0.35;
+
+  if (isReadyNow || audio.paused) {
+    beginAudibleGuide();
+    return;
   }
+
+  // Nếu vẫn đang tải/đệm từ mạng: giữ nguyên nhạc nền, hiện trạng thái chờ, và CHỈ bắt đầu đếm 3s khi giọng thực sự phát!
+  if (btn) btn.textContent = "⏳ Đang đệm giọng...";
+  const onReady = () => {
+    if (!guideVocalActive) return;
+    if (vocalAudio.seeking) return;
+    if (vocalAudio.readyState >= 3 || (!vocalAudio.paused && vocalAudio.readyState >= 2)) {
+      beginAudibleGuide();
+    }
+  };
+  vocalAudio.addEventListener("playing", onReady);
+  vocalAudio.addEventListener("canplay", onReady);
+  vocalAudio.addEventListener("seeked", onReady);
+  _guideReadyCleanup = () => {
+    vocalAudio.removeEventListener("playing", onReady);
+    vocalAudio.removeEventListener("canplay", onReady);
+    vocalAudio.removeEventListener("seeked", onReady);
+  };
+  _guideWaitSafetyTimer = setTimeout(() => {
+    if (guideVocalActive) {
+      if (vocalAudio.readyState >= 2) {
+        beginAudibleGuide();
+      } else {
+        stopGuideVocal();
+        showToast("⚠️ Mạng đang chậm, track giọng chưa kịp đệm — thử bấm lại nhé!");
+      }
+    }
+  }, 6000);
 }
 
 function stopGuideVocal() {
+  _cancelGuideReadyWait();
   clearTimeout(_guideAutoStopTimer);
   clearInterval(_guideTickTimer);
   _guideAutoStopTimer = null;
@@ -1317,6 +1420,9 @@ function loadSong(data, fromAutoplay = false) {
     if (lyricPlayer.resetScroll) lyricPlayer.resetScroll();
   }
 
+  clearTimeout(_vocalPreloadTimer);
+  _vocalPreloadTimer = null;
+  stopGuideVocal();
   audio.pause();
   audio.currentTime = 0;
   audio.src = data.instrumental_url;
@@ -1324,11 +1430,17 @@ function loadSong(data, fromAutoplay = false) {
   vocalAudio.pause();
   vocalAudio.currentTime = 0;
   const guideTrackUrl = hasSeparateVocals ? data.vocals_url : (data.original_url || "");
-  // Ở Chế độ Máy nhẹ hoặc bản Cloud khi mức giọng đang 0%: tải lười (lazy-load) chỉ nạp vocals.mp3 khi bấm Nhắc giọng hoặc kéo thanh giọng (tiết kiệm ~35% băng thông Render!)
-  if ((liteMode || cloudModeActive) && vocalLevel === 0) {
+  // Ở Chế độ Máy nhẹ (liteMode) khi mức giọng 0%: tải lười hẳn để nhẹ RAM/CPU.
+  // Ở bản Cloud (!liteMode) khi mức giọng 0%: chờ 3.5s sau khi phát rồi âm thầm đệm trước vocals.mp3 (vừa không tốn băng thông khi lướt bài, vừa Nhắc giọng tức thì 0ms!)
+  if (liteMode && vocalLevel === 0) {
     vocalAudio.removeAttribute("src");
     vocalAudio.load();
+  } else if (cloudModeActive && vocalLevel === 0) {
+    vocalAudio.removeAttribute("src");
+    vocalAudio.load();
+    _scheduleVocalPreload(data, guideTrackUrl);
   } else {
+    vocalAudio.preload = "auto";
     vocalAudio.src = guideTrackUrl;
     if (vocalAudio.src) vocalAudio.load();
   }
@@ -2596,13 +2708,17 @@ function togglePlay() {
 
 function syncVocalNow(forcePlay = false, tight = false) {
   if (!vocalAudio || !vocalAudio.getAttribute("src")) return;
+  // KHÔNG bao giờ gọi lại vocalAudio.currentTime khi trình duyệt đang seek/đệm HTTP Range từ mạng,
+  // tránh vòng lặp hủy-và-tải-lại vô tận trên bản Online/Cloud!
+  if (vocalAudio.readyState < 1 || vocalAudio.seeking) return;
   try {
     const target = Math.max(0, audio.currentTime || 0);
-    const maxDrift = tight ? 0.06 : 0.18;
-    if (Math.abs((vocalAudio.currentTime || 0) - target) > maxDrift) {
+    const drift = Math.abs((vocalAudio.currentTime || 0) - target);
+    const maxDrift = tight ? 0.08 : 0.25;
+    if (drift > maxDrift && (vocalAudio.readyState >= 2 || (vocalAudio.currentTime < 0.05 && target > 0.5))) {
       vocalAudio.currentTime = target;
     }
-    if (forcePlay && !audio.paused && vocalAudio.paused) {
+    if (forcePlay && !audio.paused && vocalAudio.paused && vocalAudio.readyState >= 2) {
       vocalAudio.play().catch(() => {});
     }
   } catch (_) {}
@@ -5254,9 +5370,10 @@ async function _syncHostRoomTick() {
         title: currentSong.title || "",
         artist: currentSong.artist || "",
         is_playing: !audio.paused,
-        current_time: Math.floor(audio.currentTime || 0),
-        duration: Math.floor(audio.duration || currentSong.duration || 0),
-        vocal_on: (typeof vocalLevel === "number" ? vocalLevel : 0) > 0,
+        current_time: Number((audio.currentTime || 0).toFixed(2)),
+        duration: Number((Number.isFinite(audio.duration) ? audio.duration : (currentSong.duration || 0)).toFixed(2)),
+        playback_rate: Number((audio.playbackRate || 1).toFixed(2)),
+        vocal_on: Boolean(guideVocalActive) || (typeof vocalLevel === "number" ? vocalLevel : 0) > 0,
         pitch: typeof currentPitch === "number" ? currentPitch : 0,
       }
     : null;
@@ -5356,10 +5473,32 @@ function _handleIncomingRoomCommand(cmd) {
     case "replay":
       if (currentSong) {
         audio.currentTime = 0;
-        if (vocalAudio) vocalAudio.currentTime = 0;
+        if (vocalAudio && vocalAudio.getAttribute("src") && vocalAudio.readyState >= 1) {
+          try { vocalAudio.currentTime = 0; } catch (_) {}
+        }
         showToast(`📱 ${who}: Hát lại từ đầu`);
+        setTimeout(_syncHostRoomTick, 150);
       }
       break;
+    case "seek": {
+      const t = Number(p.time);
+      if (currentSong && Number.isFinite(t) && t >= 0) {
+        const dur = Number(Number.isFinite(audio.duration) ? audio.duration : (currentSong.duration || 0));
+        const clamped = dur > 0 ? Math.min(dur, t) : t;
+        audio.currentTime = clamped;
+        if (vocalAudio && vocalAudio.getAttribute("src") && vocalAudio.readyState >= 1) {
+          try { vocalAudio.currentTime = clamped; } catch (_) {}
+        }
+        if (lyricPlayer) {
+          const ms = Math.max(0, Math.round(clamped * 1000 + syncOffsetMs));
+          lyricPlayer.setCurrentTime(ms, true);
+        }
+        updateSkipIntroButton();
+        showToast(`📱 ${who}: Tua tới ${fmtTime(clamped)}`);
+        setTimeout(_syncHostRoomTick, 150);
+      }
+      break;
+    }
   }
 }
 
@@ -5380,7 +5519,18 @@ async function enterGuestRoomMode(code) {
   } catch (_) {
     gid = "g_" + Math.random().toString(36).slice(2, 10);
   }
-  activeGuestRoom = { code, guest_id: gid, name: gname, tab: "lib", cat: "all", lib: [], timer: null };
+  activeGuestRoom = {
+    code,
+    guest_id: gid,
+    name: gname,
+    tab: "lib",
+    cat: "all",
+    lib: [],
+    timer: null,
+    tickTimer: null,
+    track: null,
+  };
+  _bindGuestTimelineControls();
 
   try {
     const res = await _guestFetch(
@@ -5411,10 +5561,58 @@ async function enterGuestRoomMode(code) {
       renderGuestLibrary();
     }
     activeGuestRoom.timer = setInterval(_pollGuestRoomState, 2500);
+    activeGuestRoom.tickTimer = setInterval(_renderGuestTimelineTick, 250);
     return true;
   } catch (_) {
     activeGuestRoom = null;
     return false;
+  }
+}
+
+function _bindGuestTimelineControls() {
+  const bar = document.getElementById("guest-seek-bar");
+  if (!bar || bar.dataset.bound === "1") return;
+  bar.dataset.bound = "1";
+  bar.addEventListener("input", () => {
+    if (!activeGuestRoom?.track) return;
+    activeGuestRoom.track.dragging = true;
+    const val = Number(bar.value) || 0;
+    const dur = Math.max(1, activeGuestRoom.track.duration || 1);
+    const curEl = document.getElementById("guest-time-cur");
+    if (curEl) curEl.textContent = fmtTime(val);
+    bar.style.setProperty("--pct", `${Math.min(100, Math.max(0, (val / dur) * 100)).toFixed(2)}%`);
+  });
+  bar.addEventListener("change", () => {
+    if (!activeGuestRoom?.track) return;
+    const val = Number(bar.value) || 0;
+    activeGuestRoom.track.dragging = false;
+    activeGuestRoom.track.baseTime = val;
+    activeGuestRoom.track.syncedAtMs = Date.now();
+    _renderGuestTimelineTick();
+    sendGuestCmd("seek", { time: Number(val.toFixed(1)) });
+  });
+}
+
+function _renderGuestTimelineTick() {
+  const wrap = document.getElementById("guest-timeline-wrap");
+  const tr = activeGuestRoom?.track;
+  if (!wrap || !tr || !tr.duration || tr.duration <= 0) {
+    if (wrap) wrap.style.display = "none";
+    return;
+  }
+  wrap.style.display = "flex";
+  if (tr.dragging) return;
+  const elapsed = tr.isPlaying ? ((Date.now() - tr.syncedAtMs) / 1000) * (tr.rate || 1) : 0;
+  const cur = Math.max(0, Math.min(tr.duration, tr.baseTime + elapsed));
+  const curEl = document.getElementById("guest-time-cur");
+  const durEl = document.getElementById("guest-time-dur");
+  const bar = document.getElementById("guest-seek-bar");
+  if (curEl) curEl.textContent = fmtTime(cur);
+  if (durEl) durEl.textContent = fmtTime(tr.duration);
+  if (bar) {
+    bar.max = String(tr.duration);
+    bar.value = String(cur);
+    bar.style.setProperty("--pct", `${Math.min(100, Math.max(0, (cur / tr.duration) * 100)).toFixed(2)}%`);
   }
 }
 
@@ -5427,6 +5625,7 @@ function saveGuestName() {
 
 function leaveGuestRoom() {
   if (activeGuestRoom?.timer) clearInterval(activeGuestRoom.timer);
+  if (activeGuestRoom?.tickTimer) clearInterval(activeGuestRoom.tickTimer);
   activeGuestRoom = null;
   window.location.href = window.location.origin + window.location.pathname;
 }
@@ -5446,15 +5645,32 @@ function _applyGuestRoomState(st) {
   if (sub) sub.textContent = `${st.host_name || "Màn hình chính"} • 👥 ${st.guest_count || 1} kết nối`;
   const nt = document.getElementById("guest-now-title");
   const na = document.getElementById("guest-now-artist");
+  const ppBtn = document.getElementById("guest-btn-playpause");
   if (st.now_playing) {
     if (nt) nt.textContent = `${st.now_playing.is_playing ? "▶" : "⏸"} ${st.now_playing.title || ""}`;
     const pTxt = st.now_playing.pitch ? ` • Tone ${st.now_playing.pitch > 0 ? "+" : ""}${st.now_playing.pitch}` : "";
     const vTxt = st.now_playing.vocal_on ? " • 🎤 Nhắc giọng: Bật" : "";
     if (na) na.textContent = `${st.now_playing.artist || ""}${pTxt}${vTxt}`;
+    if (ppBtn) ppBtn.textContent = st.now_playing.is_playing ? "⏸ Tạm dừng" : "▶ Tiếp tục";
+    if (activeGuestRoom) {
+      const wasDragging = Boolean(activeGuestRoom.track?.dragging);
+      activeGuestRoom.track = {
+        video_id: st.now_playing.video_id || "",
+        baseTime: Number(st.now_playing.current_time || 0),
+        duration: Number(st.now_playing.duration || 0),
+        isPlaying: Boolean(st.now_playing.is_playing),
+        rate: Number(st.now_playing.playback_rate || 1) || 1,
+        syncedAtMs: Date.now(),
+        dragging: wasDragging,
+      };
+    }
   } else {
     if (nt) nt.textContent = "Chưa phát bài nào";
     if (na) na.textContent = "Chọn bài bên dưới để đẩy lên màn hình!";
+    if (ppBtn) ppBtn.textContent = "⏯ Phát/Dừng";
+    if (activeGuestRoom) activeGuestRoom.track = null;
   }
+  _renderGuestTimelineTick();
   const qList = st.queue_preview || [];
   const qCnt = document.getElementById("guest-q-count");
   if (qCnt) qCnt.textContent = String(qList.length);
@@ -5488,6 +5704,7 @@ async function _pollGuestRoomState() {
     );
     if (res.status === 404) {
       if (activeGuestRoom?.timer) clearInterval(activeGuestRoom.timer);
+      if (activeGuestRoom?.tickTimer) clearInterval(activeGuestRoom.tickTimer);
       const sub = document.getElementById("guest-host-sub");
       if (sub) sub.textContent = "⚠️ Chủ phòng đã đóng phòng hát này.";
       return;
@@ -5596,8 +5813,9 @@ async function sendGuestCmd(action, payload = {}) {
     });
     if (!res.ok) throw new Error("Phòng hát không còn mở.");
     if (action === "toggle_vocal") showToast("✨ Đã bật Nhắc giọng (3s) trên màn hình chính!");
+    else if (action === "seek") showToast(`⏩ Đã tua tới ${fmtTime(payload.time || 0)}!`);
     else if (action !== "add_song") showToast("✅ Đã gửi lệnh lên màn hình chính!");
-    _pollGuestRoomState();
+    setTimeout(_pollGuestRoomState, 350);
   } catch (e) {
     showToast("❌ " + e.message);
   }
