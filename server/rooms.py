@@ -164,6 +164,7 @@ _ALLOWED_ACTIONS = {
     "pitch_down",
     "replay",
     "seek",
+    "rap_assist",
 }
 
 

@@ -12,7 +12,7 @@
   <link rel="manifest" href="/static/manifest.json" />
   <meta name="theme-color" content="#fa2d48" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261211d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261211e" />
 </head>
 <body>
   <div id="bg-layer">
@@ -159,6 +159,7 @@
         <span id="cd-num" class="cd-num">3</span>
       </div>
       <button type="button" id="skip-intro-btn" onclick="skipIntroNow()">⏭ Bỏ qua nhạc dạo</button>
+      <div id="rap-assist-popup" class="rap-assist-popup" role="dialog" aria-live="polite" style="display:none;"></div>
       <div id="amll-container"></div>
       <div id="empty-state" class="idle-stage">
         <div class="idle-orb">
@@ -316,6 +317,26 @@
           </div>
         </div>
       </div>
+      <details id="rap-editor-box" class="rap-editor-box">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#fed7aa;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span>🔥 Đoạn Rap ("Rap giúp tui") <span id="rap-editor-count" style="font-weight:500;color:var(--muted);"></span></span>
+        </summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+          <div id="rap-editor-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <input id="rap-add-start" type="text" class="modal-input" style="width:78px;padding:5px 8px;font-size:12px;" placeholder="02:01" title="Bắt đầu (mm:ss hoặc giây)" />
+            <span style="color:var(--muted);font-size:12px;">→</span>
+            <input id="rap-add-end" type="text" class="modal-input" style="width:78px;padding:5px 8px;font-size:12px;" placeholder="02:13" title="Kết thúc (mm:ss hoặc giây)" />
+            <button type="button" onclick="fillRapStartFromAudio()" style="padding:5px 8px;font-size:11.5px;" title="Lấy mốc thời gian hiện tại của bài hát">⏱ Lấy giờ</button>
+            <button type="button" onclick="addManualRapSection()" style="padding:5px 9px;font-size:12px;">＋ Thêm</button>
+            <button type="button" id="btn-rap-reanalyze" onclick="reanalyzeRapSectionsNow()" style="padding:5px 9px;font-size:12px;margin-left:auto;">🤖 Phân tích lại</button>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span style="font-size:11px;color:var(--muted);">Sửa tay sẽ khóa nguồn thủ công (không bị AI ghi đè).</span>
+            <button type="button" class="primary" onclick="saveManualRapSections()" style="padding:5px 11px;font-size:12px;">💾 Lưu đoạn Rap</button>
+          </div>
+        </div>
+      </details>
       <textarea id="lyrics-textarea" placeholder="Dán nội dung file .ttml hoặc .lrc tại đây..."></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button onclick="closeLyricsModal()">Hủy</button>
@@ -812,6 +833,8 @@
       </div>
     </div>
 
+    <div id="guest-rap-popup" class="guest-rap-popup" style="display:none;"></div>
+
     <div class="guest-tabs">
       <button type="button" id="gtab-lib" class="active" onclick="switchGuestTab('lib')">📚 Kho nhạc</button>
       <button type="button" id="gtab-search" onclick="switchGuestTab('search')">🔍 Tìm YT Music</button>
@@ -910,6 +933,6 @@
   <audio id="vocal-player" crossorigin="anonymous"></audio>
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261211c"></script>
-  <script src="/static/app.js?v=20261211d"></script>
+  <script src="/static/app.js?v=20261211e"></script>
 </body>
 </html>

@@ -247,19 +247,95 @@ function resetTempo() {
 }
 
 const FONT_SIZE_MAP = {
-  sm: "clamp(19px, 2.7vw, 34px)",
-  md: "clamp(24px, 3.6vw, 44px)",
-  lg: "clamp(30px, 4.4vw, 56px)",
-  tv: "clamp(36px, 5.4vw, 72px)",
+  sm: "clamp(18px, 2.3vw, 28px)",
+  md: "clamp(24px, 3.2vw, 40px)",
+  lg: "clamp(32px, 4.3vw, 56px)",
+  tv: "clamp(36px, min(5.2vw, 7.2vh), 74px)",
 };
+
+let _currentFontSizeKey = "md";
+let _lastTvFocusKey = "";
+
+function _applyTv5LineFocusClasses(force = false) {
+  const tvFocus = document.body.classList.contains("lyric-tv-focus");
+  const rootEl = lyricPlayer?.getElement ? lyricPlayer.getElement() : amllContainer;
+  if (!rootEl) return;
+  const wrappers = rootEl.querySelectorAll(".FmKaba_lyricLineWrapper:not(.FmKaba_bottomLineWrapper)");
+  if (!wrappers.length) return;
+
+  if (!tvFocus) {
+    if (_lastTvFocusKey !== "off" || force) {
+      wrappers.forEach((w) => w.removeAttribute("data-tv-dist"));
+      _lastTvFocusKey = "off";
+    }
+    return;
+  }
+
+  // Tìm dòng đang hát (ưu tiên .FmKaba_gradientMask do AMLL gắn, fallback theo mốc thời gian)
+  let activeIdx = -1;
+  for (let i = 0; i < wrappers.length; i++) {
+    if (wrappers[i].querySelector(".FmKaba_gradientMask")) {
+      activeIdx = i;
+      break;
+    }
+  }
+  if (activeIdx < 0 && Array.isArray(window._lastAmllLines) && window._lastAmllLines.length) {
+    const ms = Math.max(0, Math.round((audio.currentTime || 0) * 1000 + syncOffsetMs));
+    let best = 0;
+    for (let i = 0; i < window._lastAmllLines.length; i++) {
+      if ((window._lastAmllLines[i]?.startTime || 0) <= ms + 250) best = i;
+      else break;
+    }
+    activeIdx = Math.min(wrappers.length - 1, Math.max(0, best));
+  }
+  if (activeIdx < 0) activeIdx = 0;
+
+  const sig = `${activeIdx}:${wrappers.length}`;
+  if (!force && sig === _lastTvFocusKey) return;
+  _lastTvFocusKey = sig;
+
+  // Giữ hiển thị đúng 5 dòng xung quanh line đang hát: 2 dòng trên + line đang hát + 2 dòng dưới
+  for (let i = 0; i < wrappers.length; i++) {
+    const d = Math.abs(i - activeIdx);
+    const val = d === 0 ? "0" : d === 1 ? "1" : d === 2 ? "2" : "far";
+    if (wrappers[i].getAttribute("data-tv-dist") !== val) {
+      wrappers[i].setAttribute("data-tv-dist", val);
+    }
+  }
+}
 
 function setLyricFontSize(sizeKey) {
   const key = FONT_SIZE_MAP[sizeKey] ? sizeKey : "md";
-  amllContainer.style.setProperty("--amll-lyric-player-font-size", FONT_SIZE_MAP[key]);
+  _currentFontSizeKey = key;
+  const cssVal = FONT_SIZE_MAP[key];
+  // AMLL v2 đọc biến --amll-lp-font-size (không phải --amll-lyric-player-font-size!)
+  amllContainer.style.setProperty("--amll-lp-font-size", cssVal);
+  amllContainer.style.setProperty("--amll-lyric-player-font-size", cssVal);
+  const lpEl = lyricPlayer?.getElement ? lyricPlayer.getElement() : null;
+  if (lpEl) {
+    lpEl.style.setProperty("--amll-lp-font-size", cssVal);
+  }
+
   const sel = document.getElementById("font-size-select");
   if (sel) sel.value = key;
   try { localStorage.setItem("karaoke_font_size", key); } catch (_) {}
-  try { if (lyricPlayer && lyricPlayer.calcLayout) lyricPlayer.calcLayout(); } catch (_) {}
+
+  const isTvFocus = key === "tv" || document.body.classList.contains("ui-tv");
+  document.body.classList.toggle("lyric-tv-focus", isTvFocus);
+
+  try {
+    if (lyricPlayer) {
+      if (lyricPlayer.setAlignAnchor) lyricPlayer.setAlignAnchor(isTvFocus ? "center" : "top");
+      if (lyricPlayer.setAlignPosition) lyricPlayer.setAlignPosition(isTvFocus ? 0.45 : 0.35);
+      requestAnimationFrame(() => {
+        try {
+          if (lyricPlayer.rebuildLyricView) lyricPlayer.rebuildLyricView(lyricPlayer.getCurrentTime ? lyricPlayer.getCurrentTime() : 0);
+          if (lyricPlayer.calcLayout) lyricPlayer.calcLayout();
+          _applyTv5LineFocusClasses(true);
+        } catch (_) {}
+      });
+    }
+  } catch (_) {}
 }
 
 const _META_LINE_RE = /^(?:(?:sáng tác|nhạc sĩ|tác giả|trình bày|ca sĩ|lyricist|composer|producer|arranger|arranged by|written by|performed by|music by|vocal|lyrics)\s*[:：\-]|[\[(（]?\s*(?:intro|music|instrumental|interlude|outro|nhạc dạo|giang tấu)\s*[\])）]?)$/i;
@@ -699,7 +775,9 @@ function stopGuideVocal() {
   }
   if (!guideVocalActive) return;
   guideVocalActive = false;
-  _animateVocalMixTo(vocalLevel, 240);
+  if (!rapAssistState?.activeId) {
+    _animateVocalMixTo(vocalLevel, 240);
+  }
 }
 
 function toggleVocalPopover(e) {
@@ -785,6 +863,7 @@ function initAMLL() {
   if (lyricPlayer.setEnableSpring) lyricPlayer.setEnableSpring(true);
   if (lyricPlayer.setEnableBlur) lyricPlayer.setEnableBlur(true);
   if (lyricPlayer.setEnableScale) lyricPlayer.setEnableScale(true);
+  setLyricFontSize(_currentFontSizeKey);
 
   lyricPlayer.addEventListener("line-click", (e) => {
     try {
@@ -824,6 +903,7 @@ function initAMLL() {
       const ms = Math.max(0, Math.round(audio.currentTime * 1000 + syncOffsetMs));
       lyricPlayer.setCurrentTime(ms);
       lyricPlayer.update(delta);
+      _applyTv5LineFocusClasses();
     }
     updateVocalCountdown();
     requestAnimationFrame(frame);
@@ -1273,9 +1353,11 @@ async function applyLyricsToPlayer(songData) {
     l.endTime = Math.max(maxEnd, Number(l.endTime) || maxEnd);
   });
 
+  window._lastAmllLines = parsedLines;
   lyricPlayer.setLyricLines(parsedLines);
   parsedVocalTimeline = buildVocalTimeline(parsedLines);
   updateSkipIntroButton();
+  requestAnimationFrame(() => _applyTv5LineFocusClasses(true));
 
   const isWordMode = parsedLines.some(l => l.words && l.words.length > 1);
   const modeLabel = currentSong.karaoke_mode === "official_inst"
@@ -1298,6 +1380,7 @@ async function applyLyricsToPlayer(songData) {
 
 function returnToHomeStage(showNotice = false, hasPending = false) {
   stopGuideVocal();
+  resetRapAssistForSong(null);
   document.body.classList.remove("tv-playing");
   document.body.classList.add("tv-chrome-visible");
   currentSong = null;
@@ -1449,6 +1532,7 @@ function loadSong(data, fromAutoplay = false) {
   audio.play().catch(() => {});
 
   applyLyricsToPlayer(data);
+  resetRapAssistForSong(data);
   updateUpNextBanner();
 }
 
@@ -2750,6 +2834,7 @@ audio.addEventListener("timeupdate", () => {
     document.getElementById("time-dur").textContent = fmtTime(audio.duration);
   }
   updateSkipIntroButton();
+  updateRapAssistTick();
   updateUpNextBanner();
 });
 
@@ -2761,6 +2846,7 @@ seekBar.addEventListener("input", () => {
     lyricPlayer.setCurrentTime(ms, true);
   }
   updateSkipIntroButton();
+  updateRapAssistTick();
 });
 
 let offsetSaveTimer = null;
@@ -3009,6 +3095,7 @@ async function openLyricsModal() {
     st.textContent = "";
   }
   _syncLyricsModalAlignUI();
+  renderRapEditorList();
   document.getElementById("lyrics-modal").classList.add("open");
 
   // Nếu trước đó user tải lại trang khi server vẫn đang căn lời -> nối lại thanh tiến trình ngay
@@ -5373,8 +5460,20 @@ async function _syncHostRoomTick() {
         current_time: Number((audio.currentTime || 0).toFixed(2)),
         duration: Number((Number.isFinite(audio.duration) ? audio.duration : (currentSong.duration || 0)).toFixed(2)),
         playback_rate: Number((audio.playbackRate || 1).toFixed(2)),
-        vocal_on: Boolean(guideVocalActive) || (typeof vocalLevel === "number" ? vocalLevel : 0) > 0,
+        vocal_on: Boolean(guideVocalActive) || Boolean(rapAssistState?.activeId) || (typeof vocalLevel === "number" ? vocalLevel : 0) > 0,
         pitch: typeof currentPitch === "number" ? currentPitch : 0,
+        rap_sections: (rapAssistState?.sections || []).slice(0, 12).map(s => ({
+          id: s.id,
+          start: s.start,
+          end: s.end,
+        })),
+        rap_full: Boolean(rapAssistState?.isFullRap),
+        rap_assist: {
+          armed_id: rapAssistState?.armedId || null,
+          active_id: rapAssistState?.activeId || null,
+          dismissed_ids: Array.from(rapAssistState?.dismissedIds || []),
+          auto_all: Boolean(rapAssistState?.autoAll),
+        },
       }
     : null;
   const queuePreview = playQueue.slice(0, 30).map(it => ({
@@ -5402,7 +5501,15 @@ async function _syncHostRoomTick() {
     }
     if (!res.ok) return;
     const d = await res.json();
+    const prevGuests = activeHostRoom.guest_count || 0;
     activeHostRoom.guest_count = d.guest_count || 0;
+    // Khi có điện thoại kết nối, tăng tốc đồng bộ Host lên 1.2s để lệnh Remote (tìm bài, tua, Rap giúp tui) ăn tức thì!
+    const wantInterval = activeHostRoom.guest_count > 0 ? 1200 : 2500;
+    if (activeHostRoom.intervalMs !== wantInterval) {
+      if (activeHostRoom.timer) clearInterval(activeHostRoom.timer);
+      activeHostRoom.intervalMs = wantInterval;
+      activeHostRoom.timer = setInterval(_syncHostRoomTick, wantInterval);
+    }
     const pill = document.getElementById("room-guests-pill");
     if (pill) {
       const names = (d.guests || []).length ? ` (${d.guests.slice(0, 4).join(", ")})` : "";
@@ -5497,6 +5604,24 @@ function _handleIncomingRoomCommand(cmd) {
         showToast(`📱 ${who}: Tua tới ${fmtTime(clamped)}`);
         setTimeout(_syncHostRoomTick, 150);
       }
+      break;
+    }
+    case "rap_assist": {
+      const mode = String(p.mode || "");
+      const secId = p.section_id || null;
+      if (mode === "arm") {
+        armRapAssist(secId);
+        showToast(`📱 ${who}: 🔥 Bật "Rap giúp tui"!`);
+      } else if (mode === "auto_all") {
+        enableRapAssistAutoAll();
+        showToast(`📱 ${who}: 🔥 Tự động rap giúp cả bài!`);
+      } else if (mode === "dismiss") {
+        dismissRapAssist(secId);
+      } else if (mode === "cancel") {
+        cancelRapAssist();
+        showToast(`📱 ${who}: Đã tắt hỗ trợ Rap`);
+      }
+      setTimeout(_syncHostRoomTick, 120);
       break;
     }
   }
@@ -5614,6 +5739,7 @@ function _renderGuestTimelineTick() {
     bar.value = String(cur);
     bar.style.setProperty("--pct", `${Math.min(100, Math.max(0, (cur / tr.duration) * 100)).toFixed(2)}%`);
   }
+  _renderGuestRapPopup(cur);
 }
 
 function saveGuestName() {
@@ -5654,21 +5780,34 @@ function _applyGuestRoomState(st) {
     if (ppBtn) ppBtn.textContent = st.now_playing.is_playing ? "⏸ Tạm dừng" : "▶ Tiếp tục";
     if (activeGuestRoom) {
       const wasDragging = Boolean(activeGuestRoom.track?.dragging);
+      const prevVid = activeGuestRoom.track?.video_id || "";
+      const newVid = st.now_playing.video_id || "";
+      if (prevVid !== newVid) {
+        activeGuestRoom.rapOptimistic = null;
+      }
       activeGuestRoom.track = {
-        video_id: st.now_playing.video_id || "",
+        video_id: newVid,
         baseTime: Number(st.now_playing.current_time || 0),
         duration: Number(st.now_playing.duration || 0),
         isPlaying: Boolean(st.now_playing.is_playing),
         rate: Number(st.now_playing.playback_rate || 1) || 1,
         syncedAtMs: Date.now(),
         dragging: wasDragging,
+        rapSections: Array.isArray(st.now_playing.rap_sections) ? st.now_playing.rap_sections : [],
+        rapFull: Boolean(st.now_playing.rap_full),
+        rapAssist: st.now_playing.rap_assist || { armed_id: null, active_id: null, dismissed_ids: [], auto_all: false },
       };
     }
   } else {
     if (nt) nt.textContent = "Chưa phát bài nào";
     if (na) na.textContent = "Chọn bài bên dưới để đẩy lên màn hình!";
     if (ppBtn) ppBtn.textContent = "⏯ Phát/Dừng";
-    if (activeGuestRoom) activeGuestRoom.track = null;
+    if (activeGuestRoom) {
+      activeGuestRoom.track = null;
+      activeGuestRoom.rapOptimistic = null;
+    }
+    const grPop = document.getElementById("guest-rap-popup");
+    if (grPop) grPop.style.display = "none";
   }
   _renderGuestTimelineTick();
   const qList = st.queue_preview || [];
@@ -5814,6 +5953,11 @@ async function sendGuestCmd(action, payload = {}) {
     if (!res.ok) throw new Error("Phòng hát không còn mở.");
     if (action === "toggle_vocal") showToast("✨ Đã bật Nhắc giọng (3s) trên màn hình chính!");
     else if (action === "seek") showToast(`⏩ Đã tua tới ${fmtTime(payload.time || 0)}!`);
+    else if (action === "rap_assist") {
+      if (payload.mode === "arm") showToast("🔥 Đã hẹn ca sĩ rap giúp trên màn hình chính!");
+      else if (payload.mode === "auto_all") showToast("🔥 Đã bật Tự động rap giúp cả bài!");
+      else if (payload.mode === "cancel") showToast("Đã tắt hỗ trợ Rap.");
+    }
     else if (action !== "add_song") showToast("✅ Đã gửi lệnh lên màn hình chính!");
     setTimeout(_pollGuestRoomState, 350);
   } catch (e) {
@@ -6010,6 +6154,11 @@ function _applyEffectiveDeviceProfile(profile, showNotice = false) {
     if (showNotice) showToast("📺 Đã chuyển sang Giao diện Smart TV (Chữ lớn + QR góc màn hình + Điều khiển phím mũi tên)!");
   } else {
     document.body.classList.remove("tv-chrome-visible");
+    if (showNotice && _currentFontSizeKey === "tv") {
+      setLyricFontSize("md");
+    } else {
+      setLyricFontSize(_currentFontSizeKey);
+    }
     _syncTvQrCornerUI();
     if (profile === "phone") {
       if (showNotice) showToast("📱 Đã chuyển sang Giao diện Điện thoại (Thanh điều hướng dưới đáy gọn tay)!");
@@ -6179,6 +6328,522 @@ async function runCleanCache() {
     showToast(`❌ ${err.message}`);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "🧹 Dọn ngay"; }
+  }
+}
+
+// ================= 🔥 RAP GIÚP TUI (AUTO-RAP ASSIST — HOST + REMOTE BÙ ĐỘ TRỄ) =================
+
+const rapAssistState = {
+  videoId: "",
+  sections: [],
+  isFullRap: false,
+  armedId: null,
+  activeId: null,
+  dismissedIds: new Set(),
+  autoAll: false,
+  lastHostRenderSig: "",
+  lastGuestRenderSig: "",
+};
+
+let _rapEditorDraft = [];
+
+function resetRapAssistForSong(song) {
+  const wasActive = Boolean(rapAssistState.activeId);
+  rapAssistState.videoId = song?.video_id || "";
+  rapAssistState.sections = Array.isArray(song?.rap_sections)
+    ? song.rap_sections.map((s, i) => ({
+        id: s.id || `rap_${i + 1}`,
+        start: Number(s.start || 0),
+        end: Number(s.end || 0),
+        confidence: Number(s.confidence || 0.8),
+        source: s.source || "auto",
+        preview: s.preview || "",
+      })).filter(s => s.end > s.start + 1.0)
+    : [];
+  rapAssistState.isFullRap = Boolean(song?.rap_meta?.is_full_rap);
+  rapAssistState.armedId = null;
+  rapAssistState.activeId = null;
+  rapAssistState.dismissedIds = new Set();
+  rapAssistState.autoAll = false;
+  rapAssistState.lastHostRenderSig = "";
+  const pop = document.getElementById("rap-assist-popup");
+  if (pop) {
+    pop.style.display = "none";
+    pop.innerHTML = "";
+    pop.classList.remove("active-mode");
+  }
+  if (wasActive && !guideVocalActive) {
+    _animateVocalMixTo(vocalLevel, 200);
+  }
+}
+
+function _hasAnyGuideTrack() {
+  return Boolean(currentSong && (currentSong.vocals_url || currentSong.original_url));
+}
+
+function armRapAssist(sectionId) {
+  if (!currentSong || !_hasAnyGuideTrack()) {
+    showToast("⚠️ Bài này chưa có track giọng gốc để rap giúp.");
+    return;
+  }
+  const sec = rapAssistState.sections.find(s => s.id === sectionId) || rapAssistState.sections[0];
+  if (!sec) return;
+  rapAssistState.armedId = sec.id;
+  rapAssistState.dismissedIds.delete(sec.id);
+  // Đệm sẵn vocalAudio ngay lập tức để vào đúng nhịp 0ms!
+  _ensureVocalTrackActive();
+  updateRapAssistTick();
+}
+
+function enableRapAssistAutoAll() {
+  if (!currentSong || !_hasAnyGuideTrack()) {
+    showToast("⚠️ Bài này chưa có track giọng gốc để rap giúp.");
+    return;
+  }
+  rapAssistState.autoAll = true;
+  rapAssistState.dismissedIds.clear();
+  _ensureVocalTrackActive();
+  showToast("🔥 Đã bật Tự động rap giúp cho cả bài!");
+  updateRapAssistTick();
+}
+
+function dismissRapAssist(sectionId) {
+  if (sectionId) {
+    rapAssistState.dismissedIds.add(sectionId);
+    if (rapAssistState.armedId === sectionId) rapAssistState.armedId = null;
+  }
+  if (sectionId === "__full__") {
+    rapAssistState.dismissedIds.add("__full__");
+  }
+  updateRapAssistTick();
+}
+
+function cancelRapAssist() {
+  const wasActive = Boolean(rapAssistState.activeId);
+  const curId = rapAssistState.activeId || rapAssistState.armedId;
+  if (curId) rapAssistState.dismissedIds.add(curId);
+  rapAssistState.armedId = null;
+  rapAssistState.activeId = null;
+  rapAssistState.autoAll = false;
+  if (wasActive && !guideVocalActive) {
+    _animateVocalMixTo(vocalLevel, 260);
+  }
+  updateRapAssistTick();
+}
+
+function updateRapAssistTick() {
+  const pop = document.getElementById("rap-assist-popup");
+  if (!currentSong || !rapAssistState.sections.length || !_hasAnyGuideTrack()) {
+    if (pop && pop.style.display !== "none") pop.style.display = "none";
+    return;
+  }
+  const t = Number(audio.currentTime || 0);
+  const secs = rapAssistState.sections;
+
+  // 1. Kiểm tra xem đang ở trong một đoạn Rap đã được hẹn/auto hay không
+  let activeSec = null;
+  for (const s of secs) {
+    const isWanted = rapAssistState.autoAll || rapAssistState.armedId === s.id || rapAssistState.activeId === s.id;
+    if (isWanted && !rapAssistState.dismissedIds.has(s.id) && t >= s.start - 0.28 && t <= s.end + 0.25) {
+      activeSec = s;
+      break;
+    }
+  }
+
+  if (activeSec) {
+    if (rapAssistState.activeId !== activeSec.id) {
+      rapAssistState.activeId = activeSec.id;
+      rapAssistState.armedId = activeSec.id;
+      _ensureVocalTrackActive();
+      const target = hasSeparateVocals ? Math.max(vocalLevel, GUIDE_TARGET_LEVEL) : 1.0;
+      _animateVocalMixTo(target, 220);
+    }
+    const rem = Math.max(1, Math.ceil(activeSec.end - t));
+    const sig = `active:${activeSec.id}:${rem}`;
+    if (pop && rapAssistState.lastHostRenderSig !== sig) {
+      rapAssistState.lastHostRenderSig = sig;
+      pop.classList.add("active-mode");
+      pop.style.display = "flex";
+      pop.innerHTML = `
+        <div class="rap-pop-head">
+          <span>🔥 Ca sĩ đang rap giúp bạn... (${rem}s)</span>
+          <button type="button" onclick="cancelRapAssist()" style="padding:3px 9px;font-size:11.5px;">Tắt</button>
+        </div>
+        <div class="rap-pop-sub">Hết đoạn (${fmtTime(activeSec.end)}) sẽ tự tắt giọng trả lại beat sạch!</div>
+      `;
+    }
+    return;
+  }
+
+  // Nếu vừa rời khỏi đoạn Rap (hết đoạn hoặc user tua ra ngoài) -> fade-out mượt về vocalLevel gốc
+  if (rapAssistState.activeId) {
+    const prevId = rapAssistState.activeId;
+    rapAssistState.activeId = null;
+    if (rapAssistState.armedId === prevId) rapAssistState.armedId = null;
+    if (!guideVocalActive) {
+      _animateVocalMixTo(vocalLevel, 300);
+    }
+  }
+
+  // 2. Xử lý bài Full-Rap (>68% bài là rap): chỉ hỏi nhẹ 1 lần ở đầu bài (1.5s - 12s)
+  if (rapAssistState.isFullRap) {
+    if (!rapAssistState.autoAll && !rapAssistState.dismissedIds.has("__full__") && t >= 1.5 && t <= 12.0) {
+      const sig = "full_prompt";
+      if (pop && rapAssistState.lastHostRenderSig !== sig) {
+        rapAssistState.lastHostRenderSig = sig;
+        pop.classList.remove("active-mode");
+        pop.style.display = "flex";
+        pop.innerHTML = `
+          <div class="rap-pop-head"><span>🔥 Bài này chủ yếu là Rap!</span></div>
+          <div class="rap-pop-sub">Bạn có muốn ca sĩ tự động rap giúp các đoạn rap trong bài không?</div>
+          <div class="rap-pop-actions">
+            <button type="button" class="primary" onclick="enableRapAssistAutoAll()">🎤 Rap giúp cả bài</button>
+            <button type="button" onclick="dismissRapAssist('__full__')">Để tui tự rap 💪</button>
+          </div>
+        `;
+      }
+      return;
+    }
+    if (pop && pop.style.display !== "none") {
+      pop.style.display = "none";
+      rapAssistState.lastHostRenderSig = "";
+    }
+    return;
+  }
+
+  // 3. Nếu đang có đoạn sắp vào đã được hẹn (armed) -> hiện badge gọn đã hẹn
+  if (rapAssistState.armedId) {
+    const armed = secs.find(s => s.id === rapAssistState.armedId);
+    if (armed && t >= armed.start - 14.0 && t < armed.start - 0.28) {
+      const eta = Math.max(1, Math.ceil(armed.start - t));
+      const sig = `armed:${armed.id}:${eta}`;
+      if (pop && rapAssistState.lastHostRenderSig !== sig) {
+        rapAssistState.lastHostRenderSig = sig;
+        pop.classList.add("active-mode");
+        pop.style.display = "flex";
+        pop.innerHTML = `
+          <div class="rap-pop-head">
+            <span>✅ Đã hẹn ca sĩ rap giúp sau ${eta}s</span>
+            <button type="button" onclick="cancelRapAssist()" style="padding:3px 9px;font-size:11.5px;">Hủy</button>
+          </div>
+          <div class="rap-pop-sub">Đoạn Rap ${fmtTime(armed.start)} – ${fmtTime(armed.end)}</div>
+        `;
+      }
+      return;
+    } else if (armed && t > armed.end + 1.0) {
+      rapAssistState.armedId = null;
+    }
+  }
+
+  // 4. Hiện Pop-up hỏi trên Host trước 5.5 giây (T - 5.5s đến T + 3.0s)
+  let upcoming = null;
+  if (!rapAssistState.autoAll) {
+    for (const s of secs) {
+      if (rapAssistState.dismissedIds.has(s.id)) continue;
+      if (t >= s.start - 5.5 && t <= Math.min(s.end - 2.0, s.start + 3.0)) {
+        upcoming = s;
+        break;
+      }
+    }
+  }
+
+  if (upcoming) {
+    const eta = Math.ceil(upcoming.start - t);
+    const etaTxt = eta > 0 ? `sau ${eta}s` : "đang bắt đầu!";
+    const sig = `prompt:${upcoming.id}:${eta}`;
+    if (pop && rapAssistState.lastHostRenderSig !== sig) {
+      rapAssistState.lastHostRenderSig = sig;
+      pop.classList.remove("active-mode");
+      pop.style.display = "flex";
+      pop.innerHTML = `
+        <div class="rap-pop-head">
+          <span>🔥 Sắp tới đoạn Rap ${etaTxt}</span>
+          <span style="font-size:11.5px;color:#fed7aa;">${fmtTime(upcoming.start)} – ${fmtTime(upcoming.end)}</span>
+        </div>
+        <div class="rap-pop-actions">
+          <button type="button" class="primary" onclick="armRapAssist('${escapeHtml(upcoming.id)}')">🎤 Rap giúp tui</button>
+          <button type="button" onclick="dismissRapAssist('${escapeHtml(upcoming.id)}')">Để tui tự rap 💪</button>
+          ${secs.length > 1 ? `<button type="button" onclick="enableRapAssistAutoAll()" title="Tự bật giọng cho tất cả đoạn Rap trong bài này">✨ Cả bài</button>` : ""}
+        </div>
+      `;
+    }
+    return;
+  }
+
+  if (pop && pop.style.display !== "none") {
+    pop.style.display = "none";
+    rapAssistState.lastHostRenderSig = "";
+  }
+}
+
+// --- POP-UP RAP GIÚP TUI TRÊN REMOTE ĐIỆN THOẠI (HIỆN SỚM HƠN 3.5S ĐỂ BÙ ĐỘ TRỄ MẠNG!) ---
+function guestSendRapAssist(mode, sectionId = null) {
+  if (!activeGuestRoom) return;
+  // Cập nhật lạc quan (optimistic) ngay trên điện thoại để người dùng thấy phản hồi 0ms
+  activeGuestRoom.rapOptimistic = { mode, sectionId, at: Date.now() };
+  sendGuestCmd("rap_assist", { mode, section_id: sectionId });
+  _renderGuestTimelineTick();
+}
+
+function _renderGuestRapPopup(curSec) {
+  const box = document.getElementById("guest-rap-popup");
+  if (!box) return;
+  const tr = activeGuestRoom?.track;
+  const secs = tr?.rapSections || [];
+  if (!tr || !secs.length) {
+    if (box.style.display !== "none") {
+      box.style.display = "none";
+      rapAssistState.lastGuestRenderSig = "";
+    }
+    return;
+  }
+
+  const ra = tr.rapAssist || { armed_id: null, active_id: null, dismissed_ids: [], auto_all: false };
+  const dismissed = new Set(ra.dismissed_ids || []);
+  let armedId = ra.armed_id;
+  let activeId = ra.active_id;
+  let autoAll = Boolean(ra.auto_all);
+
+  // Áp dụng optimistic state trong 4.5s chờ Host đồng bộ về
+  const opt = activeGuestRoom?.rapOptimistic;
+  if (opt && (Date.now() - opt.at) < 4500) {
+    if (opt.mode === "arm") armedId = opt.sectionId;
+    else if (opt.mode === "auto_all") autoAll = true;
+    else if (opt.mode === "dismiss") dismissed.add(opt.sectionId);
+    else if (opt.mode === "cancel") { armedId = null; activeId = null; autoAll = false; }
+  }
+
+  // 1. Đang rap giúp hoặc đã hẹn
+  const liveSec = secs.find(s => (s.id === activeId || (autoAll && curSec >= s.start - 0.3 && curSec <= s.end + 0.3)));
+  if (liveSec && curSec <= liveSec.end + 0.5) {
+    const rem = Math.max(1, Math.ceil(liveSec.end - curSec));
+    const sig = `g_active:${liveSec.id}:${rem}`;
+    if (rapAssistState.lastGuestRenderSig !== sig) {
+      rapAssistState.lastGuestRenderSig = sig;
+      box.classList.add("active-mode");
+      box.style.display = "flex";
+      box.innerHTML = `
+        <div class="rap-pop-head">
+          <span>🔥 Ca sĩ đang rap giúp trên màn hình (${rem}s)</span>
+          <button type="button" onclick="guestSendRapAssist('cancel')" style="padding:4px 9px;font-size:11.5px;">Tắt</button>
+        </div>
+      `;
+    }
+    return;
+  }
+
+  if (armedId) {
+    const armed = secs.find(s => s.id === armedId);
+    if (armed && curSec >= armed.start - 15.0 && curSec < armed.start + 1.0) {
+      const eta = Math.max(1, Math.ceil(armed.start - curSec));
+      const sig = `g_armed:${armed.id}:${eta}`;
+      if (rapAssistState.lastGuestRenderSig !== sig) {
+        rapAssistState.lastGuestRenderSig = sig;
+        box.classList.add("active-mode");
+        box.style.display = "flex";
+        box.innerHTML = `
+          <div class="rap-pop-head">
+            <span>✅ Đã hẹn ca sĩ rap giúp sau ${eta}s</span>
+            <button type="button" onclick="guestSendRapAssist('cancel')" style="padding:4px 9px;font-size:11.5px;">Hủy</button>
+          </div>
+        `;
+      }
+      return;
+    }
+  }
+
+  // 2. Bài Full-Rap: hiện 1 lần ở đầu bài
+  if (tr.rapFull) {
+    if (!autoAll && !dismissed.has("__full__") && curSec >= 0.5 && curSec <= 12.0) {
+      const sig = "g_full";
+      if (rapAssistState.lastGuestRenderSig !== sig) {
+        rapAssistState.lastGuestRenderSig = sig;
+        box.classList.remove("active-mode");
+        box.style.display = "flex";
+        box.innerHTML = `
+          <div class="rap-pop-head"><span>🔥 Bài này chủ yếu là Rap — bật rap giúp cả bài?</span></div>
+          <div class="rap-pop-actions">
+            <button type="button" class="primary" onclick="guestSendRapAssist('auto_all')">🎤 Rap giúp cả bài</button>
+            <button type="button" onclick="guestSendRapAssist('dismiss', '__full__')">Tự rap 💪</button>
+          </div>
+        `;
+      }
+      return;
+    }
+    if (box.style.display !== "none") {
+      box.style.display = "none";
+      rapAssistState.lastGuestRenderSig = "";
+    }
+    return;
+  }
+
+  // 3. Hiện sớm trên Remote TRƯỚC 9.0 GIÂY (sớm hơn máy tính 3.5s để bù độ trễ poll/mạng!)
+  let upcoming = null;
+  if (!autoAll) {
+    for (const s of secs) {
+      if (dismissed.has(s.id)) continue;
+      if (curSec >= s.start - 9.0 && curSec <= Math.min(s.end - 2.0, s.start + 1.5)) {
+        upcoming = s;
+        break;
+      }
+    }
+  }
+
+  if (upcoming) {
+    const eta = Math.ceil(upcoming.start - curSec);
+    const etaTxt = eta > 0 ? `sau ${eta}s` : "đang vào!";
+    const sig = `g_prompt:${upcoming.id}:${eta}`;
+    if (rapAssistState.lastGuestRenderSig !== sig) {
+      rapAssistState.lastGuestRenderSig = sig;
+      box.classList.remove("active-mode");
+      box.style.display = "flex";
+      box.innerHTML = `
+        <div class="rap-pop-head">
+          <span>🔥 Sắp tới đoạn Rap ${etaTxt}</span>
+          <span style="font-size:11px;color:#fed7aa;">${fmtTime(upcoming.start)} – ${fmtTime(upcoming.end)}</span>
+        </div>
+        <div class="rap-pop-actions">
+          <button type="button" class="primary" onclick="guestSendRapAssist('arm', '${escapeHtml(upcoming.id)}')">🎤 Rap giúp tui</button>
+          <button type="button" onclick="guestSendRapAssist('dismiss', '${escapeHtml(upcoming.id)}')">Tự rap 💪</button>
+          ${secs.length > 1 ? `<button type="button" onclick="guestSendRapAssist('auto_all')">✨ Cả bài</button>` : ""}
+        </div>
+      `;
+    }
+    return;
+  }
+
+  if (box.style.display !== "none") {
+    box.style.display = "none";
+    rapAssistState.lastGuestRenderSig = "";
+  }
+}
+
+// --- TRÌNH CHỈNH SỬA ĐOẠN RAP THỦ CÔNG TRONG MODAL SỬA LỜI ---
+function _parseTimeInputToSec(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return NaN;
+  if (s.includes(":")) {
+    const parts = s.split(":").map(Number);
+    if (parts.some(Number.isNaN)) return NaN;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return NaN;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function renderRapEditorList() {
+  if (!currentSong) return;
+  _rapEditorDraft = Array.isArray(currentSong.rap_sections)
+    ? currentSong.rap_sections.map(s => ({ ...s }))
+    : [];
+  _drawRapEditorDraft();
+}
+
+function _drawRapEditorDraft() {
+  const listEl = document.getElementById("rap-editor-list");
+  const cntEl = document.getElementById("rap-editor-count");
+  if (cntEl) {
+    const mode = currentSong?.rap_meta?.mode || "";
+    const tag = mode === "manual" ? "thủ công" : (mode === "audio+lyrics" ? "AI âm học+lời" : (mode === "lyrics_only" ? "lời" : ""));
+    cntEl.textContent = _rapEditorDraft.length
+      ? `(${_rapEditorDraft.length} đoạn${tag ? " • " + tag : ""})`
+      : "(chưa có đoạn Rap)";
+  }
+  if (!listEl) return;
+  if (!_rapEditorDraft.length) {
+    listEl.innerHTML = `<div style="font-size:11.5px;color:var(--muted);">Chưa phát hiện đoạn Rap — cậu có thể thêm mốc thủ công hoặc bấm "Phân tích lại".</div>`;
+    return;
+  }
+  listEl.innerHTML = _rapEditorDraft
+    .map(
+      (s, idx) => `
+      <div class="rap-editor-row">
+        <span>🔥 <strong>${fmtTime(s.start)} – ${fmtTime(s.end)}</strong> <span style="color:var(--muted);">(${Math.round(s.end - s.start)}s${s.preview ? " • " + escapeHtml(s.preview.slice(0, 32)) : ""})</span></span>
+        <button type="button" onclick="removeManualRapSection(${idx})" style="padding:2px 7px;font-size:11px;">✕</button>
+      </div>`
+    )
+    .join("");
+}
+
+function fillRapStartFromAudio() {
+  const cur = Number(audio.currentTime || 0);
+  const stEl = document.getElementById("rap-add-start");
+  const enEl = document.getElementById("rap-add-end");
+  if (stEl && !stEl.value.trim()) {
+    stEl.value = fmtTime(cur);
+  } else if (enEl) {
+    enEl.value = fmtTime(cur);
+  }
+}
+
+function addManualRapSection() {
+  const stEl = document.getElementById("rap-add-start");
+  const enEl = document.getElementById("rap-add-end");
+  const st = _parseTimeInputToSec(stEl?.value);
+  const en = _parseTimeInputToSec(enEl?.value);
+  if (!Number.isFinite(st) || !Number.isFinite(en) || en <= st + 1) {
+    showToast("⚠️ Nhập mốc bắt đầu & kết thúc hợp lệ (VD: 02:01 → 02:13).");
+    return;
+  }
+  _rapEditorDraft.push({
+    id: `rap_${_rapEditorDraft.length + 1}`,
+    start: Number(st.toFixed(2)),
+    end: Number(en.toFixed(2)),
+    source: "manual",
+    preview: "Đoạn Rap thủ công",
+  });
+  _rapEditorDraft.sort((a, b) => a.start - b.start);
+  if (stEl) stEl.value = "";
+  if (enEl) enEl.value = "";
+  _drawRapEditorDraft();
+}
+
+function removeManualRapSection(idx) {
+  _rapEditorDraft.splice(idx, 1);
+  _drawRapEditorDraft();
+}
+
+async function reanalyzeRapSectionsNow() {
+  if (!currentSong) return;
+  const btn = document.getElementById("btn-rap-reanalyze");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang phân tích..."; }
+  try {
+    const res = await fetch(`/api/song/${encodeURIComponent(currentSong.video_id)}/rap-sections`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reanalyze" }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không thể phân tích lại đoạn Rap.");
+    currentSong = d.data;
+    resetRapAssistForSong(currentSong);
+    renderRapEditorList();
+    showToast(`🔥 Đã phân tích xong: tìm thấy ${(currentSong.rap_sections || []).length} đoạn Rap!`);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🤖 Phân tích lại"; }
+  }
+}
+
+async function saveManualRapSections() {
+  if (!currentSong) return;
+  try {
+    const res = await fetch(`/api/song/${encodeURIComponent(currentSong.video_id)}/rap-sections`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", rap_sections: _rapEditorDraft }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Lỗi lưu đoạn Rap.");
+    currentSong = d.data;
+    resetRapAssistForSong(currentSong);
+    renderRapEditorList();
+    showToast(`✅ Đã lưu ${(currentSong.rap_sections || []).length} đoạn Rap (đồng bộ Cloud)!`);
+  } catch (e) {
+    showToast("❌ " + e.message);
   }
 }
 

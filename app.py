@@ -53,6 +53,7 @@ from server.cloud_sync import (
     upload_cookies_to_cloud,
     upload_song_async,
 )
+from server.rap_detector import detect_rap_sections
 from server.auth import (
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
@@ -732,6 +733,7 @@ def process_song_pipeline(
             "karaoke_mode": sep_info.get("karaoke_mode") or "backing",
             "updated_at": round(time.time(), 3),
         }
+        _attach_rap_sections_safe(song_dir, meta_data)
         meta_file.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
         prefetch_file.unlink(missing_ok=True)
         upload_song_async(video_id, "process")
@@ -1079,6 +1081,7 @@ def prepare_client_separation(req: ProcessRequest):
                 "favorite": False,
                 "karaoke_mode": "official_inst",
             }
+            _attach_rap_sections_safe(song_dir, meta_data)
             meta_file.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
             (song_dir / ".prefetch.json").unlink(missing_ok=True)
             upload_song_async(vid, "official")
@@ -1217,6 +1220,7 @@ async def complete_client_separation(
         "karaoke_mode": norm_mode,
         "separated_by": "client_onnx",
     }
+    _attach_rap_sections_safe(song_dir, meta_data)
     (song_dir / "meta.json").write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
     prep_file.unlink(missing_ok=True)
     (song_dir / ".prefetch.json").unlink(missing_ok=True)
@@ -1449,7 +1453,92 @@ def delete_song(video_id: str):
     return {"status": "ok", "deleted": vid}
 
 
+def _attach_rap_sections_safe(song_dir: Path, meta: dict, force: bool = False) -> None:
+    """Chạy bộ phát hiện đoạn Rap đa phương thức và gắn rap_sections/rap_meta vào meta.json.
+    Không ghi đè nếu chủ shop đã chỉnh sửa đoạn Rap thủ công (source == 'manual'), trừ khi force=True."""
+    if not force:
+        existing = meta.get("rap_sections") or []
+        if any((s or {}).get("source") == "manual" for s in existing if isinstance(s, dict)):
+            return
+    try:
+        res = detect_rap_sections(
+            song_dir,
+            ttml=str(meta.get("ttml") or ""),
+            lrc=str(meta.get("lrc") or ""),
+            title=str(meta.get("title") or ""),
+            artist=str(meta.get("artist") or ""),
+            duration=float(meta.get("duration") or 0),
+        )
+        meta["rap_sections"] = res.get("rap_sections") or []
+        meta["rap_meta"] = res.get("rap_meta") or {}
+    except Exception as e:
+        print(f"[RapDetector Warning] {song_dir.name}: {e}", flush=True)
+
+
+class UpdateRapSectionsRequest(BaseModel):
+    action: str = "save"  # "save" | "reanalyze"
+    rap_sections: list[dict] = []
+
+
 # ================= LYRICS, OFFSET, ROMANIZE =================
+
+@app.post("/api/song/{video_id}/rap-sections")
+def update_song_rap_sections(video_id: str, req: UpdateRapSectionsRequest):
+    """Lưu đoạn Rap thủ công (source='manual') hoặc phân tích lại đoạn Rap cho bài hát."""
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    meta_file = song_dir / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+
+    if req.action == "reanalyze":
+        # Nếu bài có vocals.mp3 trên Cloud nhưng chưa ở local, thử kéo về để phân tích âm học chuẩn nhất
+        if data.get("vocals_url") and not (song_dir / "vocals.mp3").exists():
+            try:
+                ensure_song_file_local(vid, "vocals.mp3")
+            except Exception:
+                pass
+        _attach_rap_sections_safe(song_dir, data, force=True)
+    else:
+        cleaned: list[dict] = []
+        for idx, item in enumerate(req.rap_sections or []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                st = round(max(0.0, float(item.get("start", 0))), 2)
+                en = round(max(0.0, float(item.get("end", 0))), 2)
+            except (TypeError, ValueError):
+                continue
+            if en <= st + 1.0:
+                continue
+            cleaned.append({
+                "id": f"rap_{len(cleaned) + 1}",
+                "start": st,
+                "end": en,
+                "confidence": 1.0,
+                "source": "manual",
+                "preview": str(item.get("preview") or "Đoạn Rap thủ công")[:60],
+            })
+        cleaned.sort(key=lambda x: x["start"])
+        for i, c in enumerate(cleaned):
+            c["id"] = f"rap_{i + 1}"
+        data["rap_sections"] = cleaned
+        dur = float(data.get("duration") or 0)
+        total_rap = sum(c["end"] - c["start"] for c in cleaned)
+        rap_ratio = round(min(1.0, total_rap / max(10.0, dur)), 3) if dur > 0 else 0.0
+        data["rap_meta"] = {
+            "mode": "manual",
+            "is_full_rap": rap_ratio >= 0.72,
+            "rap_ratio": rap_ratio,
+        }
+
+    data["updated_at"] = round(time.time(), 3)
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    enrich_meta_urls(song_dir, data)
+    upload_song_async(vid, "rap-sections")
+    return {"status": "ok", "data": data}
+
 
 @app.post("/api/lyrics/{video_id}")
 def update_lyrics(video_id: str, req: UpdateLyricsRequest):
@@ -1469,6 +1558,7 @@ def update_lyrics(video_id: str, req: UpdateLyricsRequest):
         data["lrc"] = req.lrc or ""
         data.pop("ttml", None)
 
+    _attach_rap_sections_safe(CACHE_DIR / vid, data, force=False)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)
