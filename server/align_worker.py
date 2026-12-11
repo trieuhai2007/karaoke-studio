@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -15,6 +16,13 @@ try:
 except Exception:
     _kks = None
 
+try:
+    from pypinyin import Style as _PinyinStyle
+    from pypinyin import lazy_pinyin as _lazy_pinyin
+except Exception:
+    _lazy_pinyin = None
+    _PinyinStyle = None
+
 _KO_INIT = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"]
 _KO_MED = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"]
 _KO_FIN = ["", "k", "k", "k", "n", "n", "n", "t", "l", "l", "l", "l", "l", "l", "l", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"]
@@ -25,9 +33,11 @@ _META_LINE_RE = re.compile(
 )
 _LRC_TS_RE = re.compile(r"\[(\d{1,3}):(\d{1,2}(?:[.,]\d{1,3})?)\]")
 _ENH_WORD_RE = re.compile(r"<\d{1,3}:\d{1,2}(?:[.,]\d{1,3})?>")
+_KANA_RE = re.compile(r"[\u3040-\u30FF]")
+_HANZI_RE = re.compile(r"[\u4E00-\u9FFF]")
 _CJK_NO_SPACE_RE = re.compile(r"[\u3040-\u30FF\u4E00-\u9FFF]")
 _HANGUL_RE = re.compile(r"[\uAC00-\uD7A3]")
-_VALID_MMS_RE = re.compile(r"[^a-z']")
+_VALID_CTC_RE = re.compile(r"[^a-z']")
 
 _DIGIT_MAP = {
     "0": "o",
@@ -41,6 +51,8 @@ _DIGIT_MAP = {
     "8": "tam",
     "9": "chin",
 }
+
+TUNESTUDIO_REPO = "tuneperfect/tunestudio-aligner"
 
 
 def emit(msg: str) -> None:
@@ -85,13 +97,18 @@ def _romanize_korean(text: str) -> str:
     return "".join(out)
 
 
-def _normalize_word_for_mms(word: str) -> str:
+def _normalize_word_for_ctc(word: str, is_chinese_ctx: bool = False) -> str:
     s = (word or "").strip()
     if not s:
         return ""
     if _HANGUL_RE.search(s):
         s = _romanize_korean(s)
-    if _kks is not None and _CJK_NO_SPACE_RE.search(s):
+    elif is_chinese_ctx and _HANZI_RE.search(s) and not _KANA_RE.search(s) and _lazy_pinyin is not None:
+        try:
+            s = "".join(_lazy_pinyin(s, style=_PinyinStyle.NORMAL))
+        except Exception:
+            pass
+    elif _kks is not None and _CJK_NO_SPACE_RE.search(s):
         try:
             s = "".join(item.get("hepburn", item.get("orig", "")) for item in _kks.convert(s))
         except Exception:
@@ -102,21 +119,31 @@ def _normalize_word_for_mms(word: str) -> str:
     s = s.lower()
     if any(ch.isdigit() for ch in s):
         s = "".join(_DIGIT_MAP.get(ch, ch) for ch in s)
-    s = _VALID_MMS_RE.sub("", s)
+    s = _VALID_CTC_RE.sub("", s)
     s = s.strip("'")
     return s
 
 
-def tokenize_line_words(text: str) -> list[tuple[str, str, bool]]:
-    """Tách 1 dòng lời thành danh sách (display_text, mms_token, add_trailing_space)."""
+# Giữ alias cũ phòng script ngoài import
+_normalize_word_for_mms = _normalize_word_for_ctc
+
+
+def tokenize_line_words(text: str, is_chinese_ctx: bool = False) -> list[tuple[str, str, bool]]:
+    """Tách 1 dòng lời thành danh sách (display_text, ctc_token, add_trailing_space)."""
     clean = re.sub(r"\s+", " ", (text or "").strip())
     if not clean:
         return []
 
+    has_hanzi = bool(_HANZI_RE.search(clean))
+    has_kana = bool(_KANA_RE.search(clean))
+    chinese_mode = is_chinese_ctx or (has_hanzi and not has_kana)
+
     raw_items: list[tuple[str, bool]] = []
-    # Nếu là tiếng Nhật/Trung không có dấu cách -> tách cụm âm/từ tự nhiên
     if _CJK_NO_SPACE_RE.search(clean) and " " not in clean:
-        if _kks is not None:
+        if chinese_mode:
+            # Tiếng Trung: tách từng chữ Hán (mỗi chữ = 1 âm tiết)
+            raw_items = [(ch, False) for ch in clean if ch.strip()]
+        elif _kks is not None:
             try:
                 for item in _kks.convert(clean):
                     orig = item.get("orig", "")
@@ -134,9 +161,8 @@ def tokenize_line_words(text: str) -> list[tuple[str, str, bool]]:
 
     result: list[tuple[str, str, bool]] = []
     for disp, has_space in raw_items:
-        norm = _normalize_word_for_mms(disp)
+        norm = _normalize_word_for_ctc(disp, is_chinese_ctx=chinese_mode)
         if not norm:
-            # Gắn dấu câu/ký hiệu đứng riêng vào từ trước để không làm rỗng token CTC
             if result:
                 prev_disp, prev_norm, prev_sp = result[-1]
                 sep = " " if prev_sp else ""
@@ -149,10 +175,22 @@ def tokenize_line_words(text: str) -> list[tuple[str, str, bool]]:
 
 
 def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
-    """Đọc TTML, LRC (line hoặc enhanced) hoặc plain text -> (lines, has_timestamps)."""
+    """Đọc TTML, LRC (line hoặc enhanced) hoặc plain text -> (lines, has_valid_timestamps)."""
     s = (raw_text or "").lstrip("\ufeff").strip()
     if not s:
         return [], False
+
+    def _validate_timestamps(items: list[dict]) -> bool:
+        """Phát hiện LRC giả gắn [00:00.00] cho toàn bộ dòng -> tự động chuyển sang căn toàn bài."""
+        ts_vals = [round(float(x["start"]), 2) for x in items if x.get("start") is not None]
+        if len(ts_vals) < 2:
+            return False
+        non_zero_distinct = {t for t in ts_vals if t >= 0.5}
+        if len(non_zero_distinct) < max(2, int(len(items) * 0.30)):
+            return False
+        if (max(ts_vals) - min(ts_vals)) < 3.0:
+            return False
+        return True
 
     # 1. TTML XML
     if re.search(r"<\s*(?:\?xml|tt\b)", s, re.IGNORECASE):
@@ -162,7 +200,18 @@ def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
             for p in root.iter():
                 if not (p.tag.endswith("}p") or p.tag == "p"):
                     continue
-                txt = re.sub(r"\s+", " ", "".join(p.itertext())).strip()
+                # Bỏ qua span dịch nghĩa / phiên âm nếu là TTML song ngữ
+                spans = [sp for sp in p if sp.tag.endswith("}span") or sp.tag == "span"]
+                if spans:
+                    kept = []
+                    for sp in spans:
+                        role = sp.attrib.get("{http://www.w3.org/ns/ttml#metadata}role", "")
+                        if role in ("x-translation", "x-roman"):
+                            continue
+                        kept.append("".join(sp.itertext()))
+                    txt = re.sub(r"\s+", " ", " ".join(kept)).strip()
+                else:
+                    txt = re.sub(r"\s+", " ", "".join(p.itertext())).strip()
                 if not txt:
                     continue
                 b = p.attrib.get("begin")
@@ -173,7 +222,7 @@ def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
                     "text": txt,
                 })
             if lines:
-                has_ts = any(l["start"] is not None for l in lines)
+                has_ts = _validate_timestamps(lines)
                 if has_ts:
                     lines.sort(key=lambda x: x["start"] if x["start"] is not None else 0.0)
                 return lines, has_ts
@@ -202,71 +251,62 @@ def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
             plain_lines.append({"start": None, "end": None, "text": line})
 
     if timed_lines:
-        timed_lines.sort(key=lambda x: x["start"])
-        return timed_lines, True
+        has_ts = _validate_timestamps(timed_lines)
+        if has_ts:
+            timed_lines.sort(key=lambda x: x["start"])
+            return timed_lines, True
+        # LRC giả [00:00.00]: giữ đúng thứ tự gốc của các câu hát!
+        return [{"start": None, "end": None, "text": x["text"]} for x in timed_lines], False
     return plain_lines, False
 
 
+def _load_clean_vocal_waveform(audio_path: Path, sr: int = 16000):
+    """Tải sóng âm 16kHz + lọc thông cao 80Hz triệt tiếng trống/bass lọt nền; tự tách nhẹ giọng cho bài Official Inst."""
+    import librosa
+    import numpy as np
+    import scipy.signal as spsig
+
+    y, _ = librosa.load(str(audio_path), sr=sr, mono=True)
+    if audio_path.name.lower() != "vocals.mp3":
+        inst_path = audio_path.parent / "instrumental.mp3"
+        if inst_path.exists() and inst_path.stat().st_size > 10_000 and inst_path.resolve() != audio_path.resolve():
+            try:
+                emit("Đang tách nhẹ giọng hát từ Official Inst + Original để căn lời chuẩn hơn...")
+                y_inst, _ = librosa.load(str(inst_path), sr=sr, mono=True)
+                n = min(len(y), len(y_inst))
+                if n > sr * 5:
+                    stft_orig = librosa.stft(y[:n], n_fft=1024, hop_length=256)
+                    stft_inst = librosa.stft(y_inst[:n], n_fft=1024, hop_length=256)
+                    mag_o = np.abs(stft_orig)
+                    mag_i = np.abs(stft_inst)
+                    mask = np.clip((mag_o - 0.85 * mag_i) / (mag_o + 1e-8), 0.05, 1.0)
+                    y = librosa.istft(stft_orig * mask, hop_length=256, length=n).astype(np.float32)
+            except Exception as sub_err:
+                print(f"[Spectral Vocal Extract Fallback]: {sub_err}", file=sys.stderr)
+
+    if len(y) > sr:
+        try:
+            sos = spsig.butter(2, 80.0, btype="highpass", fs=sr, output="sos")
+            y = spsig.sosfiltfilt(sos, y).astype(np.float32)
+        except Exception:
+            y = y.astype(np.float32)
+    else:
+        y = y.astype(np.float32)
+    return y
+
+
 def _compute_vocal_rms_envelope(waveform_16k, sr: int, hop_length: int = 160):
-    """Tính đường bao năng lượng giọng hát (10ms/khung) để biết ca sĩ còn đang ngân hay đã nghỉ hơi."""
+    """Đường bao năng lượng giọng hát (10ms/khung) để xác định điểm dứt ngân & nhịp thở."""
     import numpy as np
     if len(waveform_16k) < hop_length:
         return np.zeros(1, dtype=np.float32), hop_length / float(sr)
     n_frames = len(waveform_16k) // hop_length
     trimmed = waveform_16k[: n_frames * hop_length].reshape(n_frames, hop_length)
     rms = np.sqrt(np.mean(trimmed * trimmed, axis=1) + 1e-10)
-    # Làm mượt nhẹ 3 khung (30ms)
     if len(rms) >= 3:
         kernel = np.array([0.25, 0.5, 0.25], dtype=np.float32)
         rms = np.convolve(rms, kernel, mode="same")
     return rms, hop_length / float(sr)
-
-
-def _estimate_line_vocal_end(
-    rms_env,
-    frame_sec: float,
-    line_start: float,
-    max_end: float,
-    num_words: int,
-) -> float:
-    """Hướng A (VAD-lite): Tìm biên kết thúc thực tế của giọng hát trong câu để cắt sạch phần nhạc dạo/giang tấu phía sau."""
-    import numpy as np
-
-    if max_end <= line_start + 1.2:
-        return max_end
-    s_f = max(0, int(round(line_start / frame_sec)))
-    e_f = min(len(rms_env) - 1, int(round(max_end / frame_sec)))
-    if e_f - s_f < 60:
-        return max_end
-
-    seg = rms_env[s_f : e_f + 1]
-    noise_floor = float(np.percentile(seg, 15))
-    peak = float(np.percentile(seg, 95))
-    if peak <= 0.008:
-        return max_end
-
-    # Ngưỡng giọng hát thực sự (cao hơn nhiễu nền/reverb để không bám sang nhạc dạo)
-    active_thresh = max(0.016, noise_floor + (peak - noise_floor) * 0.24)
-    min_sung_frames = max(25, int(round(min(2.2, num_words * 0.085) / frame_sec)))
-    silence_break_frames = 55  # >= 0.55s lặng rõ ràng -> hết câu hát, phía sau là nhạc dạo!
-
-    active_seen = 0
-    silent_streak = 0
-    last_active_f = s_f
-
-    for idx in range(len(seg)):
-        f = s_f + idx
-        if seg[idx] >= active_thresh:
-            active_seen += 1
-            silent_streak = 0
-            last_active_f = f
-        else:
-            if active_seen >= min_sung_frames:
-                silent_streak += 1
-                if silent_streak >= silence_break_frames:
-                    return min(max_end, (last_active_f + 1) * frame_sec + 0.22)
-
-    return max_end
 
 
 def _find_sustain_end(
@@ -275,12 +315,12 @@ def _find_sustain_end(
     min_end_sec: float,
     max_end_sec: float,
     word_peak_rms: float,
-    ratio: float = 0.28,
+    ratio: float = 0.26,
 ) -> float:
-    """Tìm thời điểm giọng hát dứt ngân thật sự theo ngưỡng chặt (tránh kéo sang reverb hoặc nhạc dạo)."""
+    """Tìm thời điểm giọng hát thực sự dứt ngân theo ngưỡng RMS thích nghi."""
     if max_end_sec <= min_end_sec + 0.02 or word_peak_rms <= 1e-6:
         return min_end_sec
-    thresh = max(0.015, word_peak_rms * ratio)
+    thresh = max(0.012, word_peak_rms * ratio)
     s_f = max(0, int(round(min_end_sec / frame_sec)))
     e_f = min(len(rms_env) - 1, int(round(max_end_sec / frame_sec)))
     if e_f <= s_f:
@@ -294,93 +334,519 @@ def _find_sustain_end(
             silent_streak = 0
         else:
             silent_streak += 1
-            if silent_streak >= 6:  # 60ms lặng -> ngắt gọn
+            if silent_streak >= 7:  # 70ms lặng rõ -> ngắt gọn
                 break
     return max(min_end_sec, min(max_end_sec, (last_active + 1) * frame_sec))
 
 
-def _repair_low_confidence_words(
-    aligned: list[dict],
-    line_start: float,
-    max_line_end: float,
-) -> list[dict]:
-    """Hướng C: Dùng điểm tin cậy CTC (score) làm neo để sửa mượt các từ bị AI bắt trượt / kéo bất thường."""
-    n = len(aligned)
-    if n < 3:
-        return aligned
+# ==================== TUNESTUDIO SINGING ALIGNER (PYTORCH + BOUNDARY HEAD) ====================
 
-    def _is_reliable(idx: int) -> bool:
-        w = aligned[idx]
-        dur = w["end"] - w["start"]
-        score = float(w.get("score", 1.0))
-        if score < 0.28:
-            return False
-        if idx < n - 1 and dur > 1.35:
-            return False
-        if dur < 0.03:
-            return False
-        return True
+def _build_tunestudio_architecture():
+    import torch
+    import torchaudio.models as M
 
-    reliable = [_is_reliable(i) for i in range(n)]
-    if all(reliable) or not any(reliable):
-        return aligned
-
-    i = 0
-    while i < n:
-        if reliable[i]:
-            i += 1
-            continue
-        j = i
-        while j < n and not reliable[j]:
-            j += 1
-        # Sửa cụm từ [i .. j-1] giữa 2 neo tin cậy (i-1) và (j)
-        left_bound = aligned[i - 1]["end"] if i > 0 else max(0.0, min(line_start, aligned[j]["start"] - 0.15 * (j - i)))
-        right_bound = aligned[j]["start"] if j < n else min(max_line_end, left_bound + max(0.35, 0.28 * (j - i)))
-        span = right_bound - left_bound
-        if span >= 0.06 * (j - i):
-            weights = [max(1, int(aligned[k].get("tok_len") or len(aligned[k]["text"]))) for k in range(i, j)]
-            total_w = float(sum(weights))
-            cur_t = left_bound
-            for k, wt in zip(range(i, j), weights):
-                seg = span * (wt / total_w)
-                nxt_t = min(right_bound, cur_t + seg)
-                aligned[k]["start"] = cur_t
-                aligned[k]["end"] = max(cur_t + 0.05, nxt_t)
-                cur_t = nxt_t
-        i = j
-
-    return aligned
+    with torch.device("meta"):
+        m = M.wav2vec2_model(
+            extractor_mode="layer_norm",
+            extractor_conv_layer_config=[
+                (512, 10, 5), (512, 3, 2), (512, 3, 2), (512, 3, 2),
+                (512, 3, 2), (512, 2, 2), (512, 2, 2),
+            ],
+            extractor_conv_bias=True,
+            encoder_embed_dim=1024,
+            encoder_projection_dropout=0.0,
+            encoder_pos_conv_kernel=128,
+            encoder_pos_conv_groups=16,
+            encoder_num_layers=24,
+            encoder_num_heads=16,
+            encoder_attention_dropout=0.0,
+            encoder_ff_interm_features=4096,
+            encoder_ff_interm_dropout=0.0,
+            encoder_dropout=0.0,
+            encoder_layer_norm_first=True,
+            encoder_layer_drop=0.0,
+            aux_num_out=31,
+        )
+        torch.nn.utils.parametrize.remove_parametrizations(
+            m.encoder.transformer.pos_conv_embed.conv, "weight"
+        )
+    return m
 
 
-def _smooth_aligned_line(
-    aligned: list[dict],
-    rms_env,
+def _convert_tunestudio_onnx_to_fp16(onnx_path: Path, pt_out: Path) -> None:
+    """Trích xuất chính xác 100% 422 tensor trọng số từ aligner.onnx sang aligner_fp16.pt (~602 MB) để chạy GPU MPS/CUDA."""
+    import onnx
+    import torch
+    from onnx import numpy_helper
+
+    emit("Đang tối ưu hóa trọng số TuneStudio sang định dạng GPU FP16 (chỉ chạy 1 lần)...")
+    m = onnx.load(str(onnx_path))
+    init_map = {t.name: numpy_helper.to_array(t).copy() for t in m.graph.initializer}
+    producer = {out: node for node in m.graph.node for out in node.output}
+
+    hf = dict(init_map)
+    for node in m.graph.node:
+        if node.op_type == "Add" and len(node.input) == 2:
+            a, b = node.input
+            bn = a if a in init_map else (b if b in init_map else None)
+            oth = b if bn == a else a
+            if bn and bn.endswith(".bias") and oth in producer and producer[oth].op_type == "MatMul":
+                wi = [inp for inp in producer[oth].input if inp in init_map]
+                if wi:
+                    hf[bn[:-5] + ".weight"] = init_map[wi[0]].T.copy()
+        elif node.op_type == "Conv":
+            wi = [inp for inp in node.input if inp in init_map]
+            if len(wi) == 2 and wi[1].endswith(".bias") and wi[0].startswith("onnx::"):
+                hf[wi[1][:-5] + ".weight"] = init_map[wi[0]].copy()
+
+    sd: dict[str, torch.Tensor] = {}
+    for i in range(7):
+        for suf in ("conv.weight", "conv.bias", "layer_norm.weight", "layer_norm.bias"):
+            sd[f"feature_extractor.conv_layers.{i}.{suf}"] = torch.from_numpy(
+                hf[f"model.wav2vec2.feature_extractor.conv_layers.{i}.{suf}"]
+            ).half()
+
+    direct_pairs = [
+        ("encoder.feature_projection.layer_norm.weight", "model.wav2vec2.feature_projection.layer_norm.weight"),
+        ("encoder.feature_projection.layer_norm.bias", "model.wav2vec2.feature_projection.layer_norm.bias"),
+        ("encoder.feature_projection.projection.weight", "model.wav2vec2.feature_projection.projection.weight"),
+        ("encoder.feature_projection.projection.bias", "model.wav2vec2.feature_projection.projection.bias"),
+        ("encoder.transformer.pos_conv_embed.conv.weight", "model.wav2vec2.encoder.pos_conv_embed.conv.weight"),
+        ("encoder.transformer.pos_conv_embed.conv.bias", "model.wav2vec2.encoder.pos_conv_embed.conv.bias"),
+        ("encoder.transformer.layer_norm.weight", "model.wav2vec2.encoder.layer_norm.weight"),
+        ("encoder.transformer.layer_norm.bias", "model.wav2vec2.encoder.layer_norm.bias"),
+        ("aux.weight", "model.lm_head.weight"),
+        ("aux.bias", "model.lm_head.bias"),
+    ]
+    for dst_k, src_k in direct_pairs:
+        sd[dst_k] = torch.from_numpy(hf[src_k]).half()
+
+    layer_subs = (
+        "attention.k_proj", "attention.v_proj", "attention.q_proj", "attention.out_proj",
+        "layer_norm", "feed_forward.intermediate_dense", "feed_forward.output_dense", "final_layer_norm",
+    )
+    for i in range(24):
+        for sub in layer_subs:
+            for wb in ("weight", "bias"):
+                sd[f"encoder.transformer.layers.{i}.{sub}.{wb}"] = torch.from_numpy(
+                    hf[f"model.wav2vec2.encoder.layers.{i}.{sub}.{wb}"]
+                ).half()
+
+    tmp_pt = pt_out.with_suffix(".pt.tmp")
+    torch.save(sd, str(tmp_pt))
+    tmp_pt.replace(pt_out)
+
+
+def _ensure_tunestudio_files(model_dir: Path) -> tuple[Path, Path | None, Path]:
+    """Đảm bảo có aligner_fp16.pt + vocab.json (+ boundary.onnx nếu sẵn sàng)."""
+    model_dir.mkdir(parents=True, exist_ok=True)
+    pt_path = model_dir / "aligner_fp16.pt"
+    vocab_path = model_dir / "vocab.json"
+    boundary_path = model_dir / "boundary.onnx"
+    onnx_path = model_dir / "aligner.onnx"
+
+    if not vocab_path.exists() or not boundary_path.exists() or (not pt_path.exists() and not onnx_path.exists()):
+        from huggingface_hub import hf_hub_download
+        if not vocab_path.exists():
+            hf_hub_download(TUNESTUDIO_REPO, "vocab.json", local_dir=str(model_dir))
+        if not boundary_path.exists():
+            hf_hub_download(TUNESTUDIO_REPO, "boundary.onnx", local_dir=str(model_dir))
+        if not pt_path.exists() and not onnx_path.exists():
+            emit("Đang tải model chuyên hát TuneStudio Singing AI lần đầu (~1.2GB, tự tối ưu gọn còn 600MB)...")
+            hf_hub_download(TUNESTUDIO_REPO, "aligner.onnx", local_dir=str(model_dir))
+
+    if not pt_path.exists() and onnx_path.exists():
+        _convert_tunestudio_onnx_to_fp16(onnx_path, pt_path)
+        try:
+            onnx_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    return pt_path, (boundary_path if boundary_path.exists() else None), vocab_path
+
+
+def _extract_song_emissions_tunestudio(
+    waveform_16k,
+    sr: int,
+    model_dir: Path,
+    device,
+    hw_label: str,
+):
+    """Chạy TuneStudio Singing Aligner 1 lần duy nhất cho toàn bài bằng cửa sổ trượt 24s (+2s ngữ cảnh mỗi biên)."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as TF
+
+    pt_path, boundary_path, vocab_path = _ensure_tunestudio_files(model_dir)
+    vocab = json.loads(vocab_path.read_text(encoding="utf-8"))
+
+    emit(f"Đang nạp model chuyên hát TuneStudio Singing AI trên {hw_label}...")
+    model = _build_tunestudio_architecture()
+    sd = torch.load(str(pt_path), map_location="cpu", weights_only=True)
+    # Chạy FP16 trên CUDA, FP32 trên MPS/CPU để bảo toàn độ chính xác logit tuyệt đối
+    use_half = device.type == "cuda"
+    model.load_state_dict(
+        {k: (v.half() if use_half else v.float()) for k, v in sd.items()},
+        strict=True,
+        assign=True,
+    )
+    model.to(device).eval()
+
+    win_sec = 30.0 if device.type in ("cuda", "mps") else 18.0
+    win_samples = int(win_sec * sr)
+    ctx_samples = int(2.0 * sr)
+    total_samples = len(waveform_16k)
+    num_windows = max(1, math.ceil(total_samples / float(win_samples)))
+
+    logits_chunks: list[np.ndarray] = []
+    hidden_chunks: list[np.ndarray] = []
+
+    with torch.inference_mode():
+        for w_idx, start in enumerate(range(0, total_samples, win_samples)):
+            end = min(total_samples, start + win_samples)
+            win_len = end - start
+            if win_len < 640:
+                break
+            pct = int(round(((w_idx + 1) / num_windows) * 75))
+            emit(f"Đang phân tích giọng hát toàn bài ({w_idx + 1}/{num_windows} đoạn • {pct}%) trên {hw_label}...")
+
+            left_pad = max(0, ctx_samples - start)
+            src_l = max(0, start - ctx_samples)
+            src_r = min(total_samples, end + ctx_samples)
+            right_pad = max(0, (end + ctx_samples) - total_samples)
+            seg = waveform_16k[src_l:src_r]
+            if left_pad > 0 or right_pad > 0:
+                seg = np.pad(seg, (left_pad, right_pad), mode="constant")
+
+            x = torch.from_numpy(seg.astype(np.float32)).unsqueeze(0).to(device)
+            if use_half:
+                x = x.half()
+            feats, _ = model.feature_extractor(x, None)
+            hid = model.encoder(feats, None)
+            lg = model.aux(hid)
+            logits = lg[0].float().cpu().numpy()
+            hidden = hid[0].float().cpu().numpy()
+
+            total_seg = seg.shape[0]
+            nf = logits.shape[0]
+            f0 = int(round((ctx_samples / total_seg) * nf))
+            f1 = int(round(((ctx_samples + win_len) / total_seg) * nf))
+            f1 = max(f0 + 1, min(nf, f1))
+            logits_chunks.append(logits[f0:f1])
+            hidden_chunks.append(hidden[f0:f1])
+
+    del model
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    full_logits = np.concatenate(logits_chunks, axis=0)
+    full_hidden = np.concatenate(hidden_chunks, axis=0)
+
+    log_probs = TF.log_softmax(torch.from_numpy(full_logits), dim=-1)
+    star_id = int(log_probs.shape[-1])  # 31
+    emissions = torch.cat([log_probs, torch.zeros((log_probs.shape[0], 1), dtype=log_probs.dtype)], dim=-1)
+    blank_id = int(vocab.get("<blank>", 0))
+    frame_sec = (total_samples / float(sr)) / float(emissions.shape[0])
+
+    # Chạy đầu nhận diện ranh giới âm tiết BiGRU (boundary.onnx — chỉ mất ~0.05s)
+    boundary_probs = None
+    if boundary_path is not None:
+        try:
+            import onnxruntime as ort
+            b_sess = ort.InferenceSession(str(boundary_path), providers=["CPUExecutionProvider"])
+            b_in = b_sess.get_inputs()[0].name
+            boundary_probs = b_sess.run(None, {b_in: full_hidden[None, :, :].astype(np.float32)})[0][0]
+        except Exception as b_err:
+            print(f"[Boundary Head Warning]: {b_err}", file=sys.stderr)
+
+    return emissions, boundary_probs, frame_sec, vocab, blank_id, star_id, "TuneStudio Singing AI"
+
+
+def _extract_song_emissions_mms_fallback(
+    waveform_16k,
+    sr: int,
+    torch_cache_dir: Path,
+    device,
+    hw_label: str,
+):
+    """Dự phòng tự động khi mất mạng: dùng torchaudio MMS_FA với cùng kiến trúc cửa sổ trượt toàn bài."""
+    import numpy as np
+    import torch
+    from torchaudio.pipelines import MMS_FA as bundle
+
+    os.environ["TORCH_HOME"] = str(torch_cache_dir)
+    emit(f"Đang dùng model dự phòng MMS_FA trên {hw_label}...")
+    model = bundle.get_model(with_star=True).to(device)
+    vocab = dict(bundle.get_dict())
+    blank_id = int(vocab.get("-", 0))
+    star_id = int(vocab.get("*", 28))
+
+    win_sec = 24.0
+    win_samples = int(win_sec * sr)
+    ctx_samples = int(2.0 * sr)
+    total_samples = len(waveform_16k)
+    chunks = []
+    with torch.inference_mode():
+        for start in range(0, total_samples, win_samples):
+            end = min(total_samples, start + win_samples)
+            win_len = end - start
+            if win_len < 640:
+                break
+            left_pad = max(0, ctx_samples - start)
+            src_l = max(0, start - ctx_samples)
+            src_r = min(total_samples, end + ctx_samples)
+            right_pad = max(0, (end + ctx_samples) - total_samples)
+            seg = waveform_16k[src_l:src_r]
+            if left_pad > 0 or right_pad > 0:
+                seg = np.pad(seg, (left_pad, right_pad), mode="constant")
+            em, _ = model(torch.from_numpy(seg.astype(np.float32)).unsqueeze(0).to(device))
+            em_np = em[0].detach().cpu().numpy()
+            nf = em_np.shape[0]
+            f0 = int(round((ctx_samples / seg.shape[0]) * nf))
+            f1 = int(round(((ctx_samples + win_len) / seg.shape[0]) * nf))
+            chunks.append(em_np[f0 : max(f0 + 1, min(nf, f1))])
+
+    emissions = torch.from_numpy(np.concatenate(chunks, axis=0))
+    frame_sec = (total_samples / float(sr)) / float(emissions.shape[0])
+    return emissions, None, frame_sec, vocab, blank_id, star_id, "MMS_FA (Fallback)"
+
+
+# ==================== HYBRID GLOBAL + SECTION-ANCHORED CTC ALIGNMENT ====================
+
+def _proportional_fallback(words: list[tuple[str, str, bool]], start_sec: float, end_sec: float) -> list[dict]:
+    dur = max(0.25, end_sec - start_sec)
+    weights = [max(1, len(tok)) for _, tok, _ in words]
+    total_w = float(sum(weights))
+    cur = start_sec
+    out: list[dict] = []
+    for (disp, tok, has_sp), w in zip(words, weights):
+        seg = dur * (w / total_w)
+        nxt = min(end_sec, cur + seg)
+        out.append({
+            "text": disp,
+            "space": has_sp,
+            "start": cur,
+            "end": max(cur + 0.05, nxt),
+            "score": 0.1,
+            "tok_len": len(tok),
+        })
+        cur = nxt
+    return out
+
+
+def _align_lines_on_emission_slice(
+    em_slice,
+    slice_start_sec: float,
     frame_sec: float,
+    vocab: dict[str, int],
+    blank_id: int,
+    star_id: int,
+    tokenized_lines: list[tuple[int, list[tuple[str, str, bool]]]],
+) -> dict[int, list[dict]]:
+    """Chạy forced_align trên lát cắt emission đã tính sẵn (~1–10ms/đoạn) với wildcard <*> giữa từng dòng."""
+    import torch
+    import torchaudio.functional as TAF
+
+    if em_slice.shape[0] < 4 or not tokenized_lines:
+        return {}
+
+    flat_tokens: list[int] = [star_id]
+    word_entries: list[tuple[int, int, str, bool, int]] = []  # (orig_line_idx, pos, disp, has_sp, tok_len)
+
+    for l_idx, w_list in tokenized_lines:
+        for disp, norm, has_sp in w_list:
+            ids = [vocab[ch] for ch in norm if ch in vocab]
+            if not ids:
+                ids = [star_id]
+            word_entries.append((l_idx, len(flat_tokens), disp, has_sp, len(ids)))
+            flat_tokens.extend(ids)
+        flat_tokens.append(star_id)
+
+    num_frames = int(em_slice.shape[0])
+    # Nếu cửa sổ quá hẹp so với số token -> bỏ bớt wildcard để đủ frame
+    if num_frames <= len(flat_tokens) + 1:
+        flat_tokens = []
+        word_entries = []
+        for l_idx, w_list in tokenized_lines:
+            for disp, norm, has_sp in w_list:
+                ids = [vocab[ch] for ch in norm if ch in vocab] or [star_id]
+                word_entries.append((l_idx, len(flat_tokens), disp, has_sp, len(ids)))
+                flat_tokens.extend(ids)
+        if num_frames <= len(flat_tokens):
+            return {}
+
+    targets = torch.tensor([flat_tokens], dtype=torch.int32)
+    aligned_tokens, scores = TAF.forced_align(em_slice.unsqueeze(0), targets, blank=blank_id)
+    spans = TAF.merge_tokens(aligned_tokens[0], scores.exp()[0], blank=blank_id)
+
+    per_line: dict[int, list[dict]] = {}
+    for l_idx, pos, disp, has_sp, tlen in word_entries:
+        ws_list = spans[pos : pos + tlen]
+        if not ws_list:
+            continue
+        ws = slice_start_sec + ws_list[0].start * frame_sec
+        we = max(ws + 0.06, slice_start_sec + ws_list[-1].end * frame_sec)
+        sc = sum(float(s.score) for s in ws_list) / max(1, len(ws_list))
+        per_line.setdefault(l_idx, []).append({
+            "text": disp,
+            "space": has_sp,
+            "start": ws,
+            "end": we,
+            "score": sc,
+            "tok_len": tlen,
+        })
+    return per_line
+
+
+def _estimate_global_lrc_offset(
+    global_per_line: dict[int, list[dict]],
+    lines: list[dict],
+) -> tuple[float, float]:
+    """Tự động đo độ lệch tổng thể giữa mốc LRC và giọng hát thực tế (ví dụ MV có intro dài hơn +5s hoặc LRC lệch -1.5s).
+    Trả về (global_dt, agreement_ratio).
+    """
+    import numpy as np
+
+    diffs: list[float] = []
+    for idx, item in enumerate(lines):
+        if item.get("start") is None:
+            continue
+        wl = global_per_line.get(idx)
+        if not wl:
+            continue
+        avg_sc = sum(w.get("score", 0.0) for w in wl) / len(wl)
+        if avg_sc >= 0.25:
+            diffs.append(wl[0]["start"] - float(item["start"]))
+
+    if len(diffs) < 3:
+        return 0.0, 0.0
+
+    arr = np.array(diffs, dtype=np.float64)
+    # Tìm cụm mode ổn định nhất (tránh nhiễu nếu điệp khúc bị nhảy cục bộ)
+    best_dt = float(np.median(arr))
+    best_inliers = 0
+    for cand in arr:
+        inliers = int(np.sum(np.abs(arr - cand) <= 0.75))
+        if inliers > best_inliers:
+            best_inliers = inliers
+            best_dt = float(np.median(arr[np.abs(arr - cand) <= 0.75]))
+
+    agreement = best_inliers / float(len(arr))
+    # Chỉ chấp nhận bù offset nếu ít nhất 35% câu hát đồng thuận chặt quanh best_dt
+    if agreement < 0.35 or abs(best_dt) > 45.0:
+        return 0.0, agreement
+    return best_dt, agreement
+
+
+def _extract_boundary_peaks(boundary_probs, frame_sec: float, min_prob: float = 0.35) -> list[tuple[float, float]]:
+    if boundary_probs is None or len(boundary_probs) < 3:
+        return []
+    peaks: list[tuple[float, float]] = []
+    for t in range(1, len(boundary_probs) - 1):
+        p = float(boundary_probs[t])
+        if p >= min_prob and p >= float(boundary_probs[t - 1]) and p >= float(boundary_probs[t + 1]):
+            peaks.append((t * frame_sec, p))
+    return peaks
+
+
+def _refine_line_with_boundary_and_rms(
+    aligned: list[dict],
+    boundary_peaks: list[tuple[float, float]],
+    rms_env,
+    rms_frame_sec: float,
     max_line_end: float,
+    lead_sec: float = 0.032,
 ) -> list[dict]:
-    """Hướng B: Làm mượt thông minh dựa theo năng lượng giọng hát thật (không nối cứng qua khoảng nghỉ nhịp):
-    - Bù nhẹ độ trễ mở âm CTC (-20ms).
-    - Chỉ nối liền cur.end = nxt.start khi khoảng hở cực nhỏ (<= 0.11s) HOẶC giọng hát thực sự ngân liên tục qua khoảng hở.
-    - Khi có nhịp nghỉ thật giữa 2 từ, chỉ nới nhẹ đuôi nguyên âm (+0.05s..0.08s theo RMS) rồi dừng gọn đúng phách!
-    - Chữ cuối câu chỉ kéo ngân tối đa 1.85s theo ngưỡng RMS chặt để tuyệt đối không tràn sang nhạc dạo.
+    """Hậu xử lý chuẩn Karaoke Studio v3:
+    1. Sửa các từ có CTC score thấp bằng đỉnh âm tiết neural (boundary.onnx) hoặc nội suy giữa 2 neo tin cậy.
+    2. Bù trễ thị giác karaoke (-32ms) để chữ sáng vừa khít nhịp miệng ca sĩ.
+    3. Kéo ngân thông minh theo năng lượng giọng hát thật (RMS), giữ sạch khoảng nghỉ thở giữa cụm từ.
     """
     if not aligned:
         return aligned
 
-    # 1. Bù nhẹ attack -20ms cho điểm mở đầu từng từ
+    n = len(aligned)
+
+    # 1. Cứu các từ CTC score thấp (< 0.38) bằng đỉnh ranh giới âm tiết từ boundary.onnx
+    if boundary_peaks:
+        for i, w in enumerate(aligned):
+            if float(w.get("score", 1.0)) >= 0.38:
+                continue
+            orig_s = w["start"]
+            lo = orig_s - 0.22
+            hi = orig_s + 0.22
+            min_allowed = (aligned[i - 1]["start"] + 0.05) if i > 0 else 0.0
+            max_allowed = (aligned[i + 1]["start"] - 0.04) if i + 1 < n else (max_line_end - 0.05)
+            best_t = None
+            best_val = -1.0
+            for pt, pp in boundary_peaks:
+                if pt < lo:
+                    continue
+                if pt > hi:
+                    break
+                if pt < min_allowed or pt > max_allowed:
+                    continue
+                val = pp * math.exp(-abs(pt - orig_s) / 0.12)
+                if val > best_val:
+                    best_val = val
+                    best_t = pt
+            if best_t is not None:
+                w["start"] = best_t
+                if w["end"] < best_t + 0.07:
+                    w["end"] = best_t + 0.07
+
+    # 2. Sửa cụm từ hỏng nặng (score < 0.20 hoặc từ giữa câu kéo > 1.8s) giữa 2 neo tin cậy
+    if n >= 3:
+        def _is_ok(idx: int) -> bool:
+            w = aligned[idx]
+            dur = w["end"] - w["start"]
+            sc = float(w.get("score", 1.0))
+            if sc < 0.20:
+                return False
+            if idx < n - 1 and dur > 1.80:
+                return False
+            if dur < 0.025:
+                return False
+            return True
+
+        ok = [_is_ok(i) for i in range(n)]
+        if any(ok) and not all(ok):
+            i = 0
+            while i < n:
+                if ok[i]:
+                    i += 1
+                    continue
+                j = i
+                while j < n and not ok[j]:
+                    j += 1
+                left_b = aligned[i - 1]["end"] if i > 0 else max(0.0, aligned[j]["start"] - 0.26 * (j - i))
+                right_b = aligned[j]["start"] if j < n else min(max_line_end, left_b + max(0.4, 0.30 * (j - i)))
+                span = right_b - left_b
+                if span >= 0.06 * (j - i):
+                    wts = [max(1, int(aligned[k].get("tok_len") or len(aligned[k]["text"]))) for k in range(i, j)]
+                    tot = float(sum(wts))
+                    cur_t = left_b
+                    for k, wt in zip(range(i, j), wts):
+                        nxt_t = min(right_b, cur_t + span * (wt / tot))
+                        aligned[k]["start"] = cur_t
+                        aligned[k]["end"] = max(cur_t + 0.05, nxt_t)
+                        cur_t = nxt_t
+                i = j
+
+    # 3. Bù nhẹ lead karaoke (-32ms) để sáng chữ đúng phách
     for i, w in enumerate(aligned):
-        min_s = aligned[i - 1]["start"] + 0.05 if i > 0 else 0.0
-        w["start"] = max(min_s, w["start"] - 0.020)
+        min_s = (aligned[i - 1]["start"] + 0.045) if i > 0 else 0.0
+        w["start"] = max(min_s, w["start"] - lead_sec)
         if w["end"] < w["start"] + 0.07:
             w["end"] = w["start"] + 0.07
 
     def _slice_peak(t0: float, t1: float) -> float:
-        f0 = max(0, int(round(t0 / frame_sec)))
-        f1 = min(len(rms_env), int(round(max(t0 + 0.04, t1) / frame_sec)))
+        f0 = max(0, int(round(t0 / rms_frame_sec)))
+        f1 = min(len(rms_env), int(round(max(t0 + 0.05, t1) / rms_frame_sec)))
         return float(rms_env[f0:f1].max()) if f1 > f0 else 0.04
 
-    # 2. Xử lý khoảng chuyển tiếp giữa các từ trong cùng 1 câu
-    for i in range(len(aligned) - 1):
+    # 4. Nối mượt thông minh giữa các từ theo đường bao RMS thực tế
+    for i in range(n - 1):
         cur = aligned[i]
         nxt = aligned[i + 1]
         gap = nxt["start"] - cur["end"]
@@ -392,176 +858,45 @@ def _smooth_aligned_line(
                 nxt["end"] = nxt["start"] + 0.07
             continue
 
-        # Khoảng hở <= 0.11s -> hát liền hơi không nghỉ -> nối sát mượt
-        if gap <= 0.11:
+        if gap <= 0.12:
             cur["end"] = nxt["start"]
             continue
 
         word_peak = _slice_peak(cur["start"], cur["end"])
-        has_punct_pause = bool(re.search(r"[,.;!?…—–]$", (cur.get("text") or "").strip()))
+        has_punct = bool(re.search(r"[,.;!?…—–]$", (cur.get("text") or "").strip()))
 
-        # Kiểm tra xem trong khoảng hở [cur.end .. nxt.start] ca sĩ có thực sự ngân nối liên tục hay nghỉ nhịp
-        g0 = max(0, int(round(cur["end"] / frame_sec)))
-        g1 = min(len(rms_env), int(round(nxt["start"] / frame_sec)))
+        g0 = max(0, int(round(cur["end"] / rms_frame_sec)))
+        g1 = min(len(rms_env), int(round(nxt["start"] / rms_frame_sec)))
         continuous_voice = False
-        if not has_punct_pause and gap <= 0.42 and g1 > g0 + 2:
-            gap_slice = rms_env[g0:g1]
-            if float(gap_slice.min()) >= word_peak * 0.35 and float(gap_slice.mean()) >= word_peak * 0.45:
+        if not has_punct and gap <= 0.50 and g1 > g0 + 2:
+            g_slice = rms_env[g0:g1]
+            if float(g_slice.min()) >= word_peak * 0.30 and float(g_slice.mean()) >= word_peak * 0.42:
                 continuous_voice = True
 
         if continuous_voice:
             cur["end"] = nxt["start"]
         else:
-            # Có nhịp nghỉ thật -> chỉ nới nhẹ đuôi nguyên âm theo RMS thực tế (tối đa +0.08s..0.60s nếu đang ngân), KHÔNG nối ép sang từ kế!
-            tail_cap = min(nxt["start"] - 0.03, cur["end"] + (0.12 if has_punct_pause else 0.55))
-            sustained = _find_sustain_end(rms_env, frame_sec, cur["end"], tail_cap, word_peak, ratio=0.32)
-            # Bù tối thiểu +0.045s (nếu đủ chỗ) để chữ không bị nháy quá cụt
-            min_natural = min(nxt["start"] - 0.03, cur["end"] + 0.045)
-            cur["end"] = max(sustained, min_natural)
+            tail_cap = min(nxt["start"] - 0.03, cur["end"] + (0.14 if has_punct else 0.65))
+            sustained = _find_sustain_end(rms_env, rms_frame_sec, cur["end"], tail_cap, word_peak, ratio=0.28)
+            min_nat = min(nxt["start"] - 0.03, cur["end"] + 0.05)
+            cur["end"] = max(sustained, min_nat)
 
-    # 3. Chữ cuối câu: theo độ ngân thật với ngưỡng chặt & trần tối đa 1.85s để không tràn vào nhạc dạo
+    # 5. Chữ cuối câu: theo độ ngân thật (tối đa 2.8s cho ballad ngân dài, cắt gọn ngay khi giọng dứt)
     last = aligned[-1]
     last_peak = _slice_peak(last["start"], last["end"])
-    sustain_cap = min(max_line_end, last["start"] + 1.85)
+    sustain_cap = min(max_line_end, last["start"] + 2.80)
     if sustain_cap > last["end"] + 0.03:
-        sustained_last = _find_sustain_end(rms_env, frame_sec, last["end"], sustain_cap, last_peak, ratio=0.28)
-        min_natural_last = min(sustain_cap, last["end"] + 0.06)
-        last["end"] = max(sustained_last, min_natural_last)
+        sustained_last = _find_sustain_end(rms_env, rms_frame_sec, last["end"], sustain_cap, last_peak, ratio=0.25)
+        min_nat_last = min(sustain_cap, last["end"] + 0.07)
+        last["end"] = max(sustained_last, min_nat_last)
 
-    return aligned
+    # Kẹp cứng không vượt quá max_line_end
+    for w in aligned:
+        if w["end"] > max_line_end:
+            w["end"] = max_line_end
+        if w["start"] >= w["end"]:
+            w["start"] = max(0.0, w["end"] - 0.06)
 
-
-def _load_clean_vocal_waveform(audio_path: Path, sr: int):
-    """Tải sóng âm 16kHz; nếu không có vocals.mp3 (bài Official Instrumental có original.mp3 + instrumental.mp3)
-    thì tự thực hiện Spectral Subtraction nhẹ trong ~0.6s để lọc sạch giọng hát trước khi đưa vào MMS_FA."""
-    import librosa
-    import numpy as np
-
-    y, _ = librosa.load(str(audio_path), sr=sr, mono=True)
-    if audio_path.name.lower() == "vocals.mp3":
-        return y
-
-    inst_path = audio_path.parent / "instrumental.mp3"
-    if inst_path.exists() and inst_path.stat().st_size > 10_000 and inst_path.resolve() != audio_path.resolve():
-        try:
-            emit("Đang tách nhẹ giọng hát từ Official Inst + Original để căn lời chính xác hơn...")
-            y_inst, _ = librosa.load(str(inst_path), sr=sr, mono=True)
-            n = min(len(y), len(y_inst))
-            if n > sr * 5:
-                stft_orig = librosa.stft(y[:n], n_fft=1024, hop_length=256)
-                stft_inst = librosa.stft(y_inst[:n], n_fft=1024, hop_length=256)
-                mag_o = np.abs(stft_orig)
-                mag_i = np.abs(stft_inst)
-                # Wiener-like soft vocal mask giúp giữ nguyên nguyên âm/phụ âm và triệt nền nhạc
-                mask = np.clip((mag_o - 0.85 * mag_i) / (mag_o + 1e-8), 0.05, 1.0)
-                stft_voc = stft_orig * mask
-                y_voc = librosa.istft(stft_voc, hop_length=256, length=n)
-                return y_voc.astype(np.float32)
-        except Exception as sub_err:
-            print(f"[Spectral Vocal Extract Fallback]: {sub_err}", file=sys.stderr)
-    return y
-
-
-def _proportional_fallback(words: list[tuple[str, str, bool]], start_sec: float, end_sec: float) -> list[dict]:
-    dur = max(0.25, end_sec - start_sec)
-    weights = [max(1, len(tok)) for _, tok, _ in words]
-    total_w = float(sum(weights))
-    cur = start_sec
-    out: list[dict] = []
-    for (disp, _, has_sp), w in zip(words, weights):
-        seg = dur * (w / total_w)
-        nxt = min(end_sec, cur + seg)
-        out.append({"text": disp, "space": has_sp, "start": cur, "end": max(cur + 0.05, nxt)})
-        cur = nxt
-    return out
-
-
-def _align_window_ctc(
-    model,
-    tokenizer,
-    aligner,
-    device,
-    waveform_16k,
-    sr: int,
-    win_start: float,
-    win_end: float,
-    words: list[tuple[str, str, bool]],
-    fallback_start: float,
-    fallback_end: float,
-) -> list[dict]:
-    import torch
-
-    s_idx = max(0, int(round(win_start * sr)))
-    e_idx = min(len(waveform_16k), int(round(win_end * sr)))
-    if e_idx - s_idx < int(0.18 * sr):
-        return _proportional_fallback(words, fallback_start, fallback_end)
-
-    chunk = waveform_16k[s_idx:e_idx]
-    chunk_dur = len(chunk) / float(sr)
-
-    # Bọc "*" hai đầu để CTC hấp thụ phần nhạc/giọng thừa ở rìa khung cửa sổ
-    transcript = ["*"] + [tok for _, tok, _ in words] + ["*"]
-    tokens = tokenizer(transcript)
-    flat_len = sum(len(t) for t in tokens)
-
-    tensor = torch.from_numpy(chunk).float().unsqueeze(0).to(device)
-    with torch.inference_mode():
-        emission, _ = model(tensor)
-    em_2d = emission[0].detach().cpu()
-
-    num_frames = int(em_2d.shape[0])
-    if num_frames <= flat_len + 2:
-        # Thử bỏ wildcard nếu câu quá ngắn
-        transcript_plain = [tok for _, tok, _ in words]
-        tokens_plain = tokenizer(transcript_plain)
-        if num_frames <= sum(len(t) for t in tokens_plain):
-            return _proportional_fallback(words, fallback_start, fallback_end)
-        word_spans = aligner(em_2d, tokens_plain)
-    else:
-        full_spans = aligner(em_2d, tokens)
-        word_spans = full_spans[1:-1]
-
-    if len(word_spans) != len(words):
-        return _proportional_fallback(words, fallback_start, fallback_end)
-
-    ratio = chunk_dur / float(num_frames)
-    aligned: list[dict] = []
-    for (disp, tok, has_sp), spans in zip(words, word_spans):
-        if not spans:
-            prev_end = aligned[-1]["end"] if aligned else fallback_start
-            aligned.append({
-                "text": disp,
-                "space": has_sp,
-                "start": prev_end,
-                "end": prev_end + 0.12,
-                "score": 0.0,
-                "tok_len": len(tok),
-            })
-            continue
-        w_start = win_start + spans[0].start * ratio
-        w_end = win_start + spans[-1].end * ratio
-        w_end = max(w_start + 0.07, w_end)
-        raw_scores = [float(getattr(s, "score", 1.0)) for s in spans]
-        norm_scores = [math.exp(sc) if sc < 0.0 else sc for sc in raw_scores]
-        avg_score = sum(norm_scores) / max(1, len(norm_scores))
-        aligned.append({
-            "text": disp,
-            "space": has_sp,
-            "start": w_start,
-            "end": w_end,
-            "score": avg_score,
-            "tok_len": len(tok),
-        })
-
-    # Chuẩn hóa thứ tự tăng dần & kẹp nhẹ trong ranh giới an toàn
-    for i in range(len(aligned)):
-        if i > 0 and aligned[i]["start"] < aligned[i - 1]["end"]:
-            # Cho phép chồng nhẹ <= 0.03s hoặc nối sát
-            mid = (aligned[i - 1]["end"] + aligned[i]["start"]) / 2.0
-            aligned[i - 1]["end"] = max(aligned[i - 1]["start"] + 0.06, mid)
-            aligned[i]["start"] = aligned[i - 1]["end"]
-            if aligned[i]["end"] <= aligned[i]["start"]:
-                aligned[i]["end"] = aligned[i]["start"] + 0.08
     return aligned
 
 
@@ -608,167 +943,226 @@ def build_ttml(aligned_lines: list[dict], total_dur: float) -> str:
     return "\n".join(parts) + "\n"
 
 
+def align_song_core(
+    audio_path: Path,
+    raw_lyrics: str,
+    models_cache_dir: Path,
+) -> tuple[str, dict]:
+    """Lõi căn lời v3: TuneStudio Singing AI + Boundary Head + Hybrid Global/Section-Anchored Alignment."""
+    import torch
+
+    lines, has_ts = parse_input_lyrics(raw_lyrics)
+    if not lines:
+        raise ValueError("Không tìm thấy nội dung lời bài hát hợp lệ để căn chỉnh.")
+
+    # Phát hiện ngữ cảnh tiếng Trung cho toàn bài (Hanzi mà không có Kana)
+    full_text_sample = " ".join(l["text"] for l in lines[:30])
+    is_chinese_song = bool(_HANZI_RE.search(full_text_sample)) and not bool(_KANA_RE.search(full_text_sample))
+
+    emit("Đang tải sóng âm giọng hát (16kHz + lọc sạch nền)...")
+    sr = 16000
+    waveform = _load_clean_vocal_waveform(audio_path, sr=sr)
+    total_dur = len(waveform) / float(sr)
+    if total_dur < 1.0:
+        raise ValueError("File âm thanh quá ngắn hoặc bị lỗi.")
+    rms_env, rms_frame_sec = _compute_vocal_rms_envelope(waveform, sr)
+
+    if torch.cuda.is_available():
+        device = torch.device("cuda")
+        hw_label = f"CUDA GPU ({torch.cuda.get_device_name(0)})"
+    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        device = torch.device("mps")
+        hw_label = "Apple Silicon GPU (MPS)"
+    else:
+        device = torch.device("cpu")
+        hw_label = "CPU"
+
+    tunestudio_dir = models_cache_dir / "tunestudio_aligner"
+    torch_cache_dir = models_cache_dir / "torch_cache"
+
+    try:
+        emissions, boundary_probs, frame_sec, vocab, blank_id, star_id, engine_name = _extract_song_emissions_tunestudio(
+            waveform, sr, tunestudio_dir, device, hw_label
+        )
+    except Exception as ts_err:
+        print(f"[TuneStudio Aligner Unavailable -> Fallback MMS_FA]: {ts_err}", file=sys.stderr)
+        emissions, boundary_probs, frame_sec, vocab, blank_id, star_id, engine_name = _extract_song_emissions_mms_fallback(
+            waveform, sr, torch_cache_dir, device, hw_label
+        )
+
+    total_frames = int(emissions.shape[0])
+    boundary_peaks = _extract_boundary_peaks(boundary_probs, frame_sec, min_prob=0.35)
+
+    # Tokenize tất cả câu hát hợp lệ (bỏ qua dòng metadata như "Sáng tác: ...")
+    tokenized_all: list[tuple[int, list[tuple[str, str, bool]]]] = []
+    tokenized_by_idx: dict[int, list[tuple[str, str, bool]]] = {}
+    for idx, item in enumerate(lines):
+        if _META_LINE_RE.match(item["text"]):
+            continue
+        wl = tokenize_line_words(item["text"], is_chinese_ctx=is_chinese_song)
+        if wl:
+            tokenized_all.append((idx, wl))
+            tokenized_by_idx[idx] = wl
+
+    if not tokenized_all:
+        raise ValueError("Không có từ hợp lệ để căn chỉnh.")
+
+    emit(f"Đang căn khớp từng chữ ({len(tokenized_all)} câu) bằng {engine_name}...")
+
+    # Bước 1: Chạy Global CTC Pass cho toàn bài (chỉ mất ~0.1s trên CPU!)
+    global_per_line = _align_lines_on_emission_slice(
+        emissions, 0.0, frame_sec, vocab, blank_id, star_id, tokenized_all
+    )
+
+    final_per_line: dict[int, list[dict]] = {}
+    global_dt = 0.0
+    mode_used = "global"
+
+    if not has_ts:
+        # Lời thuần hoặc LRC giả [00:00.00] -> dùng thẳng kết quả Global toàn bài!
+        final_per_line = global_per_line
+    else:
+        # Bước 2: Tự đo độ lệch tổng thể giữa mốc LRC gốc và giọng hát thật (bù tự động mọi lệch intro/MV!)
+        global_dt, agreement = _estimate_global_lrc_offset(global_per_line, lines)
+        mode_used = f"hybrid_anchored (dt={global_dt:+.2f}s, agree={agreement*100:.0f}%)"
+
+        # Bước 3: Căn từng câu trên lát cắt rộng của emission toàn bài đã tính sẵn (~1ms/câu):
+        # -> Đã có ngữ cảnh nhạc 30s từ lần chạy emission toàn bài + bù sẵn global_dt (±15s intro/MV)
+        # -> Khung rộng [-0.80s .. +0.55s] quanh mốc đã bù, KHÔNG cắt gắt VAD giữa câu (giữ trọn ngân/nghỉ thở)
+        # -> KHÔNG BAO GIỜ bị nhảy nhầm giữa 2 câu điệp khúc lặp giống hệt nhau!
+        prev_line_end_sec = 0.0
+        for pos_i, (idx, wl) in enumerate(tokenized_all):
+            exp_s = max(0.0, float(lines[idx]["start"] or 0.0) + global_dt)
+            if pos_i + 1 < len(tokenized_all):
+                nxt_idx = tokenized_all[pos_i + 1][0]
+                next_exp = max(exp_s + 0.5, float(lines[nxt_idx]["start"] or total_dur) + global_dt)
+            else:
+                next_exp = total_dur
+
+            win_start = max(0.0, exp_s - 0.80)
+            if pos_i > 0:
+                win_start = max(win_start, max(0.0, prev_line_end_sec - 0.18))
+            word_budget = max(5.0, min(14.0, len(wl) * 1.15 + 2.5))
+            win_end = min(total_dur, min(next_exp + 0.55, exp_s + word_budget))
+            if lines[idx].get("end") is not None:
+                exp_e = float(lines[idx]["end"]) + global_dt
+                win_end = min(total_dur, max(win_end, min(next_exp + 0.35, exp_e + 0.45)))
+            if win_end <= win_start + 0.45:
+                win_end = min(total_dur, max(win_start + 1.5, next_exp + 0.25))
+
+            f0 = max(0, int(math.floor(win_start / frame_sec)))
+            f1 = min(total_frames, int(math.ceil(win_end / frame_sec)))
+            line_res = _align_lines_on_emission_slice(
+                emissions[f0:f1], f0 * frame_sec, frame_sec, vocab, blank_id, star_id, [(idx, wl)]
+            )
+
+            cand_line = line_res.get(idx)
+            cand_glob = global_per_line.get(idx)
+            chosen = cand_line
+            if not chosen:
+                if cand_glob and abs(cand_glob[0]["start"] - exp_s) <= 2.0:
+                    chosen = cand_glob
+                else:
+                    chosen = _proportional_fallback(wl, exp_s, max(exp_s + 0.6, min(total_dur, next_exp)))
+            elif cand_glob:
+                # Chỉ ưu tiên Global nếu cùng nằm rất gần mốc mong đợi (<= 0.9s) và điểm CTC vượt trội hẳn
+                sc_line = sum(w.get("score", 0.0) for w in chosen) / len(chosen)
+                sc_glob = sum(w.get("score", 0.0) for w in cand_glob) / len(cand_glob)
+                if abs(cand_glob[0]["start"] - exp_s) <= 0.9 and sc_glob > sc_line + 0.18:
+                    chosen = cand_glob
+
+            final_per_line[idx] = chosen
+            if chosen:
+                prev_line_end_sec = max(prev_line_end_sec, chosen[-1]["end"])
+
+    # Bước 4: Hậu xử lý từng câu (cứu từ score thấp bằng boundary.onnx + bù lead -32ms + RMS sustain mượt)
+    emit("Đang tinh chỉnh ranh giới từng âm tiết & độ ngân giọng hát...")
+    aligned_lines: list[dict] = []
+    n_total = len(lines)
+
+    for idx, item in enumerate(lines):
+        wl = final_per_line.get(idx)
+        if not wl:
+            if item.get("start") is not None:
+                st = max(0.0, float(item["start"]) + global_dt)
+                en = max(st + 0.5, float(item["end"]) + global_dt) if item.get("end") is not None else min(total_dur, st + 2.0)
+                aligned_lines.append({"start": st, "end": en, "text": item["text"], "words": []})
+            continue
+
+        # Tìm thời điểm bắt đầu câu kế tiếp để không bao giờ chồng lấn
+        next_line_start = total_dur
+        for nxt_i in range(idx + 1, n_total):
+            n_wl = final_per_line.get(nxt_i)
+            if n_wl:
+                next_line_start = max(wl[0]["start"] + 0.25, n_wl[0]["start"] - 0.04)
+                break
+
+        # Bảo đảm thứ tự đơn điệu giữa các câu liên tiếp
+        if aligned_lines and wl[0]["start"] < aligned_lines[-1]["end"] - 0.05:
+            prev_end = aligned_lines[-1]["end"]
+            if wl[0]["start"] < aligned_lines[-1]["start"] + 0.15:
+                # Câu bị đè nhẹ -> giữ gọn
+                aligned_lines[-1]["end"] = max(aligned_lines[-1]["start"] + 0.15, wl[0]["start"] - 0.02)
+            elif prev_end > wl[0]["start"] - 0.02:
+                aligned_lines[-1]["end"] = max(aligned_lines[-1]["start"] + 0.15, wl[0]["start"] - 0.02)
+                if aligned_lines[-1]["words"]:
+                    aligned_lines[-1]["words"][-1]["end"] = min(
+                        aligned_lines[-1]["words"][-1]["end"], aligned_lines[-1]["end"]
+                    )
+
+        refined = _refine_line_with_boundary_and_rms(
+            wl, boundary_peaks, rms_env, rms_frame_sec, next_line_start, lead_sec=0.032
+        )
+        aligned_lines.append({
+            "start": refined[0]["start"],
+            "end": refined[-1]["end"],
+            "text": item["text"],
+            "words": refined,
+        })
+
+    ttml_str = build_ttml(aligned_lines, total_dur)
+    stats = {
+        "engine": engine_name,
+        "mode": mode_used,
+        "lines": len(aligned_lines),
+        "global_dt": round(global_dt, 3),
+        "has_boundary": bool(boundary_peaks),
+    }
+    return ttml_str, stats
+
+
 def main() -> int:
     if len(sys.argv) < 4:
-        print("Usage: python -m server.align_worker <audio_path> <lyrics_in> <ttml_out> [torch_cache_dir]", file=sys.stderr)
+        print("Usage: python -m server.align_worker <audio_path> <lyrics_in> <ttml_out> [models_or_torch_cache_dir]", file=sys.stderr)
         return 2
 
     audio_path = Path(sys.argv[1]).resolve()
     lyrics_in = Path(sys.argv[2]).resolve()
     ttml_out = Path(sys.argv[3]).resolve()
-    torch_cache_dir = Path(sys.argv[4]).resolve() if len(sys.argv) >= 5 else (audio_path.parent.parent.parent / "models_cache" / "torch_cache")
-    torch_cache_dir.mkdir(parents=True, exist_ok=True)
+    if len(sys.argv) >= 5:
+        arg4 = Path(sys.argv[4]).resolve()
+        # Tương thích ngược: nếu caller cũ truyền models_cache/torch_cache thì lấy cha là models_cache
+        models_cache_dir = arg4.parent if arg4.name == "torch_cache" else arg4
+    else:
+        models_cache_dir = audio_path.parent.parent.parent / "models_cache"
+    models_cache_dir.mkdir(parents=True, exist_ok=True)
 
     cur_path = os.environ.get("PATH", "")
     extra_bins = [p for p in ("/opt/homebrew/bin", "/usr/local/bin") if p not in cur_path.split(":")]
     if extra_bins:
         os.environ["PATH"] = ":".join(extra_bins) + (":" + cur_path if cur_path else "")
 
-    os.environ["TORCH_HOME"] = str(torch_cache_dir)
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
     raw_lyrics = lyrics_in.read_text(encoding="utf-8")
-    lines, has_ts = parse_input_lyrics(raw_lyrics)
-    if not lines:
-        print("Không tìm thấy nội dung lời bài hát hợp lệ để căn chỉnh.", file=sys.stderr)
+    try:
+        ttml_str, stats = align_song_core(audio_path, raw_lyrics, models_cache_dir)
+    except Exception as exc:
+        print(f"[Align Worker Error]: {exc}", file=sys.stderr)
         return 3
 
-    try:
-        import librosa
-        import torch
-        from torchaudio.pipelines import MMS_FA as bundle
-    except ImportError as exc:
-        print(f"Thiếu thư viện căn lời AI ({exc}). Cần cài torchaudio & librosa.", file=sys.stderr)
-        return 4
-
-    emit("Đang tải sóng âm giọng hát (16kHz)...")
-    sr = int(bundle.sample_rate)
-    waveform = _load_clean_vocal_waveform(audio_path, sr)
-    total_dur = len(waveform) / float(sr)
-    if total_dur < 1.0:
-        print("File âm thanh quá ngắn hoặc bị lỗi.", file=sys.stderr)
-        return 5
-    rms_env, rms_frame_sec = _compute_vocal_rms_envelope(waveform, sr)
-
-    # Dùng MPS trên Apple Silicon nếu có, ngược lại chạy CPU
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        device = torch.device("mps")
-        hw = "Apple Silicon GPU (MPS)"
-    else:
-        device = torch.device("cpu")
-        hw = "CPU"
-
-    cached_hub = torch_cache_dir / "hub" / "checkpoints"
-    has_cached_ckpt = cached_hub.exists() and any(cached_hub.glob("*.pt"))
-    if has_cached_ckpt:
-        emit(f"Đang nạp model MMS_FA trên {hw}...")
-    else:
-        emit("Đang tải model AI căn lời MMS_FA lần đầu (~1.18GB, tự lưu cache)...")
-
-    model = bundle.get_model(with_star=True).to(device)
-    tokenizer = bundle.get_tokenizer()
-    aligner = bundle.get_aligner()
-
-    aligned_lines: list[dict] = []
-
-    if has_ts:
-        total_lines = len(lines)
-        emit(f"Đang căn từng chữ cho {total_lines} câu hát trên {hw}...")
-        for idx, item in enumerate(lines):
-            l_start = float(item["start"] or 0.0)
-            next_start = float(lines[idx + 1]["start"]) if idx + 1 < total_lines else total_dur
-            raw_end = float(item["end"]) if item.get("end") is not None else min(total_dur, max(l_start + 0.5, next_start))
-            text = item["text"]
-
-            if idx % 8 == 0 or idx == total_lines - 1:
-                pct = int(round(((idx + 1) / total_lines) * 100))
-                emit(f"Đang căn khớp từng chữ ({idx + 1}/{total_lines} câu • {pct}%)...")
-
-            words = tokenize_line_words(text)
-            if not words or _META_LINE_RE.match(text):
-                aligned_lines.append({"start": l_start, "end": max(l_start + 0.4, raw_end), "text": text, "words": []})
-                continue
-
-            # Hướng A: Cửa sổ tỷ lệ theo số từ + cắt biên giọng hát thật (VAD-lite) để không tràn vào nhạc dạo/giang tấu!
-            win_start = max(0.0, l_start - 0.25)
-            word_budget = max(3.5, min(11.0, len(words) * 0.85 + 1.8))
-            raw_max_end = min(total_dur, min(next_start + 0.25, l_start + word_budget))
-            if item.get("end") is not None:
-                raw_max_end = min(total_dur, max(raw_max_end, raw_end + 0.25))
-            vad_end = _estimate_line_vocal_end(rms_env, rms_frame_sec, l_start, raw_max_end, len(words))
-            win_end = min(total_dur, max(l_start + 1.1, vad_end))
-
-            try:
-                aligned_words = _align_window_ctc(
-                    model, tokenizer, aligner, device,
-                    waveform, sr, win_start, win_end,
-                    words, l_start, min(win_end, max(l_start + 0.5, next_start)),
-                )
-            except Exception as line_err:
-                print(f"[Align Line {idx} Fallback]: {line_err}", file=sys.stderr)
-                aligned_words = _proportional_fallback(words, l_start, min(win_end, max(l_start + 0.5, next_start)))
-
-            # Kẹp trần cuối câu theo biên giọng hát thực tế & không lấn câu kế
-            cap_end = min(total_dur, win_end)
-            if idx + 1 < total_lines:
-                cap_end = min(cap_end, max(aligned_words[0]["start"] + 0.25, next_start - 0.03))
-            for w in aligned_words:
-                if w["end"] > cap_end:
-                    w["end"] = cap_end
-                if w["start"] >= w["end"]:
-                    w["start"] = max(0.0, w["end"] - 0.07)
-
-            # Hướng C (sửa từ score thấp theo neo) -> Hướng B (làm mượt thông minh theo RMS)
-            aligned_words = _repair_low_confidence_words(aligned_words, l_start, cap_end)
-            aligned_words = _smooth_aligned_line(aligned_words, rms_env, rms_frame_sec, cap_end)
-
-            aligned_lines.append({
-                "start": aligned_words[0]["start"],
-                "end": aligned_words[-1]["end"],
-                "text": text,
-                "words": aligned_words,
-            })
-    else:
-        # Chế độ lời thuần chưa có mốc thời gian: căn toàn bài
-        emit(f"Đang căn toàn bài ({len(lines)} câu chưa có mốc giờ) trên {hw}...")
-        all_words: list[tuple[int, tuple[str, str, bool]]] = []
-        for l_idx, item in enumerate(lines):
-            for w in tokenize_line_words(item["text"]):
-                all_words.append((l_idx, w))
-
-        if not all_words:
-            print("Không có từ hợp lệ để căn chỉnh.", file=sys.stderr)
-            return 6
-
-        flat_words = [w for _, w in all_words]
-        # Nếu bài dài hơn 5 phút, chuyển sang CPU cho emission để tránh vượt giới hạn MPS
-        run_dev = torch.device("cpu") if total_dur > 300 else device
-        if run_dev != device:
-            model = model.to(run_dev)
-        aligned_flat = _align_window_ctc(
-            model, tokenizer, aligner, run_dev,
-            waveform, sr, 0.0, total_dur,
-            flat_words, 0.0, total_dur,
-        )
-        per_line: dict[int, list[dict]] = {}
-        for (l_idx, _), w_obj in zip(all_words, aligned_flat):
-            per_line.setdefault(l_idx, []).append(w_obj)
-        for l_idx, item in enumerate(lines):
-            w_list = per_line.get(l_idx) or []
-            if w_list:
-                next_l_words = per_line.get(l_idx + 1) or []
-                cap_end = (next_l_words[0]["start"] - 0.03) if next_l_words else total_dur
-                w_list = _smooth_aligned_line(w_list, rms_env, rms_frame_sec, max(w_list[-1]["end"], cap_end))
-                aligned_lines.append({
-                    "start": w_list[0]["start"],
-                    "end": w_list[-1]["end"],
-                    "text": item["text"],
-                    "words": w_list,
-                })
-
-    ttml_str = build_ttml(aligned_lines, total_dur)
     ttml_out.write_text(ttml_str, encoding="utf-8")
-    emit(f"Hoàn tất! Đã căn khớp {len(aligned_lines)} câu thành Word-by-Word.")
+    emit(f"Hoàn tất! Đã căn khớp {stats['lines']} câu bằng {stats['engine']} ({stats['mode']}).")
     return 0
 
 

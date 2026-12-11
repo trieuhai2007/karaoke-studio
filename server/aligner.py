@@ -14,7 +14,9 @@ from pathlib import Path
 from server.cloud_sync import upload_song_async
 from server.config import BASE_DIR, CACHE_DIR
 
-TORCH_CACHE_DIR = BASE_DIR / "models_cache" / "torch_cache"
+MODELS_CACHE_DIR = BASE_DIR / "models_cache"
+MODELS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+TORCH_CACHE_DIR = MODELS_CACHE_DIR / "torch_cache"
 TORCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 _align_lock = threading.Lock()
@@ -51,7 +53,7 @@ def _resolve_align_audio(song_dir: Path) -> tuple[Path, str]:
 
 
 def align_song_lyrics_sync(song_dir: Path, video_id: str, lyrics_text: str) -> str:
-    """Chạy tiến trình con align_worker (MMS_FA) trên vocals.mp3 -> trả về chuỗi TTML word-by-word."""
+    """Chạy tiến trình con align_worker (TuneStudio Singing AI + Boundary Head) trên vocals.mp3 -> trả về chuỗi TTML word-by-word."""
     if not is_aligner_ready():
         raise Exception("Chưa cài thư viện torchaudio để tự căn lời bằng AI.")
 
@@ -61,7 +63,7 @@ def align_song_lyrics_sync(song_dir: Path, video_id: str, lyrics_text: str) -> s
 
     _set_align_status(video_id, {
         "status": "aligning",
-        "message": f"Đang khởi chạy AI căn lời trên {audio_label}...",
+        "message": f"Đang khởi chạy TuneStudio Singing AI trên {audio_label}...",
     })
 
     with _align_lock:
@@ -82,7 +84,7 @@ def align_song_lyrics_sync(song_dir: Path, video_id: str, lyrics_text: str) -> s
                 str(audio_path),
                 str(in_file),
                 str(out_file),
-                str(TORCH_CACHE_DIR),
+                str(MODELS_CACHE_DIR),
             ]
             proc = subprocess.Popen(
                 cmd,
