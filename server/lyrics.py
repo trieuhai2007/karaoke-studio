@@ -104,7 +104,7 @@ def fetch_lyricsplus(track_name: str, artist_name: str, duration: int) -> tuple[
     mirrors = [
         "https://lyricsplus.binimum.org",
         "https://lyricsplus.prjktla.workers.dev",
-        "https://lyricsplus.atomix.one",
+        "https://lyrics-plus-backend.vercel.app",
     ]
     params = {
         "title": track_name,
@@ -163,12 +163,21 @@ def fetch_lrcred(track_name: str, artist_name: str, duration: int) -> tuple[str,
     """Lấy lời từ lrc.red (TTML word-by-word hoặc LRC line-by-line). Trả về (lrc, is_word_synced)."""
     headers = {"User-Agent": "PersonalKaraokeLocal/1.0 (https://localhost; contact@localhost)"}
     try:
-        query = f"{track_name} {artist_name}".strip()
-        resp = requests.get("https://lrc.red/search.json", params={"q": query}, headers=headers, timeout=4)
-        if resp.status_code != 200:
-            return "", False
+        queries = []
+        full_q = f"{track_name} {artist_name}".strip()
+        if full_q:
+            queries.append(full_q)
+        clean_t = (track_name or "").strip()
+        if clean_t and clean_t not in queries:
+            queries.append(clean_t)
 
-        hits = resp.json().get("hits") or []
+        hits = []
+        for q in queries:
+            resp = requests.get("https://lrc.red/search.json", params={"q": q}, headers=headers, timeout=5)
+            if resp.status_code == 200:
+                hits = resp.json().get("hits") or []
+                if hits:
+                    break
         if not hits:
             return "", False
 
