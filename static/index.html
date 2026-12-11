@@ -91,6 +91,16 @@
               <option value="tv">Màn hình TV</option>
             </select>
           </div>
+
+          <div class="menu-ctrl-row">
+            <span class="menu-ctrl-label">🖥 Giao diện</span>
+            <select id="device-profile-select" class="menu-select" onchange="setDeviceProfileMode(this.value)" title="Tự nhận diện Điện thoại / Máy tính / Smart TV hoặc chọn thủ công">
+              <option value="auto" selected>Tự động</option>
+              <option value="pc">💻 Máy tính (PC)</option>
+              <option value="phone">📱 Điện thoại</option>
+              <option value="tv">📺 Smart TV</option>
+            </select>
+          </div>
         </div>
 
         <div class="menu-divider"></div>
@@ -117,6 +127,20 @@
 
   <main>
     <div id="stage">
+      <div id="tv-qr-corner" style="display:none;">
+        <div class="tv-qr-head">
+          <span>📱 Quét chọn bài</span>
+          <div style="display:flex;gap:4px;">
+            <button type="button" onclick="toggleTvQrCollapsed()" title="Thu gọn / Mở rộng QR" style="padding:2px 6px;font-size:11px;">—</button>
+            <button type="button" onclick="setDeviceProfileMode('pc')" title="Thoát chế độ TV" style="padding:2px 6px;font-size:11px;">💻</button>
+          </div>
+        </div>
+        <div id="tv-qr-body" class="tv-qr-body">
+          <img id="tv-qr-img" src="" alt="QR TV" width="112" height="112" />
+          <div id="tv-qr-code" class="tv-qr-code">------</div>
+          <div id="tv-qr-guests" class="tv-qr-guests">👥 0 ĐT kết nối</div>
+        </div>
+      </div>
       <div id="status-banner"></div>
       <div id="up-next-banner"></div>
       <div id="shop-nudge-banner">
@@ -231,10 +255,19 @@
             <button type="button" class="vocal-pop-reset" onclick="setVocalLevel(0)" title="Tắt giọng ca sĩ">0%</button>
           </div>
         </div>
-        <button type="button" id="btn-guide-vocal" title="Nhấn giữ (hoặc giữ phím G) để nhắc giọng ca sĩ tức thời">✨ Nhắc giọng</button>
+        <button type="button" id="btn-guide-vocal" onclick="triggerGuideVocal3s()" title="Bấm 1 lần (hoặc phím G) để nhắc giọng ca sĩ trong 3 giây rồi tự tắt">✨ Nhắc giọng (3s)</button>
       </div>
     </div>
   </footer>
+
+  <!-- Thanh điều hướng dưới đáy cho Giao diện Điện thoại (body.ui-phone) -->
+  <nav id="mobile-bottom-nav" aria-label="Điều hướng điện thoại">
+    <button type="button" id="mnav-home" onclick="mobileNavGo('home')"><span>🏠</span><small>Trang chủ</small></button>
+    <button type="button" id="mnav-library" onclick="mobileNavGo('library')"><span>📚</span><small>Thư viện</small></button>
+    <button type="button" id="mnav-explore" onclick="mobileNavGo('explore')"><span>🧭</span><small>Khám phá</small></button>
+    <button type="button" id="mnav-queue" onclick="mobileNavGo('queue')"><span>🎶</span><small id="mnav-q-lbl">Hàng chờ</small></button>
+    <button type="button" id="mnav-room" onclick="mobileNavGo('room')"><span>📱</span><small>Phòng QR</small></button>
+  </nav>
 
   <!-- Modal: Chỉnh / Nhập lời -->
   <div id="lyrics-modal" class="modal-backdrop">
@@ -297,16 +330,16 @@
         <strong style="font-size:16px;">☁️ Cấu hình bộ tách beat</strong>
         <button onclick="closeSeparatorModal()" style="padding:4px 10px;">✕</button>
       </div>
-      <div style="font-size:12px;color:var(--muted);font-weight:600;">Động cơ xử lý:</div>
+      <div style="font-size:12px;color:var(--muted);font-weight:600;">Động cơ xử lý tức thời (khi hát ngay):</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-        <button id="sep-opt-hybrid" onclick="selectSepEngine('hybrid')">⚡+☁️ Song song</button>
-        <button id="sep-opt-local" onclick="selectSepEngine('local')">⚡ Chỉ Local Mac</button>
+        <button id="sep-opt-hybrid" onclick="selectSepEngine('hybrid')">☁️+⚡ Song song (MVSep #1)</button>
         <button id="sep-opt-mvsep" onclick="selectSepEngine('mvsep')">☁️ Chỉ MVSep</button>
-        <button id="sep-opt-colab" disabled title="Tạm đóng để cải tiến sau" style="opacity:0.45;cursor:not-allowed;">🚀 Colab (Tạm đóng)</button>
+        <button id="sep-opt-local" onclick="selectSepEngine('local')">⚡ Chỉ Local Mac</button>
+        <button id="sep-opt-kaggle-jump" type="button" onclick="scrollToKaggleSettings()" style="border-color:rgba(251,146,60,0.5);background:rgba(251,146,60,0.12);color:#fed7aa;">🔥 Kaggle GPU (Cây #3)</button>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:6px;">
-        <div style="font-size:12px;color:var(--muted);font-weight:600;">Phong cách tách karaoke (áp dụng cho cả Local AI & MVSep):</div>
+        <div style="font-size:12px;color:var(--muted);font-weight:600;">Phong cách tách karaoke (áp dụng cho cả MVSep & Local AI):</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
           <button id="sep-mode-backing" onclick="selectKaraokeMode('backing')">🎤 Giữ lời bè</button>
           <button id="sep-mode-instrumental" onclick="selectKaraokeMode('instrumental')">🎹 Thuần Instrumental</button>
@@ -315,7 +348,36 @@
       </div>
 
       <div id="sep-hybrid-note" style="display:none;font-size:12px;color:#86efac;padding:8px 10px;border-radius:10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);line-height:1.45;">
-        🚀 <strong>Chế độ Song song (2 bài cùng lúc):</strong> Ưu tiên <strong>Local Mac GPU</strong> tách ngay bài đang thực hiện, đồng thời đẩy bài tiếp theo sang <strong>MVSep</strong> chạy song song!
+        🚀 <strong>Chế độ 3 cây (MVSep #1 + Local #2 + Kaggle #3):</strong> Bài hát ngay ưu tiên <strong>☁️ MVSep</strong> (Roformer phòng thu) ở Slot 1, bài kế chạy song song trên <strong>⚡ Local Mac GPU</strong> ở Slot 2; còn Playlist / nhiều bài đẩy sang <strong>🔥 Kaggle GPU</strong> cày ngầm!
+      </div>
+
+      <div id="sep-kaggle-box" style="display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:11px;background:rgba(251,146,60,0.08);border:1px solid rgba(251,146,60,0.34);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <strong style="font-size:13px;color:#fed7aa;">🔥 Kaggle GPU Tự Động (Cây #3 — Cày hàng loạt)</strong>
+          <span id="kaggle-status-pill" style="font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.08);color:var(--muted);">Chưa nối</span>
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+          Lấy API Token 1 lần tại <strong>kaggle.com → Settings → API → Create New Token</strong> (file <code>kaggle.json</code>). App PC sẽ tự gọi Kaggle GPU chạy ngầm <code>Karaoke_Batch_GPU.ipynb</code> không cần mở trình duyệt!
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <input id="kaggle-username" class="modal-input" type="text" placeholder="Kaggle Username" />
+          <input id="kaggle-apikey" class="modal-input" type="password" placeholder="API Key (để trống giữ cũ)" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center;">
+          <input id="kaggle-slug" class="modal-input" type="text" placeholder="username/karaoke-studio-gpu-batch" />
+          <button type="button" onclick="document.getElementById('kaggle-json-file').click()" style="padding:7px 9px;font-size:11.5px;" title="Nạp nhanh file kaggle.json vừa tải từ Kaggle">📂 Nạp kaggle.json</button>
+          <input id="kaggle-json-file" type="file" accept=".json" style="display:none" onchange="handleKaggleJsonUpload(event)" />
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
+          <input id="kaggle-auto-trigger" type="checkbox" style="accent-color:#fb923c;" />
+          <span>🤖 Tự động kích hoạt Kaggle GPU khi nhập Playlist / có từ <input id="kaggle-min-batch" type="number" min="1" max="50" value="3" style="width:46px;padding:2px 4px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:rgba(0,0,0,0.3);color:#fff;text-align:center;" /> bài chờ</span>
+        </label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" onclick="saveKaggleConfigFromUI()" style="font-size:12px;padding:6px 10px;">💾 Lưu Kaggle API</button>
+          <button type="button" id="btn-trigger-kaggle" class="primary" onclick="triggerKaggleGpuNow()" style="font-size:12px;padding:6px 10px;">🔥 Kích hoạt Kaggle chạy ngay</button>
+          <button type="button" onclick="loadKaggleConfigUI(true)" style="font-size:12px;padding:6px 10px;">📡 Xem trạng thái</button>
+        </div>
+        <div id="kaggle-live-msg" style="font-size:11.5px;color:var(--muted);line-height:1.4;display:none;"></div>
       </div>
 
       <div id="sep-local-box" style="display:none;flex-direction:column;gap:8px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid var(--glass-border);">
@@ -675,6 +737,7 @@
       </label>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <button id="btn-batch-submit" class="primary" onclick="submitBatchImport()">📥 Phân giải & Đẩy vào hàng chờ Kaggle</button>
+        <button id="btn-batch-run-kaggle" type="button" onclick="triggerKaggleGpuNow()" style="border-color:rgba(251,146,60,0.55);background:rgba(251,146,60,0.16);color:#fed7aa;">🔥 Chạy Kaggle ngay</button>
         <button type="button" onclick="loadBatchQueueList(true)">🔄 Làm mới</button>
         <button type="button" onclick="clearBatchQueue('__clear_done__')" title="Xóa các bài đã tách xong khỏi danh sách chờ">🧹 Dọn bài xong</button>
         <button type="button" class="danger" onclick="clearBatchQueue('__clear_pending__')">🗑 Xóa chờ</button>

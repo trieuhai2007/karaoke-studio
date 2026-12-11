@@ -110,6 +110,13 @@ from server.separator import (
     save_sep_config,
     start_local_ai_install,
 )
+from server.kaggle_runner import (
+    get_kaggle_kernel_live_status,
+    load_kaggle_config,
+    maybe_auto_trigger_kaggle,
+    save_kaggle_config,
+    trigger_kaggle_gpu_run,
+)
 from server.playlist_import import (
     enqueue_kaggle_batch_items,
     list_kaggle_batch_queue,
@@ -1820,6 +1827,9 @@ def api_import_batch_queue(req: BatchImportRequest):
         max_items=120,
     )
     enq = enqueue_kaggle_batch_items(resolved["items"]) if resolved["items"] else {"added": 0, "pending_total": 0, "synced_hf": False}
+    kaggle_auto = None
+    if enq["added"] > 0 and not CLOUD_MODE:
+        kaggle_auto = maybe_auto_trigger_kaggle(enq["pending_total"])
     return {
         "status": "ok",
         "added": enq["added"],
@@ -1828,8 +1838,48 @@ def api_import_batch_queue(req: BatchImportRequest):
         "skipped_existing": resolved["skipped_existing"],
         "upgraded_mv": resolved["upgraded_mv"],
         "errors": resolved["errors"],
+        "kaggle_auto": kaggle_auto,
         "items": list_kaggle_batch_queue(force_refresh=False),
     }
+
+
+class KaggleConfigRequest(BaseModel):
+    username: str = ""
+    api_key: str = ""
+    kernel_slug: str = ""
+    auto_trigger: bool | None = None
+    min_batch_size: int | None = None
+
+
+@app.get("/api/kaggle-config")
+def api_get_kaggle_config(check_live: bool = False):
+    cfg = load_kaggle_config()
+    live = get_kaggle_kernel_live_status() if (check_live and cfg.get("configured") and not CLOUD_MODE) else None
+    return {"config": cfg, "live": live}
+
+
+@app.post("/api/kaggle-config")
+def api_save_kaggle_config(req: KaggleConfigRequest):
+    try:
+        cfg = save_kaggle_config(
+            username=req.username,
+            api_key=req.api_key,
+            kernel_slug=req.kernel_slug,
+            auto_trigger=req.auto_trigger,
+            min_batch_size=req.min_batch_size,
+        )
+        return {"status": "ok", "config": cfg}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/kaggle/trigger")
+def api_trigger_kaggle_gpu():
+    try:
+        res = trigger_kaggle_gpu_run(reason="manual_ui")
+        return {"status": "ok", **res}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.delete("/api/batch-queue/{video_id}")

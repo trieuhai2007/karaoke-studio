@@ -833,21 +833,18 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
         can_local = _local_ai_ready()
         can_mvsep = _mvsep_ready()
 
-        # Quyết định nhánh chạy song song:
-        # 1. Nếu được chỉ định rõ 'mvsep' (slot 2) HOẶC Local đang bận mà MVSep đang rảnh -> đẩy sang MVSep song song!
-        # 2. Ngược lại luôn ưu tiên Local AI cho bài đầu tiên / đang thực hiện!
-        use_mvsep_branch = False
-        if not can_local:
-            use_mvsep_branch = True
-        elif pref == "mvsep" and can_mvsep:
-            use_mvsep_branch = True
-        elif pref != "local" and local_lock.locked() and can_mvsep and not mvsep_lock.locked():
-            use_mvsep_branch = True
+        # Quyết định nhánh chạy song song (Ưu tiên #1 MVSep -> Song song #2 Local AI):
+        # 1. Nếu được chỉ định rõ 'local' (slot 2) HOẶC MVSep đang bận mà Local đang rảnh -> đẩy sang Local AI song song!
+        # 2. Ngược lại luôn ưu tiên MVSep (Roformer chuẩn phòng thu) cho bài đầu tiên / đang thực hiện!
+        use_local_branch = False
+        if not can_mvsep:
+            use_local_branch = True
+        elif pref == "local" and can_local:
+            use_local_branch = True
+        elif pref != "mvsep" and mvsep_lock.locked() and can_local and not local_lock.locked():
+            use_local_branch = True
 
-        if use_mvsep_branch:
-            used_engine = "mvsep"
-            _run_mvsep_locked(song_dir, video_id, karaoke_mode)
-        else:
+        if use_local_branch:
             try:
                 used_engine = "local"
                 _run_local_locked(song_dir, video_id, model_name)
@@ -863,6 +860,24 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
                         "message": f"Local AI gặp lỗi ({local_err}) — tự chuyển sang MVSep...",
                     }
                     _run_mvsep_locked(song_dir, video_id, karaoke_mode)
+                else:
+                    raise
+        else:
+            try:
+                used_engine = "mvsep"
+                _run_mvsep_locked(song_dir, video_id, karaoke_mode)
+            except JobCancelledError:
+                raise
+            except Exception as mvsep_err:
+                print(f"[Hybrid MVSep Fallback -> Local AI]: {mvsep_err}", flush=True)
+                if can_local:
+                    used_engine = "local"
+                    jobs_status[video_id] = {
+                        "status": "separating",
+                        "engine": "local",
+                        "message": f"MVSep gặp lỗi ({mvsep_err}) — tự chuyển sang Local Mac GPU...",
+                    }
+                    _run_local_locked(song_dir, video_id, model_name)
                 else:
                     raise
 

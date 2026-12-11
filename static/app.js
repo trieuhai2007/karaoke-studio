@@ -529,24 +529,64 @@ function _ensureVocalTrackActive() {
   return true;
 }
 
-function startGuideVocal() {
-  if (!currentSong || guideVocalActive) return;
+let _guideAutoStopTimer = null;
+let _guideTickTimer = null;
+
+function triggerGuideVocal3s() {
+  if (!currentSong) {
+    showToast("ℹ️ Hãy chọn 1 bài hát trước khi dùng Nhắc giọng.");
+    return;
+  }
+  if (guideVocalActive) {
+    stopGuideVocal();
+    return;
+  }
+  startGuideVocal(3000);
+}
+
+function startGuideVocal(durationMs = 3000) {
+  if (!currentSong) return;
   if (!_ensureVocalTrackActive()) {
     showToast("⚠️ Bài này chưa có track giọng gốc để nhắc lời.");
     return;
   }
+  clearTimeout(_guideAutoStopTimer);
+  clearInterval(_guideTickTimer);
   guideVocalActive = true;
-  document.getElementById("btn-guide-vocal")?.classList.add("guiding");
+  const btn = document.getElementById("btn-guide-vocal");
+  btn?.classList.add("guiding");
   // Với Official Instrumental (dùng original.mp3), chuyển mượt 100% sang bản gốc để không bị dội pha (comb-filter)
   const target = hasSeparateVocals ? Math.max(vocalLevel, GUIDE_TARGET_LEVEL) : 1.0;
   _animateVocalMixTo(target, 140);
+
+  if (durationMs > 0) {
+    let rem = Math.max(1, Math.ceil(durationMs / 1000));
+    if (btn) btn.textContent = `🎤 Đang nhắc (${rem}s)`;
+    _guideTickTimer = setInterval(() => {
+      rem -= 1;
+      if (rem > 0 && btn && guideVocalActive) {
+        btn.textContent = `🎤 Đang nhắc (${rem}s)`;
+      }
+    }, 1000);
+    _guideAutoStopTimer = setTimeout(() => {
+      stopGuideVocal();
+    }, durationMs);
+  }
 }
 
 function stopGuideVocal() {
+  clearTimeout(_guideAutoStopTimer);
+  clearInterval(_guideTickTimer);
+  _guideAutoStopTimer = null;
+  _guideTickTimer = null;
+  const btn = document.getElementById("btn-guide-vocal");
+  if (btn) {
+    btn.classList.remove("guiding");
+    btn.textContent = "✨ Nhắc giọng (3s)";
+  }
   if (!guideVocalActive) return;
   guideVocalActive = false;
-  document.getElementById("btn-guide-vocal")?.classList.remove("guiding");
-  _animateVocalMixTo(vocalLevel, 220);
+  _animateVocalMixTo(vocalLevel, 240);
 }
 
 function toggleVocalPopover(e) {
@@ -1141,6 +1181,8 @@ async function applyLyricsToPlayer(songData) {
 
 function returnToHomeStage(showNotice = false, hasPending = false) {
   stopGuideVocal();
+  document.body.classList.remove("tv-playing");
+  document.body.classList.add("tv-chrome-visible");
   currentSong = null;
   parsedVocalTimeline = [];
   hasSeparateVocals = false;
@@ -1220,6 +1262,8 @@ function loadSong(data, fromAutoplay = false) {
     _autoplayConsecutiveCount = 0;
   }
   stopGuideVocal();
+  document.body.classList.add("tv-playing");
+  _bumpTvChromeVisible();
   dismissShopNudge();
   if (window.innerWidth <= 768) {
     closePanel();
@@ -1333,6 +1377,8 @@ function restoreQueue() {
 function updateQueueBadge() {
   const btn = document.getElementById("btn-queue");
   if (btn) btn.textContent = `🎶 Hàng chờ (${playQueue.length})`;
+  const mLbl = document.getElementById("mnav-q-lbl");
+  if (mLbl) mLbl.textContent = playQueue.length ? `Chờ (${playQueue.length})` : "Hàng chờ";
   if (currentPanelMode === "queue") {
     const titleEl = document.getElementById("panel-title");
     if (titleEl && document.getElementById("side-panel")?.classList.contains("open")) {
@@ -1566,11 +1612,11 @@ function _pickEngineSlot() {
   if (sepCurrentEngine !== "hybrid" || sepMaxConcurrency < 2) {
     return sepCurrentEngine === "mvsep" ? "mvsep" : "local";
   }
-  // Ưu tiên Local AI cho bài đang thực hiện / slot 1; chỉ đẩy sang MVSep khi Local đang bận!
-  const localBusy = Array.from(activeJobs).some(j => j._assignedEngine === "local");
-  if (!localBusy) return "local";
+  // Ưu tiên #1 MVSep (Roformer chuẩn phòng thu) cho bài đang thực hiện; nếu MVSep đang bận thì đẩy bài kế song song sang Local Mac GPU!
   const mvsepBusy = Array.from(activeJobs).some(j => j._assignedEngine === "mvsep");
   if (!mvsepBusy) return "mvsep";
+  const localBusy = Array.from(activeJobs).some(j => j._assignedEngine === "local");
+  if (!localBusy) return "local";
   return "";
 }
 
@@ -3271,6 +3317,7 @@ async function configureSeparator() {
   selectKaraokeMode(_sepSelectedKaraokeMode, cur.local_model || "");
   selectSepEngine(cur.engine || "hybrid");
   _renderClientAiModalBox();
+  loadKaggleConfigUI(false);
   document.getElementById("sep-modal").classList.add("open");
 }
 
@@ -3303,7 +3350,7 @@ async function saveSeparatorConfig() {
     const label = clientAiReady
       ? "🖥️ TRÌNH DUYỆT AI (WEBGPU/WASM)"
       : sepCurrentEngine === "hybrid"
-        ? "SONG SONG (LOCAL M1 + MVSEP)"
+        ? "SONG SONG (MVSEP #1 + LOCAL #2)"
         : sepCurrentEngine === "local"
           ? "LOCAL MAC GPU"
           : sepCurrentEngine.toUpperCase();
@@ -3537,7 +3584,7 @@ document.addEventListener("keydown", (e) => {
       break;
     case "g":
     case "G":
-      if (!e.repeat) startGuideVocal();
+      if (!e.repeat) triggerGuideVocal3s();
       break;
     case "f":
     case "F":
@@ -3557,10 +3604,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-document.addEventListener("keyup", (e) => {
-  if (e.key === "g" || e.key === "G") stopGuideVocal();
-});
-window.addEventListener("blur", stopGuideVocal);
+// Phím G & nút "Nhắc giọng (3s)" dùng chế độ bấm 1 lần nhắc 3s rồi tự tắt (không cần giữ)
 
 // ================= SHUTDOWN & BOOTSTRAP =================
 
@@ -3612,19 +3656,7 @@ function confirmShutdownServer() {
   }, 450);
 }
 
-// Gắn sự kiện giữ nút "Nhắc giọng" (hỗ trợ cả chuột lẫn cảm ứng, giữ chắc bằng pointer capture)
-const _guideBtnEl = document.getElementById("btn-guide-vocal");
-if (_guideBtnEl) {
-  _guideBtnEl.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    try { _guideBtnEl.setPointerCapture(e.pointerId); } catch (_) {}
-    startGuideVocal();
-  });
-  _guideBtnEl.addEventListener("pointerup", stopGuideVocal);
-  _guideBtnEl.addEventListener("pointercancel", stopGuideVocal);
-  _guideBtnEl.addEventListener("lostpointercapture", stopGuideVocal);
-}
-window.addEventListener("pointerup", stopGuideVocal);
+// Nút "Nhắc giọng (3s)" gắn trực tiếp onclick="triggerGuideVocal3s()" trong HTML (bấm 1 lần nhắc 3s rồi tự tắt)
 
 function dismissIntro() {
   document.getElementById("app-intro")?.classList.add("hide");
@@ -3826,7 +3858,7 @@ function applyCloudModeUI(authInfo) {
   const btnLogout = document.getElementById("btn-logout-pin");
   if (btnLogout) btnLogout.style.display = (cloudModeActive && cloudPinRequired) ? "block" : "none";
   // Trên bản Web: ẩn toàn bộ mục xử lý tách beat / đồng bộ lời AI (chỉ hiển thị trên App PC)
-  for (const id of ["btn-menu-sep", "btn-menu-wizard", "btn-lib-recover", "sep-client-ai-box", "wizard-client-ai-row", "btn-auto-align"]) {
+  for (const id of ["btn-menu-sep", "btn-menu-wizard", "btn-lib-recover", "sep-client-ai-box", "wizard-client-ai-row", "btn-auto-align", "btn-batch-run-kaggle"]) {
     const el = document.getElementById(id);
     if (el) el.style.display = cloudModeActive ? "none" : "";
   }
@@ -3901,6 +3933,9 @@ function _startAppAfterAuth() {
     if (!cloudModeActive) {
       setTimeout(() => openSetupWizard(false), 380);
     }
+    if (activeDeviceProfile === "tv" && !activeHostRoom && !activeGuestRoom) {
+      createKaraokeRoom().then(() => _syncTvQrCornerUI()).catch(() => {});
+    }
   }, 1300);
 }
 
@@ -3953,10 +3988,12 @@ async function bootstrapApp() {
     setLyricFontSize(localStorage.getItem("karaoke_font_size") || "md");
     applyLiteMode(localStorage.getItem("karaoke_lite_mode") === "1", false);
     applyAutoplayUI(localStorage.getItem("karaoke_autoplay_v1") === "1");
+    initDeviceProfileUI();
   } catch (_) {
     setLyricFontSize("md");
     applyLiteMode(false, false);
     applyAutoplayUI(false);
+    initDeviceProfileUI();
   }
 
   let authInfo = { cloud_mode: false, pin_required: false, authenticated: true };
@@ -5110,6 +5147,7 @@ function _renderHostRoomModalUI() {
     btnHdr.classList.add("room-live");
     btnHdr.textContent = `📱 Phòng ${activeHostRoom.code} (${activeHostRoom.guest_count || 0})`;
   }
+  _syncTvQrCornerUI();
 }
 
 async function createKaraokeRoom() {
@@ -5214,6 +5252,7 @@ async function _syncHostRoomTick() {
       btnHdr.classList.add("room-live");
       btnHdr.textContent = `📱 Phòng ${activeHostRoom.code} (${d.guest_count || 0})`;
     }
+    _syncTvQrCornerUI();
     for (const cmd of d.commands || []) {
       if (cmd.id > activeHostRoom.last_cmd_id) {
         activeHostRoom.last_cmd_id = cmd.id;
@@ -5521,6 +5560,259 @@ async function sendGuestCmd(action, payload = {}) {
 function guestPickSong(videoId, title, artist, url = "") {
   sendGuestCmd("add_song", { video_id: videoId, title, artist, url: url || `https://www.youtube.com/watch?v=${videoId}` });
   showToast(`🎶 Đã gửi "${title}" lên hàng chờ màn hình chính!`);
+}
+
+// ================= KAGGLE GPU API TỰ ĐỘNG (CÂY #3) =================
+function scrollToKaggleSettings() {
+  document.getElementById("sep-kaggle-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function loadKaggleConfigUI(checkLive = false) {
+  const pill = document.getElementById("kaggle-status-pill");
+  const liveMsg = document.getElementById("kaggle-live-msg");
+  try {
+    const res = await fetch(`/api/kaggle-config?check_live=${checkLive ? "true" : "false"}`);
+    if (!res.ok) return;
+    const d = await res.json();
+    const cfg = d.config || {};
+    const uEl = document.getElementById("kaggle-username");
+    const kEl = document.getElementById("kaggle-apikey");
+    const sEl = document.getElementById("kaggle-slug");
+    const aEl = document.getElementById("kaggle-auto-trigger");
+    const mEl = document.getElementById("kaggle-min-batch");
+    if (uEl && !uEl.value) uEl.value = cfg.username || "";
+    if (kEl) kEl.placeholder = cfg.has_key ? `Đã lưu (${cfg.key_masked})` : "API Key từ kaggle.json";
+    if (sEl) sEl.value = cfg.kernel_slug || (cfg.username ? `${cfg.username}/karaoke-studio-gpu-batch` : "");
+    if (aEl) aEl.checked = Boolean(cfg.auto_trigger);
+    if (mEl) mEl.value = String(cfg.min_batch_size || 3);
+
+    if (pill) {
+      if (cfg.configured) {
+        pill.textContent = "🟢 Đã nối API";
+        pill.style.background = "rgba(16,185,129,0.2)";
+        pill.style.color = "#6ee7b7";
+      } else {
+        pill.textContent = "⚪ Chưa nối";
+        pill.style.background = "rgba(255,255,255,0.08)";
+        pill.style.color = "var(--muted)";
+      }
+    }
+
+    if (liveMsg) {
+      if (d.live && d.live.ok) {
+        const st = String(d.live.status || "").toUpperCase();
+        liveMsg.style.display = "block";
+        liveMsg.style.color = st === "RUNNING" ? "#fcd34d" : (st === "COMPLETE" ? "#6ee7b7" : "#fca5a5");
+        liveMsg.textContent = `📡 Trạng thái Kaggle GPU: ${st}${d.live.failure_message ? " • " + d.live.failure_message : ""}`;
+      } else if (checkLive && d.live) {
+        liveMsg.style.display = "block";
+        liveMsg.style.color = "var(--muted)";
+        liveMsg.textContent = `ℹ️ Kaggle: ${d.live.status} ${d.live.message || ""}`;
+      } else if (cfg.last_pushed_at) {
+        liveMsg.style.display = "block";
+        liveMsg.style.color = "var(--muted)";
+        liveMsg.textContent = `🕒 Lần kích hoạt gần nhất: ${new Date(cfg.last_pushed_at * 1000).toLocaleString("vi-VN")}`;
+      }
+    }
+  } catch (_) {}
+}
+
+function handleKaggleJsonUpload(ev) {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const obj = JSON.parse(String(reader.result || "{}"));
+      if (obj.username) document.getElementById("kaggle-username").value = obj.username;
+      if (obj.key) document.getElementById("kaggle-apikey").value = obj.key;
+      const sEl = document.getElementById("kaggle-slug");
+      if (sEl && !sEl.value && obj.username) sEl.value = `${obj.username}/karaoke-studio-gpu-batch`;
+      showToast("📂 Đã nạp kaggle.json — bấm 💾 Lưu Kaggle API để hoàn tất!");
+    } catch (_) {
+      showToast("⚠️ File không đúng định dạng kaggle.json.");
+    }
+  };
+  reader.readAsText(file);
+  ev.target.value = "";
+}
+
+async function saveKaggleConfigFromUI() {
+  const username = (document.getElementById("kaggle-username")?.value || "").trim();
+  const api_key = (document.getElementById("kaggle-apikey")?.value || "").trim();
+  const kernel_slug = (document.getElementById("kaggle-slug")?.value || "").trim();
+  const auto_trigger = Boolean(document.getElementById("kaggle-auto-trigger")?.checked);
+  const min_batch_size = Math.max(1, Number(document.getElementById("kaggle-min-batch")?.value || 3));
+  try {
+    const res = await fetch("/api/kaggle-config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, api_key, kernel_slug, auto_trigger, min_batch_size }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không thể lưu cấu hình Kaggle");
+    const kEl = document.getElementById("kaggle-apikey");
+    if (kEl) kEl.value = "";
+    showToast("✅ Đã lưu cấu hình Kaggle GPU API an toàn!");
+    loadKaggleConfigUI(false);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+async function triggerKaggleGpuNow() {
+  const btn = document.getElementById("btn-trigger-kaggle");
+  const btn2 = document.getElementById("btn-batch-run-kaggle");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang gửi lệnh..."; }
+  if (btn2) { btn2.disabled = true; btn2.textContent = "⏳ Đang kích hoạt..."; }
+  try {
+    const res = await fetch("/api/kaggle/trigger", { method: "POST" });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không thể kích hoạt Kaggle GPU");
+    showToast(d.message || "🔥 Đã kích hoạt Kaggle GPU chạy ngầm!");
+    loadKaggleConfigUI(true);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🔥 Kích hoạt Kaggle chạy ngay"; }
+    if (btn2) { btn2.disabled = false; btn2.textContent = "🔥 Chạy Kaggle ngay"; }
+  }
+}
+
+// ================= GIAO DIỆN TỰ NHẬN DIỆN NỀN TẢNG (PHONE / PC / TV) =================
+let deviceProfileMode = "auto"; // "auto" | "pc" | "phone" | "tv"
+let activeDeviceProfile = "pc";
+let _tvChromeTimer = null;
+
+function detectAutoDeviceProfile() {
+  const ua = navigator.userAgent || "";
+  const isTvUa = /(Tizen|Web0S|WebOS|BRAVIA|Android TV|GoogleTV|SMART-TV|SmartTV|AFT[A-Z]|FireTV|AppleTV|CrKey|PlayStation|Xbox|HbbTV)/i.test(ua);
+  const coarsePointer = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+  const w = window.innerWidth || 1280;
+  if (isTvUa || (w >= 1900 && coarsePointer)) return "tv";
+  if (w <= 768 || (coarsePointer && w <= 900)) return "phone";
+  return "pc";
+}
+
+function _bumpTvChromeVisible() {
+  if (activeDeviceProfile !== "tv") return;
+  document.body.classList.add("tv-chrome-visible");
+  clearTimeout(_tvChromeTimer);
+  _tvChromeTimer = setTimeout(() => {
+    if (activeDeviceProfile === "tv" && document.body.classList.contains("tv-playing")) {
+      document.body.classList.remove("tv-chrome-visible");
+    }
+  }, 4200);
+}
+
+function toggleTvQrCollapsed() {
+  document.getElementById("tv-qr-corner")?.classList.toggle("collapsed");
+}
+
+function _syncTvQrCornerUI() {
+  const corner = document.getElementById("tv-qr-corner");
+  if (!corner) return;
+  if (activeDeviceProfile !== "tv") {
+    corner.style.display = "none";
+    return;
+  }
+  corner.style.display = "flex";
+  const img = document.getElementById("tv-qr-img");
+  const codeEl = document.getElementById("tv-qr-code");
+  const gEl = document.getElementById("tv-qr-guests");
+  if (activeHostRoom) {
+    if (img) img.src = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&margin=6&data=${encodeURIComponent(activeHostRoom.join_url)}`;
+    if (codeEl) codeEl.textContent = activeHostRoom.code;
+    if (gEl) gEl.textContent = `👥 ${activeHostRoom.guest_count || 0} ĐT kết nối`;
+  } else {
+    if (codeEl) codeEl.textContent = "Đang mở...";
+  }
+}
+
+function _applyEffectiveDeviceProfile(profile, showNotice = false) {
+  activeDeviceProfile = profile;
+  document.body.classList.remove("ui-pc", "ui-phone", "ui-tv");
+  document.body.classList.add(`ui-${profile}`);
+
+  if (profile === "tv") {
+    setLyricFontSize("tv");
+    _bumpTvChromeVisible();
+    // Chế độ TV tự mở phòng QR sẵn khi người dùng chủ động chuyển sang TV (lúc khởi động sẽ gọi sau khi qua bước PIN)
+    if (showNotice && !activeHostRoom && !activeGuestRoom) {
+      createKaraokeRoom().then(() => _syncTvQrCornerUI()).catch(() => {});
+    } else {
+      _syncTvQrCornerUI();
+    }
+    if (showNotice) showToast("📺 Đã chuyển sang Giao diện Smart TV (Chữ lớn + QR góc màn hình + Điều khiển phím mũi tên)!");
+  } else {
+    document.body.classList.remove("tv-chrome-visible");
+    _syncTvQrCornerUI();
+    if (profile === "phone") {
+      if (showNotice) showToast("📱 Đã chuyển sang Giao diện Điện thoại (Thanh điều hướng dưới đáy gọn tay)!");
+    } else if (showNotice) {
+      showToast("💻 Đã chuyển sang Giao diện Máy tính (Studio đầy đủ)!");
+    }
+  }
+}
+
+function setDeviceProfileMode(mode, persist = true) {
+  const norm = ["auto", "pc", "phone", "tv"].includes(mode) ? mode : "auto";
+  deviceProfileMode = norm;
+  const sel = document.getElementById("device-profile-select");
+  if (sel && sel.value !== norm) sel.value = norm;
+  if (persist) {
+    try { localStorage.setItem("karaoke_device_profile_v1", norm); } catch (_) {}
+  }
+  const effective = norm === "auto" ? detectAutoDeviceProfile() : norm;
+  _applyEffectiveDeviceProfile(effective, persist);
+}
+
+function initDeviceProfileUI() {
+  let saved = "auto";
+  try { saved = localStorage.getItem("karaoke_device_profile_v1") || "auto"; } catch (_) {}
+  setDeviceProfileMode(saved, false);
+
+  window.addEventListener("resize", () => {
+    if (deviceProfileMode === "auto") {
+      const next = detectAutoDeviceProfile();
+      if (next !== activeDeviceProfile) _applyEffectiveDeviceProfile(next, false);
+    }
+  });
+  window.addEventListener("mousemove", _bumpTvChromeVisible, { passive: true });
+  window.addEventListener("keydown", (e) => {
+    if (activeDeviceProfile !== "tv") return;
+    _bumpTvChromeVisible();
+    // Điều hướng D-Pad / phím mũi tên qua lại 3 thẻ lớn ở Home khi không đang gõ chữ
+    if (!currentSong && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName || "")) {
+      const cards = Array.from(document.querySelectorAll(".home-hero-card"));
+      if (cards.length === 3 && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        const curIdx = cards.indexOf(document.activeElement);
+        const nextIdx = curIdx === -1 ? 1 : (e.key === "ArrowRight" ? (curIdx + 1) % 3 : (curIdx + 2) % 3);
+        cards[nextIdx]?.focus();
+      }
+    }
+  });
+}
+
+function mobileNavGo(tab) {
+  for (const id of ["home", "library", "explore", "queue", "room"]) {
+    document.getElementById(`mnav-${id}`)?.classList.toggle("active", id === tab);
+  }
+  if (tab === "home") {
+    closePanel();
+    closeExploreModal?.();
+    closeRoomModal();
+  } else if (tab === "library") {
+    openLibrary(false);
+  } else if (tab === "explore") {
+    closePanel();
+    openExploreModal();
+  } else if (tab === "queue") {
+    openQueuePanel(false);
+  } else if (tab === "room") {
+    openRoomModal();
+  }
 }
 
 bootstrapApp();
