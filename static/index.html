@@ -98,8 +98,8 @@
         <button onclick="closeMoreMenu(); openRoomModal();">📱 Phòng hát QR (Điều khiển ĐT)</button>
         <button onclick="closeMoreMenu(); openBatchImportModal();">🚀 Nhập Playlist (Spotify/YT → Kaggle)</button>
         <button id="btn-menu-shop-inbox" onclick="closeMoreMenu(); openShopInboxModal();">📩 Yêu cầu làm lời chạy chữ</button>
-        <button onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
-        <button onclick="closeMoreMenu(); configureSeparator();" title="Chọn Local Mac GPU hoặc MVSep">☁️ Bộ tách beat</button>
+        <button id="btn-menu-wizard" onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
+        <button id="btn-menu-sep" onclick="closeMoreMenu(); configureSeparator();" title="Chọn Local Mac GPU hoặc MVSep">☁️ Bộ tách beat</button>
         <button onclick="closeMoreMenu(); openHealthModal();">🩺 Kiểm tra hệ thống</button>
         <button onclick="closeMoreMenu(); openShortcutsModal();">⌨️ Phím tắt (?)</button>
         <button id="btn-logout-pin" class="danger" onclick="closeMoreMenu(); logoutPinSession();" style="display:none;">🔒 Khóa phòng hát (PIN)</button>
@@ -143,11 +143,26 @@
           </div>
         </div>
         <h2>🎤 Karaoke Studio</h2>
-        <p style="max-width:520px;line-height:1.55;">Karaoke nhà nấu, không lo bể beat — tự tách nhạc nền chuẩn nét bằng AI cùng giao diện trình diễn đẹp, mượt mà từng câu chữ.</p>
-        <div class="idle-actions">
-          <button type="button" class="primary" onclick="openExploreModal()">🧭 Khám phá nhạc</button>
-          <button type="button" onclick="openLibrary()">📚 Mở Thư viện</button>
-          <button type="button" onclick="pasteLinkToQueue()">📋 Dán link nhanh</button>
+        <p style="max-width:540px;line-height:1.5;margin-bottom:4px;">Karaoke nhà nấu, không lo bể beat — chọn ngay một lối vào để bắt đầu hát nhé!</p>
+        <div class="home-hero-grid">
+          <button type="button" class="home-hero-card side" onclick="openExploreModal()">
+            <div class="hh-icon">🧭</div>
+            <div class="hh-title">Khám phá</div>
+            <div class="hh-desc">Tìm những bài mới nếu thư viện không đáp ứng bạn</div>
+          </button>
+
+          <button type="button" class="home-hero-card featured" onclick="openLibrary()">
+            <div class="hh-pill" id="home-lib-badge">✨ Đề xuất • Sẵn sàng hát ngay</div>
+            <div class="hh-icon">📚</div>
+            <div class="hh-title">Thư viện</div>
+            <div class="hh-desc">Tìm kiếm những bài karaoke tủ, chất lượng cao có sẵn</div>
+          </button>
+
+          <button type="button" class="home-hero-card side" onclick="playRandomFromLibrary()">
+            <div class="hh-icon">🎲</div>
+            <div class="hh-title">Chọn ngẫu nhiên</div>
+            <div class="hh-desc">Nếu không biết hát bài nào, thì thử đại 1 bài ở trong thư viện nhé</div>
+          </button>
         </div>
       </div>
     </div>
@@ -169,7 +184,7 @@
           <button type="button" onclick="auditLibraryMissing()">🔍 Kiểm tra file</button>
           <button type="button" onclick="triggerImportAudio()">📥 Import nhạc</button>
           <button type="button" id="btn-lib-sync-cloud" onclick="syncLibraryWithCloud()" title="Đồng bộ bài mới từ kho Hugging Face về ngay lập tức">☁️ Đồng bộ</button>
-          <button type="button" onclick="recoverIncompleteLibrary()" title="Tự lấy lại tên/ca sĩ thật và tách beat AI cho các bài còn thiếu hoặc chưa tách">🔧 Khôi phục</button>
+          <button type="button" id="btn-lib-recover" onclick="recoverIncompleteLibrary()" title="Tự lấy lại tên/ca sĩ thật và tách beat AI cho các bài còn thiếu hoặc chưa tách">🔧 Khôi phục</button>
           <button type="button" onclick="normalizeLibraryAll()">🧹 Chuẩn hoá</button>
           <input id="import-audio-input" type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.webm,.opus" style="display:none" onchange="handleImportAudioFile(event)" />
         </div>

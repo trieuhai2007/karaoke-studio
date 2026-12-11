@@ -509,24 +509,46 @@ def search_songs_audio_first(query: str, limit: int = 8) -> list[dict]:
 
 
 def fetch_explore_audio_tracks(category: str = "trending", limit: int = 16) -> list[dict]:
-    """Lấy danh sách Khám phá ưu tiên bản studio trên YouTube Music / Official Audio (tránh MV)."""
-    yr = datetime.datetime.now().year
-    ytm_queries = {
-        "trending": ("VN", [f"nhạc việt hot {yr}", f"vpop hits {yr}"]),
-        "vpop": ("VN", [f"vpop {yr}", f"nhạc trẻ việt {yr}"]),
-        "kpop": ("KR", [f"kpop hits {yr}", f"kpop top songs {yr}"]),
-        "pop": ("US", [f"pop hits {yr}", f"top pop songs {yr}"]),
+    """Lấy danh sách Khám phá từ các nghệ sĩ & bài hát thật nổi bật trên YouTube Music (tránh sạch nhạc AI spam SEO theo năm)."""
+    import random
+
+    # Truy vấn theo tên nghệ sĩ thật (tránh từ khóa chung kiểu "nhạc việt 2026" vốn bị kênh nhạc AI Suno spam)
+    artist_pools = {
+        "trending": ("VN", [
+            "Sơn Tùng M-TP", "Hòa Minzy", "Đức Phúc", "Erik", "Văn Mai Hương",
+            "Hà Nhi", "Hương Tràm", "Hoài Lâm", "Phan Mạnh Quỳnh", "Vũ.",
+            "Wren Evans", "MONO", "Quang Hùng MasterD", "Phương Ly", "Tăng Duy Tân", "Da LAB",
+        ]),
+        "vpop": ("VN", [
+            "Sơn Tùng M-TP", "Hoài Lâm", "Hương Tràm", "Khắc Việt", "Tuấn Hưng",
+            "Đan Trường", "Ưng Hoàng Phúc", "Thùy Chi", "Mỹ Tâm", "Noo Phước Thịnh",
+            "Trung Quân", "Bùi Anh Tuấn", "Quang Lê", "Như Quỳnh", "Lệ Quyên",
+        ]),
+        "kpop": ("KR", [
+            "DAY6", "IU", "BLACKPINK", "BTS", "NewJeans",
+            "WOODZ", "Lee Changsub", "BIGBANG", "TAEYANG", "aespa", "ROSÉ", "BIBI",
+        ]),
+        "pop": ("US", [
+            "Bruno Mars", "Lady Gaga", "Adele", "The Weeknd", "Coldplay",
+            "Ed Sheeran", "Queen", "ABBA", "Sabrina Carpenter", "Chappell Roan", "Taylor Swift", "Westlife",
+        ]),
     }
-    gl, queries = ytm_queries.get(category, ytm_queries["trending"])
+    gl, pool = artist_pools.get(category, artist_pools["trending"])
+    chosen_artists = list(pool)
+    random.shuffle(chosen_artists)
 
     items: list[dict] = []
     seen: set[str] = set()
+    _ai_slop_re = re.compile(r"(?i)\b(ai\s*cover|ai\s*music|suno|udio|nhạc\s*ai|lofi\s*chill|nonstop|remix|mashup|sped\s*up|slowed|8d)\b")
 
-    # 1. Ưu tiên lấy trực tiếp từ YouTube Music Songs
-    for q in queries:
-        for row in search_ytmusic_songs(q, limit=12, gl=gl):
+    # Lấy 2 bài studio hàng đầu từ mỗi nghệ sĩ thật trên YouTube Music Songs
+    for artist_q in chosen_artists[:9]:
+        picked_for_artist = 0
+        for row in search_ytmusic_songs(artist_q, limit=5, gl=gl, timeout=4.5):
             vid = row["video_id"]
-            if vid in seen or _NON_STUDIO_RE.search(row["title"]):
+            if vid in seen or _NON_STUDIO_RE.search(row["title"]) or _ai_slop_re.search(row["title"] + " " + row.get("artist", "")):
+                continue
+            if row["duration_sec"] and (row["duration_sec"] < 90 or row["duration_sec"] > 420):
                 continue
             seen.add(vid)
             items.append({
@@ -534,18 +556,23 @@ def fetch_explore_audio_tracks(category: str = "trending", limit: int = 16) -> l
                 "duration": row["duration_sec"],
                 "thumbnail": row["thumbnail"] or f"/api/thumb/{vid}",
             })
-            if len(items) >= limit:
-                return items
+            picked_for_artist += 1
+            if picked_for_artist >= 2 or len(items) >= limit:
+                break
+        if len(items) >= limit:
+            break
 
-    if len(items) >= 8:
-        return items
+    random.shuffle(items)
+    if len(items) >= 6:
+        return items[:limit]
 
-    # 2. Dự phòng yt-dlp tìm Official Audio / Topic (loại bỏ MV & tổng hợp)
+    # Dự phòng nếu mạng hạn chế
+    yr = datetime.datetime.now().year
     fallback_queries = {
-        "trending": f"ytsearch30:nhạc việt official audio {yr}",
-        "vpop": f"ytsearch30:vpop official audio {yr}",
-        "kpop": f"ytsearch30:kpop official audio {yr}",
-        "pop": f"ytsearch30:pop official audio {yr}",
+        "trending": f"ytsearch20:Sơn Tùng M-TP official audio",
+        "vpop": f"ytsearch20:Hoài Lâm official audio",
+        "kpop": f"ytsearch20:BLACKPINK official audio",
+        "pop": f"ytsearch20:Bruno Mars official audio",
     }
     ydl_opts = {
         "quiet": True,

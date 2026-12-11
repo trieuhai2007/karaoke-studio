@@ -1542,9 +1542,14 @@ function prefetchNextQueuedSong() {
 let clientAiReady = false;
 
 async function refreshClientAiRuntimeState() {
+  // Trên bản Web (Cloud Mode) ẩn hoàn toàn tách beat trên trình duyệt — việc tách AI do App PC / Kaggle đảm nhiệm
+  if (cloudModeActive) {
+    clientAiReady = false;
+    return false;
+  }
   try {
     if (window.KaraokeClientSep) {
-      clientAiReady = await window.KaraokeClientSep.shouldUseForCurrentDevice(cloudModeActive);
+      clientAiReady = await window.KaraokeClientSep.shouldUseForCurrentDevice(false);
     } else {
       clientAiReady = false;
     }
@@ -2152,6 +2157,7 @@ async function openLibrary(toggleIfOpen = false) {
       playHistoryCache = plData.history || [];
     }
     document.getElementById("panel-title").textContent = `📚 Thư viện (${libraryCache.length} bài)`;
+    updateHomeLibraryBadge(libraryCache.length);
     renderLibraryCategoryBar();
     renderPlaylistTabs();
     renderLibraryList(true);
@@ -2775,10 +2781,13 @@ function _syncLyricsModalAlignUI() {
     }
   } else {
     if (btn) {
-      btn.disabled = false;
-      btn.textContent = (!shopCanProcessLocal && cloudModeActive)
-        ? "🙋 Nhắc chủ shop làm lời chạy chữ"
-        : "✨ Tự đồng bộ từng chữ (AI)";
+      if (cloudModeActive) {
+        btn.style.display = "none";
+      } else {
+        btn.style.display = "";
+        btn.disabled = false;
+        btn.textContent = "✨ Tự đồng bộ từng chữ (AI)";
+      }
     }
   }
 }
@@ -3816,11 +3825,72 @@ function applyCloudModeUI(authInfo) {
   if (btnYtdlp) btnYtdlp.style.display = cloudModeActive ? "none" : "";
   const btnLogout = document.getElementById("btn-logout-pin");
   if (btnLogout) btnLogout.style.display = (cloudModeActive && cloudPinRequired) ? "block" : "none";
+  // Trên bản Web: ẩn toàn bộ mục xử lý tách beat / đồng bộ lời AI (chỉ hiển thị trên App PC)
+  for (const id of ["btn-menu-sep", "btn-menu-wizard", "btn-lib-recover", "sep-client-ai-box", "wizard-client-ai-row", "btn-auto-align"]) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = cloudModeActive ? "none" : "";
+  }
   refreshClientAiRuntimeState();
+}
+
+function updateHomeLibraryBadge(count) {
+  const el = document.getElementById("home-lib-badge");
+  if (!el) return;
+  if (typeof count === "number" && count > 0) {
+    el.textContent = `✨ ${count} bài chất lượng cao sẵn sàng hát`;
+  } else {
+    el.textContent = "✨ Đề xuất • Sẵn sàng hát ngay";
+  }
+}
+
+async function playRandomFromLibrary() {
+  try {
+    if (!libraryCache.length) {
+      const res = await fetch("/api/library");
+      if (res.ok) {
+        const d = await res.json();
+        libraryCache = d.songs || [];
+        updateHomeLibraryBadge(libraryCache.length);
+      }
+    }
+    if (!libraryCache.length) {
+      showToast("📚 Thư viện chưa có bài nào — hãy vào Khám phá để chọn bài mới nhé!");
+      openExploreModal();
+      return;
+    }
+    let pool = libraryCache.filter(s => !_autoplayRecentIds.includes(s.video_id));
+    if (!pool.length) pool = libraryCache;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    if (!pick) return;
+    _autoplayRecentIds.push(pick.video_id);
+    if (_autoplayRecentIds.length > Math.min(15, Math.max(1, libraryCache.length - 1))) {
+      _autoplayRecentIds.shift();
+    }
+    showToast(`🎲 Đang mở ngẫu nhiên: "${pick.title}"...`);
+    const stRes = await fetch(`/api/status/${encodeURIComponent(pick.video_id)}`);
+    const st = await stRes.json();
+    if (st.data) {
+      loadSong(st.data, false);
+    } else {
+      enqueueSong({ video_id: pick.video_id, url: `https://www.youtube.com/watch?v=${pick.video_id}`, title: pick.title, artist: pick.artist }, true);
+    }
+  } catch (e) {
+    showToast("⚠️ Không mở được bài ngẫu nhiên: " + e.message);
+  }
 }
 
 function _startAppAfterAuth() {
   Promise.all([syncSepRuntimeConfig(), refreshClientAiRuntimeState()]).then(() => restoreQueue());
+  // Tải ngầm số lượng bài để hiện ngay trên thẻ Thư viện giữa màn hình chính (và sẵn sàng cho nút Chọn ngẫu nhiên)
+  fetch("/api/library")
+    .then(r => (r.ok ? r.json() : null))
+    .then(d => {
+      if (d && Array.isArray(d.songs)) {
+        libraryCache = d.songs;
+        updateHomeLibraryBadge(libraryCache.length);
+      }
+    })
+    .catch(() => {});
   refreshShopRequestsState(false);
   if (!cloudModeActive) {
     pollAutopilotProgressOnce();
@@ -3828,7 +3898,9 @@ function _startAppAfterAuth() {
   }
   setTimeout(() => {
     dismissIntro();
-    setTimeout(() => openSetupWizard(false), 380);
+    if (!cloudModeActive) {
+      setTimeout(() => openSetupWizard(false), 380);
+    }
   }, 1300);
 }
 
