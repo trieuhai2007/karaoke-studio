@@ -36,6 +36,7 @@
     <button id="btn-explore" onclick="openExploreModal()">🧭 Khám phá</button>
     <button id="btn-library" onclick="openLibrary(true)">📚 Thư viện</button>
     <button id="btn-queue" onclick="openQueuePanel(true)">🎶 Hàng chờ (0)</button>
+    <button id="btn-room-qr" onclick="openRoomModal()" title="Mở phòng hát QR để điện thoại quét chọn bài & điều khiển chung">📱 Phòng QR</button>
     <button id="btn-fullscreen" onclick="toggleFullscreen()" title="Toàn màn hình (Phím F)">⛶</button>
     <button id="btn-shop-badge" class="shop-badge-btn" onclick="openShopInboxModal()" title="Yêu cầu làm lời chạy chữ từ bản Web" style="display:none;">📩 <span id="shop-badge-count">0</span></button>
     <div class="menu-wrap">
@@ -94,6 +95,8 @@
 
         <div class="menu-divider"></div>
         <div class="menu-section-title">⚙️ Hệ thống</div>
+        <button onclick="closeMoreMenu(); openRoomModal();">📱 Phòng hát QR (Điều khiển ĐT)</button>
+        <button onclick="closeMoreMenu(); openBatchImportModal();">🚀 Nhập Playlist (Spotify/YT → Kaggle)</button>
         <button id="btn-menu-shop-inbox" onclick="closeMoreMenu(); openShopInboxModal();">📩 Yêu cầu làm lời chạy chữ</button>
         <button onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
         <button onclick="closeMoreMenu(); configureSeparator();" title="Chọn Local Mac GPU hoặc MVSep">☁️ Bộ tách beat</button>
@@ -156,11 +159,13 @@
       </div>
       <div id="panel-filter" class="panel-filter">
         <input id="library-filter-input" type="text" placeholder="Lọc theo tên bài hát hoặc ca sĩ..." oninput="renderLibraryList()" />
+        <div id="library-cat-bar" class="playlist-tabs-bar" style="margin-top:5px;"></div>
         <div id="playlist-tabs-bar" class="playlist-tabs-bar"></div>
         <div id="playlist-active-bar" class="playlist-active-bar" style="display:none;"></div>
         <div id="library-toolbar" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
           <button type="button" id="btn-lib-fav" onclick="toggleLibraryFavFilter()" style="display:none;">❤️ Yêu thích</button>
           <button type="button" onclick="playAllFavorites()" title="Thêm tất cả bài yêu thích vào hàng chờ">▶ Hát tủ</button>
+          <button type="button" onclick="openBatchImportModal()" title="Dán link Playlist Spotify / YouTube để gửi lên hàng chờ Kaggle GPU">🚀 Nhập Playlist</button>
           <button type="button" onclick="auditLibraryMissing()">🔍 Kiểm tra file</button>
           <button type="button" onclick="triggerImportAudio()">📥 Import nhạc</button>
           <button type="button" id="btn-lib-sync-cloud" onclick="syncLibraryWithCloud()" title="Đồng bộ bài mới từ kho Hugging Face về ngay lập tức">☁️ Đồng bộ</button>
@@ -635,6 +640,118 @@
         <input id="pl-new-name-input" class="modal-input" style="flex:1;" type="text" maxlength="40" placeholder="Tên playlist mới (VD: Nhạc chill, Ballad)..." />
         <button class="primary" onclick="createPlaylistQuickFromPicker()">＋ Tạo</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal: Nhập Playlist Spotify / YouTube gửi lên hàng chờ Kaggle GPU -->
+  <div id="batch-import-modal" class="modal-backdrop">
+    <div class="modal-box" style="width:min(640px,94vw);">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="font-size:15.5px;">🚀 Nhập Playlist (Spotify / YouTube → Kaggle GPU)</strong>
+        <button onclick="closeBatchImportModal()" style="padding:4px 10px;">✕</button>
+      </div>
+      <div style="font-size:12.5px;color:var(--muted);line-height:1.45;">
+        Dán link <strong>Playlist / Album / Bài lẻ Spotify</strong> (chế độ Public), <strong>Playlist YouTube</strong> hoặc <strong>danh sách tên bài hát</strong> (mỗi dòng 1 mục). Hệ thống tự ghép bản Official Audio, bỏ trùng kho nhạc và đẩy lên hàng chờ Kaggle trên Hugging Face — lên Kaggle chỉ cần bấm <strong>Run All</strong> là tự cày hết!
+      </div>
+      <textarea id="batch-import-input" class="modal-textarea" style="min-height:110px;" placeholder="https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M&#10;https://www.youtube.com/playlist?list=PL...&#10;Sơn Tùng M-TP - Chúng Ta Của Hiện Tại"></textarea>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+        <input id="batch-prefer-audio" type="checkbox" checked />
+        <span>🎵 Tự động nâng cấp MV YouTube sang bản Official Audio (YouTube Music)</span>
+      </label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button id="btn-batch-submit" class="primary" onclick="submitBatchImport()">📥 Phân giải & Đẩy vào hàng chờ Kaggle</button>
+        <button type="button" onclick="loadBatchQueueList(true)">🔄 Làm mới</button>
+        <button type="button" onclick="clearBatchQueue('__clear_done__')" title="Xóa các bài đã tách xong khỏi danh sách chờ">🧹 Dọn bài xong</button>
+        <button type="button" class="danger" onclick="clearBatchQueue('__clear_pending__')">🗑 Xóa chờ</button>
+      </div>
+      <div id="batch-import-status" style="font-size:12.5px;color:var(--accent);display:none;"></div>
+      <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:8px;">
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;" id="batch-queue-header">📋 Hàng chờ Kaggle GPU</div>
+        <div id="batch-queue-list" style="display:flex;flex-direction:column;gap:6px;max-height:34vh;overflow-y:auto;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Phòng hát Karaoke QR Sync (Host TV / Laptop) -->
+  <div id="room-modal" class="modal-backdrop">
+    <div class="modal-box narrow" style="text-align:center;">
+      <div style="display:flex;align-items:center;justify-content:space-between;text-align:left;">
+        <strong style="font-size:15.5px;">📱 Phòng hát QR (Điều khiển chung)</strong>
+        <button onclick="closeRoomModal()" style="padding:4px 10px;">✕</button>
+      </div>
+      <div id="room-idle-view" style="display:flex;flex-direction:column;gap:10px;padding:6px 0;">
+        <p style="font-size:13px;color:var(--muted);line-height:1.5;">
+          Tạo mã QR để bạn bè quét bằng điện thoại — chọn bài từ kho nhạc, thêm vào hàng chờ và bấm điều khiển (Phát/Dừng, Bài kế, Nhắc giọng, Chỉnh Tone) ngay trên màn hình này!
+        </p>
+        <button class="primary" style="padding:10px 14px;font-size:14px;" onclick="createKaraokeRoom()">✨ Mở phòng hát & Hiện mã QR</button>
+      </div>
+      <div id="room-active-view" style="display:none;flex-direction:column;align-items:center;gap:10px;padding:4px 0;">
+        <div style="background:#fff;padding:10px;border-radius:14px;display:inline-flex;box-shadow:0 8px 24px rgba(0,0,0,0.35);">
+          <img id="room-qr-img" src="" alt="QR Phòng hát" width="210" height="210" style="display:block;border-radius:6px;" />
+        </div>
+        <div style="font-size:12px;color:var(--muted);">Mã phòng (quét QR bằng camera điện thoại):</div>
+        <div id="room-code-display" style="font-size:26px;font-weight:800;letter-spacing:4px;color:var(--accent);">------</div>
+        <div id="room-guests-pill" style="font-size:12.5px;padding:4px 12px;border-radius:999px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.35);color:#6ee7b7;">
+          👥 0 điện thoại đang kết nối
+        </div>
+        <div id="room-url-hint" style="font-size:11.5px;color:var(--muted);word-break:break-all;max-width:100%;"></div>
+        <div style="display:flex;gap:8px;width:100%;justify-content:center;flex-wrap:wrap;margin-top:2px;">
+          <button class="primary" onclick="copyRoomJoinUrl()">📋 Copy link phòng</button>
+          <button class="danger" onclick="closeActiveKaraokeRoom()">🚪 Đóng phòng</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Giao diện Remote Điện thoại dành cho Khách quét QR (?room=CODE) -->
+  <div id="guest-remote-view" style="display:none;">
+    <div class="guest-header">
+      <div>
+        <div style="font-weight:700;font-size:15px;">📱 Phòng Karaoke <span id="guest-room-code" style="color:var(--accent);"></span></div>
+        <div id="guest-host-sub" style="font-size:11.5px;color:var(--muted);">Đang kết nối...</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input id="guest-name-input" type="text" maxlength="20" placeholder="Tên bạn" onchange="saveGuestName()" style="width:92px;padding:5px 8px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;" />
+        <button type="button" onclick="leaveGuestRoom()" style="padding:5px 9px;font-size:12px;">Thoát</button>
+      </div>
+    </div>
+
+    <div class="guest-now-card">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.6px;color:var(--muted);">Đang phát trên màn hình chính</div>
+      <div id="guest-now-title" style="font-size:15px;font-weight:700;margin-top:2px;">Chưa phát bài nào</div>
+      <div id="guest-now-artist" style="font-size:12.5px;color:var(--muted);">Chọn bài bên dưới để đẩy lên màn hình!</div>
+      <div class="guest-controls-grid">
+        <button type="button" class="primary" onclick="sendGuestCmd('play_pause')">⏯ Phát/Dừng</button>
+        <button type="button" onclick="sendGuestCmd('next')">⏭ Bài kế</button>
+        <button type="button" onclick="sendGuestCmd('skip_intro')">⏩ Bỏ dạo</button>
+        <button type="button" onclick="sendGuestCmd('toggle_vocal')">🎤 Nhắc giọng</button>
+        <button type="button" onclick="sendGuestCmd('pitch_down')">♭ Tone −</button>
+        <button type="button" onclick="sendGuestCmd('pitch_up')">♯ Tone +</button>
+      </div>
+    </div>
+
+    <div class="guest-tabs">
+      <button type="button" id="gtab-lib" class="active" onclick="switchGuestTab('lib')">📚 Kho nhạc</button>
+      <button type="button" id="gtab-search" onclick="switchGuestTab('search')">🔍 Tìm YT Music</button>
+      <button type="button" id="gtab-queue" onclick="switchGuestTab('queue')">🎶 Hàng chờ (<span id="guest-q-count">0</span>)</button>
+    </div>
+
+    <div id="guest-pane-lib" class="guest-pane">
+      <input id="guest-lib-filter" type="text" placeholder="Lọc nhanh bài trong kho nhạc..." oninput="renderGuestLibrary()" class="modal-input" style="width:100%;margin-bottom:8px;" />
+      <div id="guest-cat-bar" class="playlist-tabs-bar" style="margin-bottom:8px;"></div>
+      <div id="guest-lib-list" class="guest-list"></div>
+    </div>
+
+    <div id="guest-pane-search" class="guest-pane" style="display:none;">
+      <div style="display:flex;gap:6px;margin-bottom:8px;">
+        <input id="guest-search-input" type="text" placeholder="Gõ tên bài hát / ca sĩ để tìm trên YT Music..." class="modal-input" style="flex:1;" onkeydown="if(event.key==='Enter') runGuestSearch()" />
+        <button type="button" class="primary" onclick="runGuestSearch()">Tìm</button>
+      </div>
+      <div id="guest-search-list" class="guest-list"></div>
+    </div>
+
+    <div id="guest-pane-queue" class="guest-pane" style="display:none;">
+      <div id="guest-queue-list" class="guest-list"></div>
     </div>
   </div>
 

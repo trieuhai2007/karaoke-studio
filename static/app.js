@@ -2152,6 +2152,7 @@ async function openLibrary(toggleIfOpen = false) {
       playHistoryCache = plData.history || [];
     }
     document.getElementById("panel-title").textContent = `📚 Thư viện (${libraryCache.length} bài)`;
+    renderLibraryCategoryBar();
     renderPlaylistTabs();
     renderLibraryList(true);
   } catch (e) {
@@ -2194,6 +2195,40 @@ function _sortTitleKey(title) {
   return String(title || "").replace(/^[\s'"`‘’“”.…\-–—()\[\]]+/, "").trim();
 }
 
+let activeLibraryCategory = "all";
+const _LIB_CAT_META = [
+  { id: "all", label: "🌐 Tất cả" },
+  { id: "vi", label: "🇻🇳 Việt" },
+  { id: "en", label: "🌍 Âu Mỹ" },
+  { id: "kr", label: "🇰🇷 Hàn" },
+  { id: "jp", label: "🇯🇵 Nhật" },
+  { id: "cn", label: "🇨🇳 Trung" },
+];
+
+function renderLibraryCategoryBar() {
+  const bar = document.getElementById("library-cat-bar");
+  if (!bar) return;
+  const counts = { all: libraryCache.length, vi: 0, en: 0, kr: 0, jp: 0, cn: 0 };
+  for (const s of libraryCache) {
+    const c = s.category || "en";
+    if (counts[c] != null) counts[c]++;
+  }
+  bar.innerHTML = "";
+  for (const meta of _LIB_CAT_META) {
+    if (meta.id !== "all" && counts[meta.id] === 0) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pl-tab" + (activeLibraryCategory === meta.id ? " active" : "");
+    btn.textContent = `${meta.label} (${counts[meta.id]})`;
+    btn.onclick = () => {
+      activeLibraryCategory = meta.id;
+      renderLibraryCategoryBar();
+      renderLibraryList(false);
+    };
+    bar.appendChild(btn);
+  }
+}
+
 function renderLibraryList(animate = false) {
   const q = (document.getElementById("library-filter-input").value || "").toLowerCase().trim();
   const list = document.getElementById("panel-list");
@@ -2212,6 +2247,10 @@ function renderLibraryList(animate = false) {
     const pl = playlistsCache.find(p => p.id === pid);
     const idSet = new Set(pl?.songs || []);
     baseSongs = libraryCache.filter(s => idSet.has(s.video_id));
+  }
+
+  if (activeLibraryCategory !== "all") {
+    baseSongs = baseSongs.filter(s => (s.category || "en") === activeLibraryCategory);
   }
 
   let filtered = baseSongs.filter(
@@ -3855,6 +3894,14 @@ async function bootstrapApp() {
   } catch (_) {}
   applyCloudModeUI(authInfo);
 
+  // Nếu mở từ mã QR Phòng hát (?room=CODE) -> vào thẳng giao diện Remote Khách không cần PIN quản trị!
+  const urlRoom = (new URLSearchParams(window.location.search).get("room") || "").trim().toUpperCase();
+  if (urlRoom && /^[A-Z0-9]{6}$/.test(urlRoom)) {
+    dismissIntro();
+    const entered = await enterGuestRoomMode(urlRoom);
+    if (entered) return;
+  }
+
   if (authInfo.pin_required && !authInfo.authenticated) {
     dismissIntro();
     document.getElementById("pin-gate")?.classList.add("open");
@@ -4828,6 +4875,580 @@ async function recoverIncompleteLibrary() {
   } catch (e) {
     showToast("❌ Lỗi khôi phục: " + e.message);
   }
+}
+
+// ================= NHẬP PLAYLIST SPOTIFY / YOUTUBE -> HÀNG CHỜ KAGGLE GPU =================
+function openBatchImportModal() {
+  const modal = document.getElementById("batch-import-modal");
+  if (!modal) return;
+  modal.classList.add("open");
+  loadBatchQueueList(true);
+}
+
+function closeBatchImportModal() {
+  document.getElementById("batch-import-modal")?.classList.remove("open");
+}
+
+function _renderBatchQueueItems(items) {
+  const box = document.getElementById("batch-queue-list");
+  const hdr = document.getElementById("batch-queue-header");
+  if (!box) return;
+  const pendingCnt = items.filter(x => x.status === "pending").length;
+  const doneCnt = items.length - pendingCnt;
+  if (hdr) hdr.textContent = `📋 Hàng chờ Kaggle GPU (${pendingCnt} đang chờ • ${doneCnt} đã xong)`;
+  if (!items.length) {
+    box.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:8px 0;">Chưa có bài nào trong hàng chờ Kaggle. Dán link Spotify/YouTube ở trên để thêm nhé!</div>`;
+    return;
+  }
+  box.innerHTML = "";
+  for (const it of items.slice(0, 120)) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:9px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);";
+    const isDone = it.status === "done";
+    const badge = isDone
+      ? `<span style="font-size:11px;color:#6ee7b7;background:rgba(16,185,129,0.16);padding:2px 6px;border-radius:6px;">✅ Xong</span>`
+      : `<span style="font-size:11px;color:#fcd34d;background:rgba(245,158,11,0.16);padding:2px 6px;border-radius:6px;">⏳ Chờ Kaggle</span>`;
+    row.innerHTML = `
+      <div style="min-width:0;flex:1;">
+        <div style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.title || it.video_id)}</div>
+        <div style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.artist || "")}${it.source ? " • " + escapeHtml(it.source) : ""}</div>
+      </div>
+      ${badge}
+      <button type="button" style="padding:3px 7px;font-size:11.5px;" onclick="deleteBatchQueueItem('${escapeHtml(it.video_id)}')" title="Xóa khỏi hàng chờ">✕</button>
+    `;
+    box.appendChild(row);
+  }
+}
+
+async function loadBatchQueueList(refresh = false) {
+  const box = document.getElementById("batch-queue-list");
+  if (box && !box.children.length) {
+    box.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:6px 0;">⏳ Đang tải hàng chờ từ Hugging Face...</div>`;
+  }
+  try {
+    const res = await fetch(`/api/batch-queue?refresh=${refresh ? "true" : "false"}`);
+    if (!res.ok) return;
+    const d = await res.json();
+    _renderBatchQueueItems(d.items || []);
+  } catch (_) {}
+}
+
+async function submitBatchImport() {
+  const ta = document.getElementById("batch-import-input");
+  const cb = document.getElementById("batch-prefer-audio");
+  const btn = document.getElementById("btn-batch-submit");
+  const st = document.getElementById("batch-import-status");
+  const text = (ta?.value || "").trim();
+  if (!text) {
+    showToast("⚠️ Vui lòng dán link Spotify, Playlist YouTube hoặc tên bài hát!");
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang phân giải Spotify / YouTube..."; }
+  if (st) { st.style.display = "block"; st.textContent = "⏳ Đang đọc danh sách và ghép bản Official Audio trên YouTube Music..."; }
+  try {
+    const res = await fetch("/api/batch-queue/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, prefer_audio_over_mv: Boolean(cb?.checked ?? true) }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không thể nhập playlist");
+    if (ta && d.added > 0) ta.value = "";
+    const msg = `✅ Đã thêm ${d.added} bài vào hàng chờ Kaggle (bỏ qua ${d.skipped_existing} bài có sẵn${d.upgraded_mv ? `, nâng cấp ${d.upgraded_mv} MV → Official Audio` : ""}). Tổng đang chờ: ${d.pending_total} bài!`;
+    if (st) st.textContent = msg + (d.errors?.length ? ` • ⚠️ ${d.errors.length} mục không tìm thấy.` : "");
+    showToast(msg);
+    _renderBatchQueueItems(d.items || []);
+  } catch (e) {
+    if (st) st.textContent = "❌ " + e.message;
+    showToast("❌ " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📥 Phân giải & Đẩy vào hàng chờ Kaggle"; }
+  }
+}
+
+async function deleteBatchQueueItem(videoId) {
+  try {
+    const res = await fetch(`/api/batch-queue/${encodeURIComponent(videoId)}`, { method: "DELETE" });
+    if (res.ok) {
+      const d = await res.json();
+      _renderBatchQueueItems(d.items || []);
+    }
+  } catch (_) {}
+}
+
+async function clearBatchQueue(mode) {
+  try {
+    const res = await fetch(`/api/batch-queue/${encodeURIComponent(mode)}`, { method: "DELETE" });
+    if (res.ok) {
+      const d = await res.json();
+      _renderBatchQueueItems(d.items || []);
+      showToast(mode === "__clear_done__" ? "🧹 Đã dọn các bài đã tách xong." : "🗑 Đã xóa các bài đang chờ.");
+    }
+  } catch (_) {}
+}
+
+// ================= PHÒNG HÁT KARAOKE QR SYNC (HOST + GUEST REMOTE) =================
+let activeHostRoom = null; // { code, host_token, join_url, last_cmd_id, timer }
+let activeGuestRoom = null; // { code, guest_id, timer, tab, cat, lib }
+
+function openRoomModal() {
+  const modal = document.getElementById("room-modal");
+  if (!modal) return;
+  modal.classList.add("open");
+  _renderHostRoomModalUI();
+}
+
+function closeRoomModal() {
+  document.getElementById("room-modal")?.classList.remove("open");
+}
+
+function _buildRoomJoinUrl(code, lanIp = "") {
+  const loc = window.location;
+  let origin = loc.origin;
+  if (lanIp && (loc.hostname === "localhost" || loc.hostname === "127.0.0.1")) {
+    origin = `${loc.protocol}//${lanIp}${loc.port ? ":" + loc.port : ""}`;
+  }
+  return `${origin}/?room=${encodeURIComponent(code)}`;
+}
+
+function _renderHostRoomModalUI() {
+  const idleEl = document.getElementById("room-idle-view");
+  const activeEl = document.getElementById("room-active-view");
+  const btnHdr = document.getElementById("btn-room-qr");
+  if (!activeHostRoom) {
+    if (idleEl) idleEl.style.display = "flex";
+    if (activeEl) activeEl.style.display = "none";
+    if (btnHdr) {
+      btnHdr.classList.remove("room-live");
+      btnHdr.textContent = "📱 Phòng QR";
+    }
+    return;
+  }
+  if (idleEl) idleEl.style.display = "none";
+  if (activeEl) activeEl.style.display = "flex";
+  const codeEl = document.getElementById("room-code-display");
+  const qrImg = document.getElementById("room-qr-img");
+  const urlHint = document.getElementById("room-url-hint");
+  if (codeEl) codeEl.textContent = activeHostRoom.code;
+  if (qrImg) {
+    qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=10&data=${encodeURIComponent(activeHostRoom.join_url)}`;
+  }
+  if (urlHint) urlHint.textContent = activeHostRoom.join_url;
+  if (btnHdr) {
+    btnHdr.classList.add("room-live");
+    btnHdr.textContent = `📱 Phòng ${activeHostRoom.code} (${activeHostRoom.guest_count || 0})`;
+  }
+}
+
+async function createKaraokeRoom() {
+  try {
+    const res = await fetch("/api/rooms/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host_name: cloudModeActive ? "Karaoke Studio Web" : "Karaoke Studio Mac" }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không thể mở phòng hát");
+    const joinUrl = _buildRoomJoinUrl(d.code, d.lan_ip || "");
+    activeHostRoom = {
+      code: d.code,
+      host_token: d.host_token,
+      join_url: joinUrl,
+      last_cmd_id: 0,
+      guest_count: 0,
+      timer: null,
+    };
+    _renderHostRoomModalUI();
+    activeHostRoom.timer = setInterval(_syncHostRoomTick, 2000);
+    _syncHostRoomTick();
+    showToast(`📱 Đã mở phòng hát ${d.code} — đưa điện thoại quét QR để chọn bài chung!`);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+function copyRoomJoinUrl() {
+  if (!activeHostRoom?.join_url) return;
+  navigator.clipboard?.writeText(activeHostRoom.join_url).then(
+    () => showToast("📋 Đã copy link phòng hát — gửi Zalo/Messenger cho bạn bè vào chọn bài!"),
+    () => showToast(activeHostRoom.join_url)
+  );
+}
+
+async function closeActiveKaraokeRoom() {
+  if (!activeHostRoom) return;
+  const { code, host_token, timer } = activeHostRoom;
+  if (timer) clearInterval(timer);
+  activeHostRoom = null;
+  _renderHostRoomModalUI();
+  closeRoomModal();
+  try {
+    await fetch(`/api/rooms/${encodeURIComponent(code)}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host_token }),
+    });
+  } catch (_) {}
+  showToast("🚪 Đã đóng phòng hát QR.");
+}
+
+async function _syncHostRoomTick() {
+  if (!activeHostRoom) return;
+  const nowPlaying = currentSong
+    ? {
+        video_id: currentSong.video_id,
+        title: currentSong.title || "",
+        artist: currentSong.artist || "",
+        is_playing: !audio.paused,
+        current_time: Math.floor(audio.currentTime || 0),
+        duration: Math.floor(audio.duration || currentSong.duration || 0),
+        vocal_on: (typeof vocalLevel === "number" ? vocalLevel : 0) > 0,
+        pitch: typeof currentPitch === "number" ? currentPitch : 0,
+      }
+    : null;
+  const queuePreview = playQueue.slice(0, 30).map(it => ({
+    video_id: it.video_id || it.data?.video_id || "",
+    title: it.title || it.data?.title || "Đang xử lý...",
+    artist: it.artist || it.data?.artist || "",
+    status: it.status || "ready",
+  }));
+  try {
+    const res = await fetch(`/api/rooms/${encodeURIComponent(activeHostRoom.code)}/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        host_token: activeHostRoom.host_token,
+        now_playing: nowPlaying,
+        queue_preview: queuePreview,
+        since_cmd: activeHostRoom.last_cmd_id,
+      }),
+    });
+    if (res.status === 404) {
+      if (activeHostRoom?.timer) clearInterval(activeHostRoom.timer);
+      activeHostRoom = null;
+      _renderHostRoomModalUI();
+      return;
+    }
+    if (!res.ok) return;
+    const d = await res.json();
+    activeHostRoom.guest_count = d.guest_count || 0;
+    const pill = document.getElementById("room-guests-pill");
+    if (pill) {
+      const names = (d.guests || []).length ? ` (${d.guests.slice(0, 4).join(", ")})` : "";
+      pill.textContent = `👥 ${d.guest_count || 0} điện thoại đang kết nối${names}`;
+    }
+    const btnHdr = document.getElementById("btn-room-qr");
+    if (btnHdr) {
+      btnHdr.classList.add("room-live");
+      btnHdr.textContent = `📱 Phòng ${activeHostRoom.code} (${d.guest_count || 0})`;
+    }
+    for (const cmd of d.commands || []) {
+      if (cmd.id > activeHostRoom.last_cmd_id) {
+        activeHostRoom.last_cmd_id = cmd.id;
+        _handleIncomingRoomCommand(cmd);
+      }
+    }
+  } catch (_) {}
+}
+
+function _handleIncomingRoomCommand(cmd) {
+  const who = cmd.sender || "Khách";
+  const p = cmd.payload || {};
+  switch (cmd.action) {
+    case "add_song":
+      if (p.video_id || p.url) {
+        enqueueSong(
+          {
+            video_id: p.video_id || "",
+            url: p.url || (p.video_id ? `https://www.youtube.com/watch?v=${p.video_id}` : ""),
+            title: p.title || "",
+            artist: p.artist || "",
+          },
+          true
+        );
+        showToast(`📱 ${who} vừa chọn bài "${p.title || p.video_id}"!`);
+      }
+      break;
+    case "play_pause":
+      if (currentSong) {
+        togglePlay();
+        showToast(`📱 ${who}: ${audio.paused ? "Tạm dừng" : "Tiếp tục phát"}`);
+      }
+      break;
+    case "next":
+      playNextInQueue();
+      showToast(`📱 ${who}: Chuyển bài tiếp theo`);
+      break;
+    case "skip_intro":
+      skipIntroNow();
+      showToast(`📱 ${who}: Bỏ qua nhạc dạo`);
+      break;
+    case "toggle_vocal": {
+      const curV = typeof vocalLevel === "number" ? vocalLevel : 0;
+      setVocalLevel(curV > 0.05 ? 0 : 0.75);
+      showToast(`📱 ${who}: ${curV > 0.05 ? "Tắt nhắc giọng" : "Bật nhắc giọng"}`);
+      break;
+    }
+    case "pitch_up":
+      adjustPitch(1);
+      showToast(`📱 ${who}: Tăng Tone (+1)`);
+      break;
+    case "pitch_down":
+      adjustPitch(-1);
+      showToast(`📱 ${who}: Hạ Tone (-1)`);
+      break;
+    case "replay":
+      if (currentSong) {
+        audio.currentTime = 0;
+        if (vocalAudio) vocalAudio.currentTime = 0;
+        showToast(`📱 ${who}: Hát lại từ đầu`);
+      }
+      break;
+  }
+}
+
+// --- GUEST REMOTE MODE (điện thoại quét QR mở /?room=CODE) ---
+function _guestFetch(url, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (activeGuestRoom?.code) headers["X-Room-Code"] = activeGuestRoom.code;
+  return fetch(url, { ...opts, headers });
+}
+
+async function enterGuestRoomMode(code) {
+  let gid = "";
+  let gname = "Khách";
+  try {
+    gid = localStorage.getItem("karaoke_guest_id") || ("g_" + Math.random().toString(36).slice(2, 10));
+    localStorage.setItem("karaoke_guest_id", gid);
+    gname = localStorage.getItem("karaoke_guest_name") || "Khách";
+  } catch (_) {
+    gid = "g_" + Math.random().toString(36).slice(2, 10);
+  }
+  activeGuestRoom = { code, guest_id: gid, name: gname, tab: "lib", cat: "all", lib: [], timer: null };
+
+  try {
+    const res = await _guestFetch(
+      `/api/rooms/${encodeURIComponent(code)}/state?guest_id=${encodeURIComponent(gid)}&guest_name=${encodeURIComponent(gname)}`
+    );
+    if (!res.ok) {
+      activeGuestRoom = null;
+      showToast("⚠️ Phòng hát không tồn tại hoặc đã đóng.");
+      return false;
+    }
+    const state = await res.json();
+    const view = document.getElementById("guest-remote-view");
+    if (view) view.style.display = "flex";
+    const cEl = document.getElementById("guest-room-code");
+    if (cEl) cEl.textContent = code;
+    const nIn = document.getElementById("guest-name-input");
+    if (nIn) nIn.value = gname === "Khách" ? "" : gname;
+    _applyGuestRoomState(state);
+
+    // Tải danh sách kho nhạc ngay
+    const lRes = await _guestFetch("/api/library");
+    if (lRes.ok) {
+      const ld = await lRes.json();
+      activeGuestRoom.lib = (ld.songs || []).sort((a, b) =>
+        _sortTitleKey(a.title).localeCompare(_sortTitleKey(b.title), "vi", { sensitivity: "base", numeric: true })
+      );
+      renderGuestCategoryBar();
+      renderGuestLibrary();
+    }
+    activeGuestRoom.timer = setInterval(_pollGuestRoomState, 2500);
+    return true;
+  } catch (_) {
+    activeGuestRoom = null;
+    return false;
+  }
+}
+
+function saveGuestName() {
+  if (!activeGuestRoom) return;
+  const v = (document.getElementById("guest-name-input")?.value || "").trim() || "Khách";
+  activeGuestRoom.name = v;
+  try { localStorage.setItem("karaoke_guest_name", v); } catch (_) {}
+}
+
+function leaveGuestRoom() {
+  if (activeGuestRoom?.timer) clearInterval(activeGuestRoom.timer);
+  activeGuestRoom = null;
+  window.location.href = window.location.origin + window.location.pathname;
+}
+
+function switchGuestTab(tab) {
+  if (!activeGuestRoom) return;
+  activeGuestRoom.tab = tab;
+  for (const t of ["lib", "search", "queue"]) {
+    document.getElementById(`gtab-${t}`)?.classList.toggle("active", t === tab);
+    const pane = document.getElementById(`guest-pane-${t}`);
+    if (pane) pane.style.display = t === tab ? "flex" : "none";
+  }
+}
+
+function _applyGuestRoomState(st) {
+  const sub = document.getElementById("guest-host-sub");
+  if (sub) sub.textContent = `${st.host_name || "Màn hình chính"} • 👥 ${st.guest_count || 1} kết nối`;
+  const nt = document.getElementById("guest-now-title");
+  const na = document.getElementById("guest-now-artist");
+  if (st.now_playing) {
+    if (nt) nt.textContent = `${st.now_playing.is_playing ? "▶" : "⏸"} ${st.now_playing.title || ""}`;
+    const pTxt = st.now_playing.pitch ? ` • Tone ${st.now_playing.pitch > 0 ? "+" : ""}${st.now_playing.pitch}` : "";
+    const vTxt = st.now_playing.vocal_on ? " • 🎤 Nhắc giọng: Bật" : "";
+    if (na) na.textContent = `${st.now_playing.artist || ""}${pTxt}${vTxt}`;
+  } else {
+    if (nt) nt.textContent = "Chưa phát bài nào";
+    if (na) na.textContent = "Chọn bài bên dưới để đẩy lên màn hình!";
+  }
+  const qList = st.queue_preview || [];
+  const qCnt = document.getElementById("guest-q-count");
+  if (qCnt) qCnt.textContent = String(qList.length);
+  const qBox = document.getElementById("guest-queue-list");
+  if (qBox) {
+    if (!qList.length) {
+      qBox.innerHTML = `<div style="text-align:center;color:var(--muted);padding:20px;font-size:13px;">Hàng chờ đang trống — qua tab Kho nhạc chọn bài nhé!</div>`;
+    } else {
+      qBox.innerHTML = qList
+        .map(
+          (it, i) => `
+          <div class="guest-song-row">
+            <span style="font-weight:700;color:var(--accent);width:22px;text-align:center;">${i + 1}</span>
+            <div class="guest-song-info">
+              <div class="guest-song-title">${escapeHtml(it.title || it.video_id)}</div>
+              <div class="guest-song-artist">${escapeHtml(it.artist || "")}</div>
+            </div>
+            <span style="font-size:11px;color:var(--muted);">${it.status === "ready" ? "✅ Sẵn sàng" : "⏳ Đang tách"}</span>
+          </div>`
+        )
+        .join("");
+    }
+  }
+}
+
+async function _pollGuestRoomState() {
+  if (!activeGuestRoom) return;
+  try {
+    const res = await _guestFetch(
+      `/api/rooms/${encodeURIComponent(activeGuestRoom.code)}/state?guest_id=${encodeURIComponent(activeGuestRoom.guest_id)}&guest_name=${encodeURIComponent(activeGuestRoom.name)}`
+    );
+    if (res.status === 404) {
+      if (activeGuestRoom?.timer) clearInterval(activeGuestRoom.timer);
+      const sub = document.getElementById("guest-host-sub");
+      if (sub) sub.textContent = "⚠️ Chủ phòng đã đóng phòng hát này.";
+      return;
+    }
+    if (res.ok) _applyGuestRoomState(await res.json());
+  } catch (_) {}
+}
+
+function renderGuestCategoryBar() {
+  if (!activeGuestRoom) return;
+  const bar = document.getElementById("guest-cat-bar");
+  if (!bar) return;
+  const counts = { all: activeGuestRoom.lib.length, vi: 0, en: 0, kr: 0, jp: 0, cn: 0 };
+  for (const s of activeGuestRoom.lib) {
+    const c = s.category || "en";
+    if (counts[c] != null) counts[c]++;
+  }
+  bar.innerHTML = "";
+  for (const meta of _LIB_CAT_META) {
+    if (meta.id !== "all" && counts[meta.id] === 0) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pl-tab" + (activeGuestRoom.cat === meta.id ? " active" : "");
+    btn.textContent = `${meta.label} (${counts[meta.id]})`;
+    btn.onclick = () => {
+      activeGuestRoom.cat = meta.id;
+      renderGuestCategoryBar();
+      renderGuestLibrary();
+    };
+    bar.appendChild(btn);
+  }
+}
+
+function renderGuestLibrary() {
+  if (!activeGuestRoom) return;
+  const box = document.getElementById("guest-lib-list");
+  if (!box) return;
+  const q = (document.getElementById("guest-lib-filter")?.value || "").toLowerCase().trim();
+  const rows = activeGuestRoom.lib.filter(s => {
+    if (activeGuestRoom.cat !== "all" && (s.category || "en") !== activeGuestRoom.cat) return false;
+    if (q && !(s.title || "").toLowerCase().includes(q) && !(s.artist || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (!rows.length) {
+    box.innerHTML = `<div style="text-align:center;color:var(--muted);padding:20px;font-size:13px;">Không tìm thấy bài phù hợp trong kho nhạc.</div>`;
+    return;
+  }
+  box.innerHTML = "";
+  for (const s of rows.slice(0, 150)) {
+    const el = document.createElement("div");
+    el.className = "guest-song-row";
+    el.innerHTML = `
+      <img src="/api/thumb/${encodeURIComponent(s.video_id)}?room=${encodeURIComponent(activeGuestRoom.code)}" loading="lazy" alt="" onerror="this.style.visibility='hidden'" />
+      <div class="guest-song-info">
+        <div class="guest-song-title">${escapeHtml(s.title)}</div>
+        <div class="guest-song-artist">${escapeHtml(s.artist || "")}</div>
+      </div>
+      <button type="button" class="primary" style="padding:6px 10px;font-size:12px;flex-shrink:0;">＋ Chọn</button>
+    `;
+    el.querySelector("button").onclick = () => guestPickSong(s.video_id, s.title, s.artist);
+    box.appendChild(el);
+  }
+}
+
+async function runGuestSearch() {
+  if (!activeGuestRoom) return;
+  const q = (document.getElementById("guest-search-input")?.value || "").trim();
+  const box = document.getElementById("guest-search-list");
+  if (!q || !box) return;
+  box.innerHTML = `<div style="text-align:center;color:var(--muted);padding:16px;font-size:13px;">🔍 Đang tìm trên YouTube Music...</div>`;
+  try {
+    const res = await _guestFetch(`/api/search?q=${encodeURIComponent(q)}`);
+    const d = await res.json();
+    const items = d.results || [];
+    if (!items.length) {
+      box.innerHTML = `<div style="text-align:center;color:var(--muted);padding:16px;font-size:13px;">Không tìm thấy kết quả.</div>`;
+      return;
+    }
+    box.innerHTML = "";
+    for (const s of items) {
+      const el = document.createElement("div");
+      el.className = "guest-song-row";
+      el.innerHTML = `
+        <img src="${escapeHtml(s.thumbnail || "")}" loading="lazy" alt="" onerror="this.style.visibility='hidden'" />
+        <div class="guest-song-info">
+          <div class="guest-song-title">${escapeHtml(s.title || "")}${s.is_cached ? " ✅" : ""}</div>
+          <div class="guest-song-artist">${escapeHtml(s.artist || "")}</div>
+        </div>
+        <button type="button" class="primary" style="padding:6px 10px;font-size:12px;flex-shrink:0;">＋ Chọn</button>
+      `;
+      el.querySelector("button").onclick = () => guestPickSong(s.video_id, s.title, s.artist, s.url);
+      box.appendChild(el);
+    }
+  } catch (e) {
+    box.innerHTML = `<div style="color:#fca5a5;padding:12px;font-size:13px;">Lỗi tìm kiếm: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function sendGuestCmd(action, payload = {}) {
+  if (!activeGuestRoom) return;
+  try {
+    const res = await _guestFetch(`/api/rooms/${encodeURIComponent(activeGuestRoom.code)}/command`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, payload, sender: activeGuestRoom.name || "Khách" }),
+    });
+    if (!res.ok) throw new Error("Phòng hát không còn mở.");
+    if (action !== "add_song") showToast("✅ Đã gửi lệnh lên màn hình chính!");
+    _pollGuestRoomState();
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+function guestPickSong(videoId, title, artist, url = "") {
+  sendGuestCmd("add_song", { video_id: videoId, title, artist, url: url || `https://www.youtube.com/watch?v=${videoId}` });
+  showToast(`🎶 Đã gửi "${title}" lên hàng chờ màn hình chính!`);
 }
 
 bootstrapApp();

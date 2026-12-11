@@ -110,6 +110,20 @@ from server.separator import (
     save_sep_config,
     start_local_ai_install,
 )
+from server.playlist_import import (
+    enqueue_kaggle_batch_items,
+    list_kaggle_batch_queue,
+    remove_kaggle_batch_item,
+    resolve_batch_input_text,
+)
+from server.rooms import (
+    close_room,
+    create_room,
+    get_guest_state,
+    is_valid_room_code,
+    push_guest_command,
+    update_host_state,
+)
 from server.playlists import (
     create_or_rename_playlist,
     delete_playlist,
@@ -163,20 +177,30 @@ _PUBLIC_API_PREFIXES = (
     "/api/auth/",
     "/api/healthz",
 )
+_ROOM_GUEST_SAFE_GET = ("/api/library", "/api/search", "/api/explore", "/api/thumb/", "/api/rooms/")
 
 
 @app.middleware("http")
 async def cloud_pin_auth_middleware(request: Request, call_next):
-    """Chỉ bật khóa mã PIN khi chạy trên Cloud (CLOUD_MODE=1 & có KARAOKE_PIN); Local Mac đi thẳng 0 ma sát."""
+    """Chỉ bật khóa mã PIN khi chạy trên Cloud (CLOUD_MODE=1 & có KARAOKE_PIN); Local Mac đi thẳng 0 ma sát.
+    Khách quét mã QR phòng hát hợp lệ (header X-Room-Code) được phép xem thư viện/tìm bài và gửi lệnh phòng hát mà không cần nhập PIN quản trị."""
     if is_pin_required():
         path = request.url.path or "/"
         is_protected = path.startswith("/api/") or path.startswith("/cache/")
         if is_protected and not any(path.startswith(p) for p in _PUBLIC_API_PREFIXES):
             if not is_request_authenticated(request):
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Vui lòng nhập mã PIN để sử dụng Karaoke Studio.", "pin_required": True},
-                )
+                room_code = (request.headers.get("x-room-code") or request.query_params.get("room") or "").strip().upper()
+                guest_allowed = False
+                if room_code and is_valid_room_code(room_code):
+                    if request.method == "GET" and any(path.startswith(p) for p in _ROOM_GUEST_SAFE_GET):
+                        guest_allowed = True
+                    elif request.method == "POST" and path == f"/api/rooms/{room_code}/command":
+                        guest_allowed = True
+                if not guest_allowed:
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "Vui lòng nhập mã PIN để sử dụng Karaoke Studio.", "pin_required": True},
+                    )
     return await call_next(request)
 
 
@@ -1094,6 +1118,26 @@ async def complete_client_separation(
 
 # ================= LIBRARY =================
 
+_CAT_HANGUL_RE = re.compile(r"[\uAC00-\uD7A3]")
+_CAT_KANA_RE = re.compile(r"[\u3040-\u30FF]")
+_CAT_HANZI_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF]")
+
+
+def _detect_song_category(title: str, artist: str, lrc_sample: str = "") -> str:
+    """Phân loại nhanh bài hát theo ngôn ngữ (vi / kr / jp / cn / en) để lọc tức thì trong Thư viện."""
+    head = f"{title} {artist}"
+    sample = f"{head} {lrc_sample[:500]}"
+    if _CAT_HANGUL_RE.search(sample):
+        return "kr"
+    if _CAT_KANA_RE.search(sample):
+        return "jp"
+    if _CAT_HANZI_RE.search(sample):
+        return "cn"
+    if is_vietnamese_song(title, artist) or is_vietnamese_song(lrc_sample[:500], ""):
+        return "vi"
+    return "en"
+
+
 @app.get("/api/library")
 def list_cached_songs():
     songs = []
@@ -1103,16 +1147,20 @@ def list_cached_songs():
             continue
         try:
             data = json.loads(meta_file.read_text(encoding="utf-8"))
+            title = data.get("title") or song_dir.name
+            artist = data.get("artist") or "YouTube"
+            lrc_raw = str(data.get("lrc") or data.get("ttml") or "")
             songs.append({
                 "video_id": data.get("video_id") or song_dir.name,
-                "title": data.get("title") or song_dir.name,
-                "artist": data.get("artist") or "YouTube",
+                "title": title,
+                "artist": artist,
                 "duration": int(data.get("duration") or 0),
                 "has_lyrics": bool(data.get("lrc") or data.get("ttml")),
                 "has_vocals": (song_dir / "vocals.mp3").exists(),
                 "favorite": bool(data.get("favorite", False)),
                 "pitch": int(data.get("pitch") or 0),
                 "karaoke_mode": data.get("karaoke_mode") or "",
+                "category": _detect_song_category(title, artist, lrc_raw),
             })
         except Exception:
             continue
@@ -1744,6 +1792,115 @@ def get_thumbnail(video_id: str):
             headers={"Cache-Control": "private, max-age=604800"},
         )
     raise HTTPException(status_code=404, detail="Không tải được ảnh bìa.")
+
+
+# ================= KAGGLE BATCH QUEUE (NHẬP PLAYLIST SPOTIFY / YOUTUBE TỪ APP) =================
+
+class BatchImportRequest(BaseModel):
+    text: str
+    prefer_audio_over_mv: bool = True
+
+
+@app.get("/api/batch-queue")
+def api_get_batch_queue(refresh: bool = False):
+    items = list_kaggle_batch_queue(force_refresh=refresh)
+    pending = sum(1 for x in items if x.get("status") == "pending")
+    return {"items": items, "pending": pending, "total": len(items)}
+
+
+@app.post("/api/batch-queue/import")
+def api_import_batch_queue(req: BatchImportRequest):
+    if not (req.text or "").strip():
+        raise HTTPException(status_code=400, detail="Vui lòng dán ít nhất 1 link Spotify, Playlist YouTube hoặc tên bài hát.")
+    existing_ids = {d.name for d in iter_song_dirs() if (d / "meta.json").exists()}
+    resolved = resolve_batch_input_text(
+        req.text,
+        prefer_audio_over_mv=req.prefer_audio_over_mv,
+        existing_ids=existing_ids,
+        max_items=120,
+    )
+    enq = enqueue_kaggle_batch_items(resolved["items"]) if resolved["items"] else {"added": 0, "pending_total": 0, "synced_hf": False}
+    return {
+        "status": "ok",
+        "added": enq["added"],
+        "pending_total": enq["pending_total"],
+        "synced_hf": enq["synced_hf"],
+        "skipped_existing": resolved["skipped_existing"],
+        "upgraded_mv": resolved["upgraded_mv"],
+        "errors": resolved["errors"],
+        "items": list_kaggle_batch_queue(force_refresh=False),
+    }
+
+
+@app.delete("/api/batch-queue/{video_id}")
+def api_delete_batch_queue_item(video_id: str):
+    if video_id not in ("__clear_pending__", "__clear_done__"):
+        video_id = _require_safe_id(video_id)
+    ok = remove_kaggle_batch_item(video_id)
+    return {"status": "ok", "removed": ok, "items": list_kaggle_batch_queue(force_refresh=False)}
+
+
+# ================= PHÒNG HÁT KARAOKE QR SYNC (ĐỢT 3) =================
+
+class CreateRoomRequest(BaseModel):
+    host_name: str = "Màn hình chính"
+
+
+class HostSyncRoomRequest(BaseModel):
+    host_token: str
+    now_playing: dict | None = None
+    queue_preview: list[dict] = []
+    since_cmd: int = 0
+
+
+class GuestRoomCommandRequest(BaseModel):
+    action: str
+    payload: dict = {}
+    sender: str = "Khách"
+
+
+class CloseRoomRequest(BaseModel):
+    host_token: str
+
+
+@app.post("/api/rooms/create")
+def api_create_room(req: CreateRoomRequest | None = None):
+    name = req.host_name if req else "Màn hình chính"
+    info = create_room(host_name=name)
+    return {"status": "ok", **info}
+
+
+@app.post("/api/rooms/{code}/sync")
+def api_sync_room_host(code: str, req: HostSyncRoomRequest):
+    res = update_host_state(code, req.host_token, req.now_playing, req.queue_preview, since_cmd=req.since_cmd)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Phòng hát đã đóng hoặc token không hợp lệ.")
+    return {"status": "ok", **res}
+
+
+@app.get("/api/rooms/{code}/state")
+def api_get_room_state(code: str, guest_id: str = "", guest_name: str = "Khách"):
+    res = get_guest_state(code, guest_id=guest_id, guest_name=guest_name)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phòng hát này (có thể chủ phòng đã đóng).")
+    return {"status": "ok", **res}
+
+
+@app.post("/api/rooms/{code}/command")
+def api_send_room_command(code: str, req: GuestRoomCommandRequest):
+    try:
+        cmd = push_guest_command(code, req.action, req.payload, sender=req.sender)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    if cmd is None:
+        raise HTTPException(status_code=404, detail="Phòng hát không tồn tại hoặc đã đóng.")
+    return {"status": "ok", "command": cmd}
+
+
+@app.delete("/api/rooms/{code}")
+def api_close_room(code: str, req: CloseRoomRequest):
+    ok = close_room(code, req.host_token)
+    return {"status": "ok", "closed": ok}
 
 
 @app.post("/api/shutdown")

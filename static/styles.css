@@ -1849,3 +1849,136 @@ body.lite-mode #btn-play.primary {
     flex-wrap: wrap;
   }
 }
+
+/* ================= PHÒNG HÁT QR SYNC & GUEST REMOTE ================= */
+#btn-room-qr.room-live {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #6ee7b7;
+}
+
+#guest-remote-view {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: radial-gradient(circle at top, #181c36 0%, #0b0d18 75%);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top, 12px) 14px env(safe-area-inset-bottom, 14px);
+  overflow: hidden;
+  gap: 10px;
+}
+
+.guest-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.guest-now-card {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.guest-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.guest-controls-grid button {
+  padding: 9px 6px;
+  font-size: 12.5px;
+  border-radius: 10px;
+}
+
+.guest-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.guest-tabs button {
+  padding: 8px 6px;
+  font-size: 12.5px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.guest-tabs button.active {
+  background: rgba(99, 102, 241, 0.35);
+  border-color: rgba(129, 140, 248, 0.7);
+  color: #fff;
+}
+
+.guest-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.guest-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-bottom: 12px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.guest-song-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.guest-song-row img {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.guest-song-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.guest-song-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.guest-song-artist {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 768px) {
+  #btn-room-qr {
+    display: none;
+  }
+}
