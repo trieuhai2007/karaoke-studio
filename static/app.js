@@ -612,7 +612,11 @@ function closeVocalPopover() {
 }
 
 function setVocalLevel(val) {
-  vocalLevel = Math.max(0, Math.min(1, Number(val) / 100));
+  let num = Number(val);
+  if (!Number.isFinite(num)) num = 0;
+  // Bảo vệ chống nhầm thang 0..1 (vd 0.75 -> 75% thay vì 1%)
+  if (num > 0 && num < 1) num = num * 100;
+  vocalLevel = Math.max(0, Math.min(1, num / 100));
   const pct = Math.round(vocalLevel * 100);
   const pctEl = document.getElementById("vocal-pct");
   const btnPctEl = document.getElementById("vocal-btn-pct");
@@ -2094,9 +2098,11 @@ async function loadExploreFeed(category = "trending", refresh = false) {
       const card = document.createElement("div");
       card.className = "explore-card";
       card.style.animationDelay = `${Math.min(idx, 10) * 24}ms`;
-      const badgeHtml = item.badge
-        ? `<span style="position:absolute;top:8px;left:8px;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:rgba(15,15,22,0.78);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.2);color:${item.source === "ytmusic" ? "#ffb4be" : "#86efac"};">${escapeHtml(item.badge)}</span>`
-        : "";
+      const badgeHtml = item.is_cached
+        ? `<span style="position:absolute;top:8px;left:8px;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:rgba(16,185,129,0.9);color:#052e16;box-shadow:0 2px 8px rgba(0,0,0,0.35);">✅ Có sẵn</span>`
+        : (item.badge
+          ? `<span style="position:absolute;top:8px;left:8px;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:rgba(15,15,22,0.78);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.2);color:${item.source === "ytmusic" ? "#ffb4be" : "#86efac"};">${escapeHtml(item.badge)}</span>`
+          : "");
       card.innerHTML = `
         <div style="position:relative;width:100%;aspect-ratio:1/1;background:#0d0f17;overflow:hidden;">
           <img src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" style="width:100%;height:100%;object-fit:cover;" />
@@ -2106,7 +2112,7 @@ async function loadExploreFeed(category = "trending", refresh = false) {
           <div style="font-size:13px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.title)}</div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
             <div style="font-size:12px;opacity:0.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;">${escapeHtml(item.artist || "YouTube Music")}</div>
-            ${cloudModeActive ? `<button type="button" class="icon-btn" data-act="explore-shop" title="Nhờ chủ shop (máy Mac M1) tải & tách bài này hộ" style="padding:3px 6px;font-size:11px;">📩</button>` : ""}
+            ${(cloudModeActive && !item.is_cached) ? `<button type="button" class="icon-btn" data-act="explore-shop" title="Nhờ chủ shop (máy Mac M1) tải & tách bài này hộ" style="padding:3px 6px;font-size:11px;">📩</button>` : ""}
           </div>
         </div>
       `;
@@ -2123,9 +2129,27 @@ async function loadExploreFeed(category = "trending", refresh = false) {
           });
         });
       }
-      card.addEventListener("click", () => {
-        const watchUrl = item.url || `https://www.youtube.com/watch?v=${item.video_id}`;
+      card.addEventListener("click", async () => {
         closeExploreModal();
+        const cachedVid = item.cached_video_id || (item.is_cached ? item.video_id : "");
+        if (cachedVid) {
+          try {
+            const st = await (await fetch(`/api/status/${encodeURIComponent(cachedVid)}`)).json();
+            if (st.status === "done" && st.data) {
+              enqueueSong({
+                url: `https://www.youtube.com/watch?v=${cachedVid}`,
+                video_id: cachedVid,
+                title: st.data.title || item.title,
+                artist: st.data.artist || item.artist || "YouTube Music",
+                thumbnail: `/api/thumb/${cachedVid}`,
+                source: "library",
+                data: st.data,
+              }, true);
+              return;
+            }
+          } catch (_) {}
+        }
+        const watchUrl = item.url || `https://www.youtube.com/watch?v=${item.video_id}`;
         showToast(`🎶 Đã chọn "${item.title}" — bắt đầu tách beat...`);
         enqueueSong({
           url: watchUrl,
@@ -2291,8 +2315,18 @@ function renderLibraryCategoryBar() {
   }
 }
 
+function _normSearchVi(str) {
+  return String(str || "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
 function renderLibraryList(animate = false) {
-  const q = (document.getElementById("library-filter-input").value || "").toLowerCase().trim();
+  const q = _normSearchVi(document.getElementById("library-filter-input").value || "");
   const list = document.getElementById("panel-list");
   list.innerHTML = "";
 
@@ -2315,9 +2349,9 @@ function renderLibraryList(animate = false) {
     baseSongs = baseSongs.filter(s => (s.category || "en") === activeLibraryCategory);
   }
 
-  let filtered = baseSongs.filter(
-    s => (s.title || "").toLowerCase().includes(q) || (s.artist || "").toLowerCase().includes(q)
-  );
+  let filtered = q
+    ? baseSongs.filter(s => _normSearchVi(s.title).includes(q) || _normSearchVi(s.artist).includes(q))
+    : baseSongs.slice();
   if (!preserveOrder) {
     filtered = filtered.sort((a, b) => {
       const favDiff = Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
@@ -5491,10 +5525,10 @@ function renderGuestLibrary() {
   if (!activeGuestRoom) return;
   const box = document.getElementById("guest-lib-list");
   if (!box) return;
-  const q = (document.getElementById("guest-lib-filter")?.value || "").toLowerCase().trim();
+  const q = _normSearchVi(document.getElementById("guest-lib-filter")?.value || "");
   const rows = activeGuestRoom.lib.filter(s => {
     if (activeGuestRoom.cat !== "all" && (s.category || "en") !== activeGuestRoom.cat) return false;
-    if (q && !(s.title || "").toLowerCase().includes(q) && !(s.artist || "").toLowerCase().includes(q)) return false;
+    if (q && !_normSearchVi(s.title).includes(q) && !_normSearchVi(s.artist).includes(q)) return false;
     return true;
   });
   if (!rows.length) {
@@ -5561,7 +5595,8 @@ async function sendGuestCmd(action, payload = {}) {
       body: JSON.stringify({ action, payload, sender: activeGuestRoom.name || "Khách" }),
     });
     if (!res.ok) throw new Error("Phòng hát không còn mở.");
-    if (action !== "add_song") showToast("✅ Đã gửi lệnh lên màn hình chính!");
+    if (action === "toggle_vocal") showToast("✨ Đã bật Nhắc giọng (3s) trên màn hình chính!");
+    else if (action !== "add_song") showToast("✅ Đã gửi lệnh lên màn hình chính!");
     _pollGuestRoomState();
   } catch (e) {
     showToast("❌ " + e.message);

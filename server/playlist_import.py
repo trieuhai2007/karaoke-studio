@@ -255,19 +255,79 @@ def resolve_spotify_url(url: str) -> tuple[str, list[dict]]:
     return name, tracks
 
 
+def build_existing_title_map(songs_meta: list[dict]) -> dict[str, set[str]]:
+    """Tạo bảng tra nhanh {norm_title: set(norm_artist)} để lọc bài trùng ngay cả khi khác YouTube video_id."""
+    tmap: dict[str, set[str]] = {}
+    for s in songs_meta:
+        nt = _norm_match(str(s.get("title") or ""))
+        if not nt or len(nt) < 2:
+            continue
+        na = _norm_match(str(s.get("artist") or ""))
+        tmap.setdefault(nt, set()).add(na)
+    return tmap
+
+
+def is_song_duplicate_in_index(
+    vid: str,
+    title: str,
+    artist: str,
+    existing_ids: set[str],
+    existing_title_map: dict[str, set[str]],
+) -> bool:
+    """Kiểm tra trùng theo video_id HOẶC trùng (tên bài chuẩn hóa + ca sĩ) để không tách lặp bài khác ID."""
+    if vid and vid in existing_ids:
+        return True
+    nt = _norm_match(title)
+    if not nt or len(nt) < 2:
+        return False
+    artists_have = existing_title_map.get(nt)
+    if not artists_have:
+        return False
+    na = _norm_match(artist)
+    # Nếu truy vấn không chỉ rõ ca sĩ (hoặc bài đã có không rõ ca sĩ) -> coi là trùng
+    if not na or "" in artists_have:
+        return True
+    a_toks = {tok for tok in na.split() if len(tok) >= 2}
+    for ea in artists_have:
+        if not ea:
+            return True
+        if na == ea or na in ea or ea in na:
+            return True
+        ea_toks = {tok for tok in ea.split() if len(tok) >= 2}
+        if a_toks and ea_toks and (a_toks & ea_toks):
+            return True
+    return False
+
+
 def resolve_batch_input_text(
     raw_text: str,
     prefer_audio_over_mv: bool = True,
     existing_ids: set[str] | None = None,
+    existing_songs: list[dict] | None = None,
     max_items: int = 120,
 ) -> dict:
     """Phân giải nhiều dòng (Spotify playlist/album/track, YouTube playlist/link, hoặc tên bài hát) -> danh sách bài Official Audio."""
-    existing = existing_ids or set()
+    existing = set(existing_ids or ())
+    existing_tmap = build_existing_title_map(existing_songs or [])
     resolved: list[dict] = []
     seen: set[str] = set()
+    seen_tmap: dict[str, set[str]] = {}
     skipped_existing = 0
     upgraded_mv = 0
     errors: list[str] = []
+
+    def _is_dup(vid: str, title: str, artist: str) -> bool:
+        return is_song_duplicate_in_index(vid, title, artist, existing, existing_tmap)
+
+    def _is_seen_in_batch(vid: str, title: str, artist: str) -> bool:
+        return is_song_duplicate_in_index(vid, title, artist, seen, seen_tmap)
+
+    def _mark_seen(vid: str, title: str, artist: str) -> None:
+        if vid:
+            seen.add(vid)
+        nt = _norm_match(title)
+        if nt and len(nt) >= 2:
+            seen_tmap.setdefault(nt, set()).add(_norm_match(artist))
 
     for raw_line in (raw_text or "").splitlines():
         line = raw_line.strip()
@@ -285,21 +345,26 @@ def resolve_batch_input_text(
             for sp_t in sp_tracks:
                 if len(resolved) >= max_items:
                     break
+                # Lọc trùng tên+ca sĩ NGAY trước khi gọi YouTube Music API để nhanh gấp 10x!
+                if _is_dup("", sp_t["title"], sp_t["artist"]):
+                    skipped_existing += 1
+                    continue
                 hit = find_best_official_audio(sp_t["title"], sp_t["artist"], target_dur=sp_t.get("duration", 0), strict=False)
                 if not hit:
                     errors.append(f"Không tìm thấy trên YT Music: {sp_t['title']} - {sp_t['artist']}")
                     continue
                 vid = hit["video_id"]
-                if vid in existing:
+                final_a = sp_t["artist"] or hit.get("artist") or ""
+                if _is_dup(vid, sp_t["title"], final_a) or _is_dup(vid, hit.get("title", ""), final_a):
                     skipped_existing += 1
                     continue
-                if vid not in seen:
-                    seen.add(vid)
+                if not _is_seen_in_batch(vid, sp_t["title"], final_a):
+                    _mark_seen(vid, sp_t["title"], final_a)
                     resolved.append({
                         "video_id": vid,
                         "url": f"https://www.youtube.com/watch?v={vid}",
                         "title": sp_t["title"],
-                        "artist": sp_t["artist"] or hit.get("artist") or "",
+                        "artist": final_a,
                         "source": f"Spotify ({sp_name})",
                         "prefer_custom_meta": True,
                     })
@@ -322,21 +387,28 @@ def resolve_batch_input_text(
                             continue
                         e_up = str(e.get("uploader") or e.get("channel") or "")
                         e_dur = int(e.get("duration") or 0)
+                        parsed_t, parsed_a = clean_mv_title(e_title)
+                        # Kiểm tra trùng NGAY cả orig_vid lẫn tên gốc trước khi đổi MV -> Audio
+                        if _is_dup(orig_vid, parsed_t or e_title, parsed_a or e_up):
+                            skipped_existing += 1
+                            continue
                         vid, clean_t, clean_a, was_up = maybe_upgrade_mv_to_audio(
                             orig_vid, e_title, e_up, e_dur, prefer_audio=prefer_audio_over_mv
                         )
                         if was_up:
                             upgraded_mv += 1
-                        if vid in existing:
+                        final_t = clean_t or e_title
+                        final_a = clean_a or e_up
+                        if _is_dup(vid, final_t, final_a):
                             skipped_existing += 1
                             continue
-                        if vid not in seen:
-                            seen.add(vid)
+                        if not _is_seen_in_batch(vid, final_t, final_a):
+                            _mark_seen(vid, final_t, final_a)
                             resolved.append({
                                 "video_id": vid,
                                 "url": f"https://www.youtube.com/watch?v={vid}",
-                                "title": clean_t or e_title,
-                                "artist": clean_a or e_up,
+                                "title": final_t,
+                                "artist": final_a,
                                 "source": "YouTube Playlist",
                                 "prefer_custom_meta": was_up,
                             })
@@ -350,6 +422,9 @@ def resolve_batch_input_text(
             if not orig_vid:
                 errors.append(f"Link không hợp lệ: {line}")
                 continue
+            if orig_vid in existing:
+                skipped_existing += 1
+                continue
             vid, clean_t, clean_a, was_up = orig_vid, "", "", False
             try:
                 oe = requests.get(
@@ -359,44 +434,57 @@ def resolve_batch_input_text(
                 )
                 if oe.ok:
                     od = oe.json()
+                    raw_t = str(od.get("title") or "")
+                    raw_a = str(od.get("author_name") or "")
+                    pt, pa = clean_mv_title(raw_t)
+                    if _is_dup(orig_vid, pt or raw_t, pa or raw_a):
+                        skipped_existing += 1
+                        continue
                     vid, clean_t, clean_a, was_up = maybe_upgrade_mv_to_audio(
-                        orig_vid, str(od.get("title") or ""), str(od.get("author_name") or ""), 0, prefer_audio=prefer_audio_over_mv
+                        orig_vid, raw_t, raw_a, 0, prefer_audio=prefer_audio_over_mv
                     )
                     if was_up:
                         upgraded_mv += 1
             except Exception:
                 pass
-            if vid in existing:
+            final_t = clean_t or vid
+            final_a = clean_a or "YouTube"
+            if _is_dup(vid, final_t, final_a):
                 skipped_existing += 1
                 continue
-            if vid not in seen:
-                seen.add(vid)
+            if not _is_seen_in_batch(vid, final_t, final_a):
+                _mark_seen(vid, final_t, final_a)
                 resolved.append({
                     "video_id": vid,
                     "url": f"https://www.youtube.com/watch?v={vid}",
-                    "title": clean_t or vid,
-                    "artist": clean_a or "YouTube",
+                    "title": final_t,
+                    "artist": final_a,
                     "source": "YouTube Link",
                     "prefer_custom_meta": was_up,
                 })
             continue
 
         # 4) Plain song name
+        if _is_dup("", line, ""):
+            skipped_existing += 1
+            continue
         hit = find_best_official_audio(line, "", target_dur=0, strict=False)
         if not hit:
             errors.append(f"Không tìm thấy bài: {line}")
             continue
         vid = hit["video_id"]
-        if vid in existing:
+        final_t = hit["title"] or line
+        final_a = hit["artist"] or ""
+        if _is_dup(vid, final_t, final_a):
             skipped_existing += 1
             continue
-        if vid not in seen:
-            seen.add(vid)
+        if not _is_seen_in_batch(vid, final_t, final_a):
+            _mark_seen(vid, final_t, final_a)
             resolved.append({
                 "video_id": vid,
                 "url": f"https://www.youtube.com/watch?v={vid}",
-                "title": hit["title"] or line,
-                "artist": hit["artist"] or "",
+                "title": final_t,
+                "artist": final_a,
                 "source": "Tìm kiếm tên bài",
                 "prefer_custom_meta": hit["source"] == "ytmusic",
             })

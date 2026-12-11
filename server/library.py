@@ -92,7 +92,7 @@ def _normalize_search_text(text: str) -> str:
     s = (text or "").lower().replace("đ", "d")
     s = unicodedata.normalize("NFD", s)
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
-    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return re.sub(r"[^a-z0-9\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]+", " ", s).strip()
 
 
 def search_local_library(query: str, limit: int = 5) -> list[dict]:

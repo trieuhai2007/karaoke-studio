@@ -119,7 +119,9 @@ from server.kaggle_runner import (
     trigger_kaggle_gpu_run,
 )
 from server.playlist_import import (
+    build_existing_title_map,
     enqueue_kaggle_batch_items,
+    is_song_duplicate_in_index,
     list_kaggle_batch_queue,
     remove_kaggle_batch_item,
     resolve_batch_input_text,
@@ -186,6 +188,16 @@ _PUBLIC_API_PREFIXES = (
     "/api/healthz",
 )
 _ROOM_GUEST_SAFE_GET = ("/api/library", "/api/search", "/api/explore", "/api/thumb/", "/api/rooms/")
+
+
+@app.middleware("http")
+async def static_no_stale_cache_middleware(request: Request, call_next):
+    """Đảm bảo trình duyệt (đặc biệt Safari/Mobile Remote) luôn kiểm tra bản JS/CSS mới nhất, không bị kẹt cache cũ."""
+    response = await call_next(request)
+    p = request.url.path or ""
+    if p.startswith("/static/") and (p.endswith(".js") or p.endswith(".css")):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
 
 
 @app.middleware("http")
@@ -711,10 +723,36 @@ def serve_home():
 
 # ================= SEARCH & EXPLORE =================
 
+def _load_library_lookup() -> tuple[set[str], dict[str, str], dict[str, set[str]]]:
+    """Trả về (existing_ids, norm_title_to_vid, existing_title_map) cho toàn bộ thư viện hiện có."""
+    existing_ids: set[str] = set()
+    title_to_vid: dict[str, str] = {}
+    songs_meta: list[dict] = []
+    from server.playlist_import import _norm_match
+
+    for d in iter_song_dirs():
+        mf = d / "meta.json"
+        if not mf.exists():
+            continue
+        existing_ids.add(d.name)
+        try:
+            meta = json.loads(mf.read_text(encoding="utf-8"))
+            t = str(meta.get("title") or "")
+            a = str(meta.get("artist") or "")
+            songs_meta.append({"video_id": d.name, "title": t, "artist": a})
+            nt = _norm_match(t)
+            if nt and nt not in title_to_vid:
+                title_to_vid[nt] = d.name
+        except Exception:
+            pass
+    return existing_ids, title_to_vid, build_existing_title_map(songs_meta)
+
+
 @app.get("/api/search")
 def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1, le=20)):
     local_hits = search_local_library(q, limit=min(5, limit))
     seen_ids = {item["video_id"] for item in local_hits}
+    local_tmap = build_existing_title_map(local_hits)
 
     online_hits = []
     try:
@@ -724,11 +762,18 @@ def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1
             raise HTTPException(status_code=500, detail=f"Lỗi tìm kiếm: {e}")
         print(f"[Online Search Warning]: {e}")
 
+    existing_ids, _, all_lib_tmap = _load_library_lookup()
     merged = list(local_hits)
     for item in online_hits:
-        if item["video_id"] in seen_ids:
+        vid = item["video_id"]
+        if vid in seen_ids:
             continue
-        seen_ids.add(item["video_id"])
+        # Loại trùng nếu kết quả online trùng (tên + ca sĩ) với bài đã hiện ở nhóm "📚 Có sẵn" phía trên
+        if is_song_duplicate_in_index(vid, item.get("title", ""), item.get("artist", ""), seen_ids, local_tmap):
+            continue
+        if is_song_duplicate_in_index(vid, item.get("title", ""), item.get("artist", ""), existing_ids, all_lib_tmap):
+            item = {**item, "is_cached": True}
+        seen_ids.add(vid)
         merged.append(item)
         if len(merged) >= limit + len(local_hits):
             break
@@ -757,13 +802,27 @@ _EXPLORE_FALLBACK = {
 }
 
 
+def _annotate_explore_cached(items: list[dict]) -> list[dict]:
+    from server.playlist_import import _norm_match
+    existing_ids, title_to_vid, lib_tmap = _load_library_lookup()
+    out = []
+    for it in items:
+        vid = str(it.get("video_id") or "")
+        t = str(it.get("title") or "")
+        a = str(it.get("artist") or "")
+        is_c = is_song_duplicate_in_index(vid, t, a, existing_ids, lib_tmap)
+        c_vid = vid if vid in existing_ids else (title_to_vid.get(_norm_match(t), "") if is_c else "")
+        out.append({**it, "is_cached": bool(is_c), "cached_video_id": c_vid})
+    return out
+
+
 @app.get("/api/explore")
 def get_explore_feed(category: str = "trending", refresh: bool = False):
     cat = category if category in ("trending", "vpop", "kpop", "pop") else "trending"
     now = time.time()
     cached = _EXPLORE_CACHE.get(cat)
     if not refresh and cached and (now - cached["ts"] < _EXPLORE_TTL):
-        return {"category": cat, "items": cached["items"], "cached": True}
+        return {"category": cat, "items": _annotate_explore_cached(cached["items"]), "cached": True}
 
     items = fetch_explore_audio_tracks(category=cat, limit=16)
 
@@ -778,7 +837,7 @@ def get_explore_feed(category: str = "trending", refresh: bool = False):
         ]
 
     _EXPLORE_CACHE[cat] = {"ts": now, "items": items}
-    return {"category": cat, "items": items, "cached": False}
+    return {"category": cat, "items": _annotate_explore_cached(items), "cached": False}
 
 
 # ================= PROCESS & STATUS =================
@@ -2056,11 +2115,32 @@ def api_get_batch_queue(refresh: bool = False):
 def api_import_batch_queue(req: BatchImportRequest):
     if not (req.text or "").strip():
         raise HTTPException(status_code=400, detail="Vui lòng dán ít nhất 1 link Spotify, Playlist YouTube hoặc tên bài hát.")
-    existing_ids = {d.name for d in iter_song_dirs() if (d / "meta.json").exists()}
+    existing_ids: set[str] = set()
+    existing_songs: list[dict] = []
+    for d in iter_song_dirs():
+        mf = d / "meta.json"
+        if not mf.exists():
+            continue
+        existing_ids.add(d.name)
+        try:
+            meta = json.loads(mf.read_text(encoding="utf-8"))
+            existing_songs.append({"video_id": d.name, "title": meta.get("title", ""), "artist": meta.get("artist", "")})
+        except Exception:
+            pass
+    # Lọc luôn các bài đang nằm sẵn ở trạng thái pending trong hàng chờ Kaggle
+    for q_it in list_kaggle_batch_queue(force_refresh=False):
+        if q_it.get("status") == "pending" and q_it.get("video_id"):
+            existing_ids.add(str(q_it["video_id"]))
+            existing_songs.append({
+                "video_id": str(q_it["video_id"]),
+                "title": q_it.get("title", ""),
+                "artist": q_it.get("artist", ""),
+            })
     resolved = resolve_batch_input_text(
         req.text,
         prefer_audio_over_mv=req.prefer_audio_over_mv,
         existing_ids=existing_ids,
+        existing_songs=existing_songs,
         max_items=120,
     )
     enq = enqueue_kaggle_batch_items(resolved["items"]) if resolved["items"] else {"added": 0, "pending_total": 0, "synced_hf": False}
