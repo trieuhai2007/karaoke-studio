@@ -510,22 +510,32 @@ function _animateVocalMixTo(targetLevel, durationMs) {
 
 function _ensureVocalTrackActive() {
   if (!vocalAudio || !currentSong) return false;
-  if (!vocalAudio.getAttribute("src")) {
-    const fallbackUrl = currentSong.vocals_url || currentSong.original_url || "";
-    if (!fallbackUrl) return false;
-    vocalAudio.src = fallbackUrl;
-    vocalAudio.load();
+  if (!_audioCtx && typeof initAudioGraph === "function") {
+    try { initAudioGraph(); } catch (_) {}
   }
   if (_audioCtx && _audioCtx.state === "suspended") {
     _audioCtx.resume().catch(() => {});
   }
-  const targetTime = Math.max(0, audio.currentTime || 0);
-  if (Math.abs((vocalAudio.currentTime || 0) - targetTime) > 0.08) {
-    try { vocalAudio.currentTime = targetTime; } catch (_) {}
+
+  const syncAndPlay = () => {
+    const targetTime = Math.max(0, audio.currentTime || 0);
+    if (vocalAudio.readyState >= 1 && Math.abs((vocalAudio.currentTime || 0) - targetTime) > 0.08) {
+      try { vocalAudio.currentTime = targetTime; } catch (_) {}
+    }
+    if (!audio.paused && vocalAudio.paused) {
+      vocalAudio.play().catch(() => {});
+    }
+  };
+
+  if (!vocalAudio.getAttribute("src")) {
+    const fallbackUrl = currentSong.vocals_url || currentSong.original_url || "";
+    if (!fallbackUrl) return false;
+    vocalAudio.src = fallbackUrl;
+    vocalAudio.addEventListener("loadedmetadata", syncAndPlay, { once: true });
+    vocalAudio.addEventListener("canplay", syncAndPlay, { once: true });
+    vocalAudio.load();
   }
-  if (!audio.paused && vocalAudio.paused) {
-    vocalAudio.play().catch(() => {});
-  }
+  syncAndPlay();
   return true;
 }
 
@@ -5295,9 +5305,10 @@ function _handleIncomingRoomCommand(cmd) {
       showToast(`📱 ${who}: Bỏ qua nhạc dạo`);
       break;
     case "toggle_vocal": {
-      const curV = typeof vocalLevel === "number" ? vocalLevel : 0;
-      setVocalLevel(curV > 0.05 ? 0 : 0.75);
-      showToast(`📱 ${who}: ${curV > 0.05 ? "Tắt nhắc giọng" : "Bật nhắc giọng"}`);
+      if (currentSong) {
+        triggerGuideVocal3s();
+        showToast(`📱 ${who}: ${guideVocalActive ? "✨ Nhắc giọng (3s)" : "Tắt nhắc giọng"}`);
+      }
       break;
     }
     case "pitch_up":
