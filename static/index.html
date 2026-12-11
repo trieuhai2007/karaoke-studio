@@ -110,6 +110,7 @@
         <button id="btn-menu-shop-inbox" onclick="closeMoreMenu(); openShopInboxModal();">📩 Yêu cầu làm lời chạy chữ</button>
         <button id="btn-menu-wizard" onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
         <button id="btn-menu-sep" onclick="closeMoreMenu(); configureSeparator();" title="Chọn Local Mac GPU hoặc MVSep">☁️ Bộ tách beat</button>
+        <button id="btn-menu-clean-cache" onclick="closeMoreMenu(); openCleanCacheModal();" title="Xóa model cũ, tệp rác & giải phóng MP3 đã sao lưu lên Cloud để máy Mac siêu nhẹ">🧹 Dọn bộ nhớ đệm (Clean Cache)</button>
         <button onclick="closeMoreMenu(); openHealthModal();">🩺 Kiểm tra hệ thống</button>
         <button onclick="closeMoreMenu(); openShortcutsModal();">⌨️ Phím tắt (?)</button>
         <button id="btn-logout-pin" class="danger" onclick="closeMoreMenu(); logoutPinSession();" style="display:none;">🔒 Khóa phòng hát (PIN)</button>
@@ -828,6 +829,47 @@
 
     <div id="guest-pane-queue" class="guest-pane" style="display:none;">
       <div id="guest-queue-list" class="guest-list"></div>
+    </div>
+  </div>
+
+  <!-- Clean Cache Modal (chỉ hiện trên bản máy tính Mac/PC) -->
+  <div id="clean-cache-modal" class="modal-backdrop">
+    <div class="modal-box narrow">
+      <div class="modal-head">
+        <span>🧹 Dọn bộ nhớ đệm (Clean Cache)</span>
+        <button onclick="closeCleanCacheModal()" aria-label="Đóng">✕</button>
+      </div>
+      <div id="clean-cache-summary" style="font-size:13px;color:var(--muted);line-height:1.5;background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:10px;padding:10px 12px;">
+        Đang quét dung lượng bộ nhớ đệm...
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+        <label class="wizard-toggle-row">
+          <input id="cc-opt-models" type="checkbox" checked />
+          <div>
+            <strong>🤖 Xóa model AI cũ không dùng nữa</strong>
+            <div id="cc-desc-models" class="wt-sub">Dọn model MMS_FA cũ & file trùng lặp (giữ nguyên TuneStudio AI & MDX-Net đang dùng).</div>
+          </div>
+        </label>
+        <label class="wizard-toggle-row">
+          <input id="cc-opt-temp" type="checkbox" checked />
+          <div>
+            <strong>🗑 Xóa tệp tạm & bản gốc thừa</strong>
+            <div id="cc-desc-temp" class="wt-sub">Xóa original.mp3 của bài đã tách giọng + tệp tải dở & ảnh xem trước tạm.</div>
+          </div>
+        </label>
+        <label id="cc-row-cloud" class="wizard-toggle-row">
+          <input id="cc-opt-cloud" type="checkbox" />
+          <div>
+            <strong>☁️ Giải phóng MP3 cục bộ (Chế độ Mac siêu nhẹ)</strong>
+            <div id="cc-desc-cloud" class="wt-sub">Chỉ xóa file .mp3 của bài ĐÃ xác nhận có trên Hugging Face (giữ nguyên danh sách & lời hát; bấm hát sẽ tự tải mượt từ Cloud).</div>
+          </div>
+        </label>
+      </div>
+      <div id="clean-cache-result" style="display:none;font-size:12.5px;color:#86efac;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);border-radius:9px;padding:8px 10px;line-height:1.45;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+        <button type="button" onclick="closeCleanCacheModal()">Đóng</button>
+        <button type="button" id="btn-run-clean-cache" class="primary" onclick="runCleanCache()">🧹 Dọn ngay</button>
+      </div>
     </div>
   </div>
 

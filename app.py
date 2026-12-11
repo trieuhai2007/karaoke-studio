@@ -67,6 +67,7 @@ from server.auth import (
 )
 from server.config import (
     AUDIO_EXTS,
+    BASE_DIR,
     CACHE_DIR,
     CLOUD_MODE,
     JobCancelledError,
@@ -1762,6 +1763,242 @@ def cleanup_storage():
         "thumbs_removed": thumbs_count,
         "thumbs_freed_mb": round(thumbs_freed / (1024 * 1024), 1),
         "total_freed_mb": round(total_freed / (1024 * 1024), 1),
+    }
+
+
+class CacheCleanRequest(BaseModel):
+    clean_temp_and_orig: bool = True
+    clean_old_models: bool = True
+    clean_cloud_audio: bool = False
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    for f in path.rglob("*"):
+        if f.is_file():
+            try:
+                total += f.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _collect_cache_stats() -> dict:
+    from server.cloud_sync import is_cloud_sync_enabled
+
+    models_dir = BASE_DIR / "models_cache"
+    songs_bytes = _dir_size_bytes(CACHE_DIR)
+    models_bytes = _dir_size_bytes(models_dir)
+
+    # 1. Model AI cũ không còn dùng (torch_cache MMS_FA ~1.2GB + aligner.onnx thừa)
+    old_models_bytes = 0
+    old_models_items: list[str] = []
+    torch_cache_dir = models_dir / "torch_cache"
+    if torch_cache_dir.exists():
+        sz = _dir_size_bytes(torch_cache_dir)
+        if sz > 0:
+            old_models_bytes += sz
+            old_models_items.append(f"MMS_FA cũ ({round(sz / (1024 * 1024), 1)} MB)")
+    onnx_dup = models_dir / "tunestudio_aligner" / "aligner.onnx"
+    if onnx_dup.exists() and (models_dir / "tunestudio_aligner" / "aligner_fp16.pt").exists():
+        sz = _dir_size_bytes(onnx_dup)
+        old_models_bytes += sz
+        old_models_items.append(f"aligner.onnx thừa ({round(sz / (1024 * 1024), 1)} MB)")
+
+    # 2. Tệp rác tạm + bản original.mp3 thừa + preview thumbs
+    temp_and_orig_bytes = 0
+    temp_and_orig_count = 0
+    cloud_audio_bytes = 0
+    cloud_audio_songs = 0
+    temp_exts = {".wav", ".webm", ".m4a", ".flac", ".part", ".ytdl", ".tmp"}
+
+    for song_dir in iter_song_dirs():
+        has_voc = (song_dir / "vocals.mp3").exists() and (song_dir / "vocals.mp3").stat().st_size > 10_000
+        has_inst = (song_dir / "instrumental.mp3").exists() and (song_dir / "instrumental.mp3").stat().st_size > 10_000
+        if has_voc and has_inst:
+            for orig_name in ("original.mp3", "source.mp3"):
+                fp = song_dir / orig_name
+                if fp.exists():
+                    temp_and_orig_bytes += fp.stat().st_size
+                    temp_and_orig_count += 1
+        song_mp3_bytes = 0
+        for fp in song_dir.iterdir():
+            if not fp.is_file():
+                continue
+            if fp.suffix.lower() in temp_exts:
+                temp_and_orig_bytes += fp.stat().st_size
+                temp_and_orig_count += 1
+            elif fp.name in ("instrumental.mp3", "vocals.mp3", "original.mp3", "source.mp3"):
+                song_mp3_bytes += fp.stat().st_size
+        if song_mp3_bytes > 0 and (song_dir / "meta.json").exists():
+            cloud_audio_bytes += song_mp3_bytes
+            cloud_audio_songs += 1
+
+    if THUMBS_DIR.exists():
+        for f in THUMBS_DIR.iterdir():
+            if f.is_file():
+                temp_and_orig_bytes += f.stat().st_size
+                temp_and_orig_count += 1
+
+    return {
+        "songs_cache_mb": round(songs_bytes / (1024 * 1024), 1),
+        "models_cache_mb": round(models_bytes / (1024 * 1024), 1),
+        "total_mb": round((songs_bytes + models_bytes) / (1024 * 1024), 1),
+        "old_models_mb": round(old_models_bytes / (1024 * 1024), 1),
+        "old_models_items": old_models_items,
+        "temp_and_orig_mb": round(temp_and_orig_bytes / (1024 * 1024), 1),
+        "temp_and_orig_count": temp_and_orig_count,
+        "cloud_audio_mb": round(cloud_audio_bytes / (1024 * 1024), 1),
+        "cloud_audio_songs": cloud_audio_songs,
+        "cloud_enabled": is_cloud_sync_enabled(),
+    }
+
+
+@app.get("/api/cache/stats")
+def api_cache_stats():
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Chỉ hỗ trợ dọn bộ nhớ đệm trên bản cài đặt máy tính.")
+    return {"status": "ok", **_collect_cache_stats()}
+
+
+@app.post("/api/cache/clean")
+def api_cache_clean(req: CacheCleanRequest):
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Chỉ hỗ trợ dọn bộ nhớ đệm trên bản cài đặt máy tính.")
+
+    from server.cloud_sync import _get_hf_api, is_cloud_sync_enabled
+    from server.config import HF_DATASET_REPO
+
+    freed_temp = 0
+    freed_models = 0
+    freed_cloud = 0
+    removed_temp_files = 0
+    removed_model_items: list[str] = []
+    evicted_cloud_songs = 0
+    skipped_unbacked_songs = 0
+
+    active_vids = {
+        vid for vid, st in jobs_status.items()
+        if isinstance(st, dict) and st.get("status") in ("downloading", "separating", "aligning", "queued")
+    }
+
+    # 1. Xóa tệp rác tạm + bản original.mp3 thừa + ảnh preview tạm
+    if req.clean_temp_and_orig:
+        temp_exts = {".wav", ".webm", ".m4a", ".flac", ".part", ".ytdl", ".tmp"}
+        for song_dir in iter_song_dirs():
+            if song_dir.name in active_vids:
+                continue
+            freed_orig = cleanup_redundant_original(song_dir)
+            if freed_orig > 0:
+                freed_temp += freed_orig
+                removed_temp_files += 1
+            for fp in list(song_dir.iterdir()):
+                if fp.is_file() and fp.suffix.lower() in temp_exts:
+                    try:
+                        freed_temp += fp.stat().st_size
+                        fp.unlink()
+                        removed_temp_files += 1
+                    except OSError:
+                        pass
+            # Xóa thư mục rỗng hoàn toàn không có meta & không có nhạc
+            if not any(song_dir.iterdir()):
+                try:
+                    song_dir.rmdir()
+                except OSError:
+                    pass
+        if THUMBS_DIR.exists():
+            for f in list(THUMBS_DIR.iterdir()):
+                if f.is_file():
+                    try:
+                        freed_temp += f.stat().st_size
+                        f.unlink()
+                        removed_temp_files += 1
+                    except OSError:
+                        pass
+
+    # 2. Xóa model AI cũ không còn dùng (MMS_FA torch_cache ~1.2GB + aligner.onnx thừa + unused separator models)
+    if req.clean_old_models:
+        models_dir = BASE_DIR / "models_cache"
+        torch_cache_dir = models_dir / "torch_cache"
+        if torch_cache_dir.exists():
+            sz = _dir_size_bytes(torch_cache_dir)
+            try:
+                shutil.rmtree(torch_cache_dir)
+                freed_models += sz
+                if sz > 0:
+                    removed_model_items.append("torch_cache (MMS_FA cũ)")
+            except OSError:
+                pass
+        onnx_dup = models_dir / "tunestudio_aligner" / "aligner.onnx"
+        if onnx_dup.exists() and (models_dir / "tunestudio_aligner" / "aligner_fp16.pt").exists():
+            try:
+                freed_models += onnx_dup.stat().st_size
+                onnx_dup.unlink()
+                removed_model_items.append("aligner.onnx (bản trùng)")
+            except OSError:
+                pass
+        unused_res = cleanup_unused_models()
+        freed_models += int(unused_res.get("freed_bytes") or 0)
+        removed_model_items.extend(unused_res.get("removed_files") or [])
+
+    # 3. Giải phóng MP3 cục bộ CHỈ cho các bài đã xác nhận sao lưu an toàn trên Hugging Face!
+    if req.clean_cloud_audio:
+        if not is_cloud_sync_enabled():
+            raise HTTPException(status_code=400, detail="Chưa kết nối Hugging Face Cloud Sync nên không thể giải phóng MP3 cục bộ.")
+        try:
+            api = _get_hf_api()
+            repo_files = set(api.list_repo_files(repo_id=HF_DATASET_REPO, repo_type="dataset"))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không thể xác minh danh sách bài trên Hugging Face: {exc}")
+
+        backed_vids = {
+            parts[1]
+            for fpath in repo_files
+            if fpath.startswith("songs_cache/") and fpath.endswith("/instrumental.mp3")
+            for parts in (fpath.split("/"),)
+            if len(parts) == 3
+        }
+
+        for song_dir in iter_song_dirs():
+            vid = song_dir.name
+            if vid in active_vids or not (song_dir / "meta.json").exists():
+                continue
+            if vid not in backed_vids:
+                if any((song_dir / fn).exists() for fn in ("instrumental.mp3", "vocals.mp3", "original.mp3")):
+                    skipped_unbacked_songs += 1
+                continue
+            removed_any = False
+            for fn in ("instrumental.mp3", "vocals.mp3", "original.mp3", "source.mp3"):
+                fp = song_dir / fn
+                if fp.exists():
+                    try:
+                        freed_cloud += fp.stat().st_size
+                        fp.unlink()
+                        removed_any = True
+                    except OSError:
+                        pass
+            if removed_any:
+                evicted_cloud_songs += 1
+
+    total_freed = freed_temp + freed_models + freed_cloud
+    return {
+        "status": "ok",
+        "freed_temp_mb": round(freed_temp / (1024 * 1024), 1),
+        "freed_models_mb": round(freed_models / (1024 * 1024), 1),
+        "freed_cloud_mb": round(freed_cloud / (1024 * 1024), 1),
+        "total_freed_mb": round(total_freed / (1024 * 1024), 1),
+        "removed_temp_files": removed_temp_files,
+        "removed_model_items": removed_model_items,
+        "evicted_cloud_songs": evicted_cloud_songs,
+        "skipped_unbacked_songs": skipped_unbacked_songs,
+        "stats": _collect_cache_stats(),
     }
 
 

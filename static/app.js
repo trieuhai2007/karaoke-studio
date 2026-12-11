@@ -3867,8 +3867,8 @@ function applyCloudModeUI(authInfo) {
   if (btnYtdlp) btnYtdlp.style.display = cloudModeActive ? "none" : "";
   const btnLogout = document.getElementById("btn-logout-pin");
   if (btnLogout) btnLogout.style.display = (cloudModeActive && cloudPinRequired) ? "block" : "none";
-  // Trên bản Web: ẩn toàn bộ mục xử lý tách beat / đồng bộ lời AI (chỉ hiển thị trên App PC)
-  for (const id of ["btn-menu-sep", "btn-menu-wizard", "btn-lib-recover", "sep-client-ai-box", "wizard-client-ai-row", "btn-auto-align", "btn-batch-run-kaggle"]) {
+  // Trên bản Web: ẩn toàn bộ mục xử lý tách beat / đồng bộ lời AI / dọn cache máy cục bộ
+  for (const id of ["btn-menu-sep", "btn-menu-wizard", "btn-menu-clean-cache", "btn-lib-recover", "sep-client-ai-box", "wizard-client-ai-row", "btn-auto-align", "btn-batch-run-kaggle"]) {
     const el = document.getElementById(id);
     if (el) el.style.display = cloudModeActive ? "none" : "";
   }
@@ -5823,6 +5823,109 @@ function mobileNavGo(tab) {
     openQueuePanel(false);
   } else if (tab === "room") {
     openRoomModal();
+  }
+}
+
+// ================= CLEAN CACHE (LOCAL MAC/PC) =================
+
+async function openCleanCacheModal() {
+  if (cloudModeActive) return;
+  const modal = document.getElementById("clean-cache-modal");
+  if (!modal) return;
+  modal.classList.add("open");
+  const resEl = document.getElementById("clean-cache-result");
+  if (resEl) { resEl.style.display = "none"; resEl.textContent = ""; }
+  await refreshCleanCacheStats();
+}
+
+function closeCleanCacheModal() {
+  document.getElementById("clean-cache-modal")?.classList.remove("open");
+}
+
+function _renderCleanCacheStats(d) {
+  const sum = document.getElementById("clean-cache-summary");
+  if (sum) {
+    sum.innerHTML = `
+      <div>💾 <strong>Tổng dung lượng bộ nhớ đệm:</strong> <strong style="color:#fff;">${d.total_mb} MB</strong></div>
+      <div style="margin-top:3px;">🎵 Thư viện nhạc (<code>songs_cache</code>): <strong>${d.songs_cache_mb} MB</strong> &nbsp;•&nbsp; 🤖 Model AI (<code>models_cache</code>): <strong>${d.models_cache_mb} MB</strong></div>
+    `;
+  }
+  const descModels = document.getElementById("cc-desc-models");
+  if (descModels) {
+    descModels.textContent = d.old_models_mb > 0
+      ? `Có thể giải phóng ngay ~${d.old_models_mb} MB (${(d.old_models_items || []).join(", ")}). Giữ nguyên TuneStudio AI & MDX-Net đang dùng.`
+      : "Đã sạch sẽ (0 MB model cũ dư thừa).";
+  }
+  const descTemp = document.getElementById("cc-desc-temp");
+  if (descTemp) {
+    descTemp.textContent = d.temp_and_orig_mb > 0
+      ? `Có ${d.temp_and_orig_count} tệp tạm/bản gốc thừa (~${d.temp_and_orig_mb} MB).`
+      : "Đã sạch sẽ (0 MB tệp tạm/bản gốc thừa).";
+  }
+  const rowCloud = document.getElementById("cc-row-cloud");
+  const optCloud = document.getElementById("cc-opt-cloud");
+  const descCloud = document.getElementById("cc-desc-cloud");
+  if (rowCloud && optCloud && descCloud) {
+    if (!d.cloud_enabled) {
+      optCloud.checked = false;
+      optCloud.disabled = true;
+      descCloud.textContent = "Chưa bật đồng bộ Hugging Face nên tính năng này tạm khóa để bảo vệ bài hát của bạn.";
+    } else {
+      optCloud.disabled = false;
+      descCloud.textContent = d.cloud_audio_songs > 0
+        ? `Hiện có ${d.cloud_audio_songs} bài có MP3 trên máy (~${d.cloud_audio_mb} MB). Chỉ xóa những bài ĐÃ xác nhận sao lưu trên Hugging Face; giữ danh sách & lời, bấm hát sẽ tự tải mượt từ Cloud.`
+        : "Không còn file MP3 cục bộ (đang ở chế độ siêu nhẹ Cloud).";
+    }
+  }
+}
+
+async function refreshCleanCacheStats() {
+  const sum = document.getElementById("clean-cache-summary");
+  if (sum) sum.textContent = "Đang quét dung lượng bộ nhớ đệm...";
+  try {
+    const res = await fetch("/api/cache/stats");
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không đọc được thông tin cache.");
+    _renderCleanCacheStats(d);
+  } catch (err) {
+    if (sum) sum.textContent = `⚠️ ${err.message}`;
+  }
+}
+
+async function runCleanCache() {
+  const clean_old_models = Boolean(document.getElementById("cc-opt-models")?.checked);
+  const clean_temp_and_orig = Boolean(document.getElementById("cc-opt-temp")?.checked);
+  const clean_cloud_audio = Boolean(document.getElementById("cc-opt-cloud")?.checked);
+  if (!clean_old_models && !clean_temp_and_orig && !clean_cloud_audio) {
+    showToast("Hãy chọn ít nhất 1 mục cần dọn nhé!");
+    return;
+  }
+  const btn = document.getElementById("btn-run-clean-cache");
+  const resEl = document.getElementById("clean-cache-result");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang dọn..."; }
+  try {
+    const res = await fetch("/api/cache/clean", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clean_old_models, clean_temp_and_orig, clean_cloud_audio }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Dọn bộ nhớ đệm thất bại.");
+    if (d.stats) _renderCleanCacheStats(d.stats);
+    const parts = [];
+    if (d.freed_models_mb > 0) parts.push(`Model cũ: -${d.freed_models_mb} MB`);
+    if (d.freed_temp_mb > 0) parts.push(`Tệp tạm: -${d.freed_temp_mb} MB`);
+    if (d.evicted_cloud_songs > 0) parts.push(`MP3 đã sao lưu Cloud: -${d.freed_cloud_mb} MB (${d.evicted_cloud_songs} bài)`);
+    const skipNote = d.skipped_unbacked_songs > 0 ? ` (giữ lại an toàn ${d.skipped_unbacked_songs} bài chưa đồng bộ Cloud)` : "";
+    const msg = d.total_freed_mb > 0
+      ? `✅ Đã giải phóng ${d.total_freed_mb} MB! ${parts.join(" • ")}${skipNote}`
+      : `✅ Bộ nhớ đệm vốn đã gọn sạch rồi!${skipNote}`;
+    if (resEl) { resEl.style.display = "block"; resEl.textContent = msg; }
+    showToast(msg);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🧹 Dọn ngay"; }
   }
 }
 
