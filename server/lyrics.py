@@ -80,8 +80,126 @@ def _find_ttml_in_json(obj) -> str:
     return ""
 
 
+def _yaml_ms(item: dict, keys: tuple[str, ...]) -> float | None:
+    for k in keys:
+        if k in item and item[k] is not None:
+            try:
+                v = float(item[k])
+                # Nếu key không chứa 'ms' và giá trị nhỏ hơn 1000 -> đang ở đơn vị giây
+                if "ms" not in k.lower() and v < 1000.0:
+                    return v * 1000.0
+                return v
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def yaml_lyrics_to_ttml(text: str) -> str:
+    """Chuyển đổi định dạng lời bài hát YAML (word-by-word hoặc line-by-line có start_ms/end_ms) sang AMLL TTML chuẩn."""
+    if not text:
+        return ""
+    s = text.lstrip("\ufeff").strip()
+    if not s or "lines:" not in s or ("start_ms:" not in s and "startTime" not in s and "start:" not in s):
+        return ""
+    try:
+        import yaml
+        doc = yaml.safe_load(s)
+    except Exception:
+        return ""
+    if not isinstance(doc, dict) or not isinstance(doc.get("lines"), list):
+        return ""
+
+    raw_lines = [ln for ln in doc["lines"] if isinstance(ln, dict)]
+    if not raw_lines:
+        return ""
+
+    from xml.sax.saxutils import escape as xml_escape
+
+    has_any_words = False
+    p_nodes: list[str] = []
+    max_end_ms = 0.0
+
+    for idx, ln in enumerate(raw_lines):
+        line_start = _yaml_ms(ln, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
+        if line_start is None:
+            continue
+        line_end = _yaml_ms(ln, ("end_ms", "endTimeMs", "end_time_ms", "endTime", "end"))
+        if line_end is None:
+            # Suy ra từ dòng kế tiếp hoặc +3s
+            next_start = None
+            for nxt in raw_lines[idx + 1 :]:
+                ns = _yaml_ms(nxt, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
+                if ns is not None and ns > line_start:
+                    next_start = ns
+                    break
+            line_end = min(next_start, line_start + 8000.0) if next_start else (line_start + 3500.0)
+        if line_end <= line_start:
+            line_end = line_start + 400.0
+
+        words = ln.get("words")
+        word_spans: list[str] = []
+        if isinstance(words, list) and words:
+            valid_words = [w for w in words if isinstance(w, dict) and w.get("text") is not None]
+            for wi, w in enumerate(valid_words):
+                w_text = str(w.get("text") or "")
+                if not w_text:
+                    continue
+                wb = _yaml_ms(w, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
+                if wb is None:
+                    wb = line_start
+                we = _yaml_ms(w, ("end_ms", "endTimeMs", "end_time_ms", "endTime", "end"))
+                if we is None:
+                    if wi + 1 < len(valid_words):
+                        nwb = _yaml_ms(valid_words[wi + 1], ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
+                        we = nwb if (nwb is not None and nwb > wb) else line_end
+                    else:
+                        we = line_end
+                if we <= wb:
+                    we = wb + 60.0
+                max_end_ms = max(max_end_ms, we)
+                word_spans.append(
+                    f'<span begin="{_fmt_ttml_time(wb / 1000.0)}" end="{_fmt_ttml_time(we / 1000.0)}">{xml_escape(w_text)}</span>'
+                )
+
+        max_end_ms = max(max_end_ms, line_end)
+        agent = str(ln.get("agent") or ln.get("singer") or "v1").strip() or "v1"
+        if agent not in ("v1", "v2"):
+            agent = "v1"
+
+        if word_spans:
+            has_any_words = True
+            p_nodes.append(
+                f'      <p begin="{_fmt_ttml_time(line_start / 1000.0)}" end="{_fmt_ttml_time(line_end / 1000.0)}" '
+                f'ttm:agent="{agent}" itunes:key="L{len(p_nodes) + 1}">{"".join(word_spans)}</p>'
+            )
+        else:
+            line_text = str(ln.get("text") or "").strip()
+            if not line_text:
+                continue
+            p_nodes.append(
+                f'      <p begin="{_fmt_ttml_time(line_start / 1000.0)}" end="{_fmt_ttml_time(line_end / 1000.0)}" '
+                f'ttm:agent="{agent}" itunes:key="L{len(p_nodes) + 1}">{xml_escape(line_text)}</p>'
+            )
+
+    if not p_nodes:
+        return ""
+
+    meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+    dur_ms = _yaml_ms(meta, ("duration_ms", "durationMs", "duration")) or max_end_ms
+    timing_attr = "Word" if has_any_words else "Line"
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        f'<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" '
+        f'xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="{timing_attr}">\n'
+        '  <head><metadata><ttm:agent type="person" xml:id="v1"/><ttm:agent type="person" xml:id="v2"/></metadata></head>\n'
+        f'  <body dur="{_fmt_ttml_time(dur_ms / 1000.0)}"><div>\n'
+        + "\n".join(p_nodes)
+        + "\n  </div></body>\n</tt>\n"
+    )
+
+
 def extract_ttml_from_input(text: str) -> str:
-    """Chuẩn hóa & trích xuất chuỗi XML TTML (hỗ trợ cả file có BOM hoặc JSON xuất từ Apple Music API)."""
+    """Chuẩn hóa & trích xuất chuỗi XML TTML (hỗ trợ cả file có BOM, JSON Apple Music API, hoặc YAML word-by-word)."""
     if not text:
         return ""
     s = text.lstrip("\ufeff").strip()
@@ -97,6 +215,9 @@ def extract_ttml_from_input(text: str) -> str:
             pass
     if re.search(r"<\s*(?:\?xml|tt\b)", s, re.IGNORECASE):
         return s
+    yaml_ttml = yaml_lyrics_to_ttml(s)
+    if yaml_ttml:
+        return yaml_ttml
     return ""
 
 

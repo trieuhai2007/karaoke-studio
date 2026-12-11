@@ -285,8 +285,8 @@
       </div>
       <div id="refetch-status" style="font-size:12px;color:var(--muted);display:none;"></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <input id="lyrics-file-input" type="file" accept=".ttml,.xml,.lrc,.txt,.json" style="display:none" onchange="handleLyricsFile(event)" />
-        <button onclick="document.getElementById('lyrics-file-input').click()">📂 Chọn file .ttml / .lrc</button>
+        <input id="lyrics-file-input" type="file" accept=".ttml,.xml,.lrc,.txt,.json,.yaml,.yml" style="display:none" onchange="handleLyricsFile(event)" />
+        <button onclick="document.getElementById('lyrics-file-input').click()">📂 Chọn file .ttml / .lrc / .yaml</button>
         <button id="btn-auto-align" class="primary" onclick="autoAlignLyricsAI()" title="Dùng TuneStudio Singing AI (chuyên giọng hát + nhận diện âm tiết) căn lời thành Word-by-Word chuẩn khớp vocals.mp3">✨ Tự đồng bộ từng chữ (AI)</button>
         <button id="btn-tap-sync-toggle" onclick="toggleTapSyncPanel()" title="Vừa nghe nhạc vừa bấm Space / chạm màn hình để gán giờ từng câu siêu nhanh">🥁 Gõ nhịp (Tap-to-Sync)</button>
         <button id="btn-restore-lrc" onclick="restoreOriginalLyrics()" style="display:none;" title="Quay về bản lời LRC gốc trước khi căn bằng AI">↩️ Về lời gốc</button>
