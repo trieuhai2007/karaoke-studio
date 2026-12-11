@@ -59,12 +59,13 @@ def _norm_match_text(text: str) -> str:
 
 
 def _search_youtube_instrumental_raw(query: str, limit: int = 8) -> list[dict]:
-    """Tìm thêm trên YouTube thường (vì nhiều Official Instrumental chỉ đăng lên YouTube, không có ở YT Music)."""
+    """Tìm thêm trên YouTube thường bằng cấu hình sạch (không truyền tv player_client/cookies vào ytsearch)."""
     opts = {
-        **YDL_BASE_OPTS,
+        "quiet": True,
+        "no_warnings": True,
         "extract_flat": True,
         "skip_download": True,
-        "socket_timeout": 8,
+        "socket_timeout": 10,
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -110,11 +111,15 @@ def find_official_instrumental_candidates(
 
     clean_artist = ""
     if artist and artist.strip().lower() not in ("youtube", "youtube music", "unknown", "imported", "imported / local"):
-        clean_artist = artist.strip()
+        clean_artist = re.sub(r"(?i)\s*-\s*topic$", "", artist.strip()).strip()
+        clean_artist = re.sub(r"(?i)\b(official|vevo|channel)\b", "", clean_artist).strip(" -_|")
+    primary_artist = re.split(r"(?i)\s*(?:,|&|feat\.?|ft\.?|x\s+)\s*", clean_artist)[0].strip() if clean_artist else ""
     base_artist = _norm_match_text(clean_artist)
 
-    ytm_query = f"{title} {clean_artist} instrumental".strip()
-    yt_query = f"{title} {clean_artist} official instrumental".strip()
+    clean_t_q = re.sub(r"[\(\[].*?[\)\]]", "", title or "").strip() or title
+    ytm_query = f"{clean_t_q} {primary_artist} instrumental".strip()
+    yt_query = f"{clean_t_q} {primary_artist} official instrumental".strip()
+    yt_query_2 = f"{clean_t_q} {primary_artist} instrumental".strip()
 
     raw_pool: list[dict] = []
     seen: set[str] = set()
@@ -123,6 +128,12 @@ def find_official_instrumental_candidates(
         _search_youtube_instrumental_raw(yt_query, limit=8),
     ):
         for it in src_list:
+            vid = it.get("video_id") or ""
+            if vid and vid != exclude_video_id and vid not in seen:
+                seen.add(vid)
+                raw_pool.append(it)
+    if len(raw_pool) < 6:
+        for it in _search_youtube_instrumental_raw(yt_query_2, limit=6):
             vid = it.get("video_id") or ""
             if vid and vid != exclude_video_id and vid not in seen:
                 seen.add(vid)
@@ -148,8 +159,8 @@ def find_official_instrumental_candidates(
         if _INST_BAD_CHANNEL_RE.search(cand_artist_raw):
             continue
 
-        # 2. Thời lượng lệch <= 8 giây (phần im lặng đầu bài sẽ được kiểm chứng & tự căn bằng STFT!)
-        if duration_sec > 0 and cand_dur > 0 and abs(cand_dur - duration_sec) > 8:
+        # 2. Thời lượng lệch <= 18 giây (phần im lặng/intro đầu bài sẽ được kiểm chứng & tự căn bằng STFT!)
+        if duration_sec > 0 and cand_dur > 0 and abs(cand_dur - duration_sec) > 18:
             continue
 
         # 3. Kiểm tra khớp tên bài hát gốc
