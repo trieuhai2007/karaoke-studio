@@ -1136,6 +1136,13 @@ def align_song_core(
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
     if len(sys.argv) < 4:
         print("Usage: python -m server.align_worker <audio_path> <lyrics_in> <ttml_out> [models_or_torch_cache_dir]", file=sys.stderr)
         return 2
@@ -1152,9 +1159,16 @@ def main() -> int:
     models_cache_dir.mkdir(parents=True, exist_ok=True)
 
     cur_path = os.environ.get("PATH", "")
-    extra_bins = [p for p in ("/opt/homebrew/bin", "/usr/local/bin") if p not in cur_path.split(":")]
-    if extra_bins:
-        os.environ["PATH"] = ":".join(extra_bins) + (":" + cur_path if cur_path else "")
+    path_parts = cur_path.split(os.pathsep) if cur_path else []
+    if os.name != "nt":
+        extra_bins = [p for p in ("/opt/homebrew/bin", "/usr/local/bin") if p not in path_parts]
+        if extra_bins:
+            os.environ["PATH"] = os.pathsep.join(extra_bins + path_parts)
+    else:
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        win_bins = [p for p in (r"C:\ffmpeg\bin", os.path.join(local_app, r"Microsoft\WinGet\Links") if local_app else "") if p and os.path.isdir(p) and p not in path_parts]
+        if win_bins:
+            os.environ["PATH"] = os.pathsep.join(win_bins + path_parts)
 
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 

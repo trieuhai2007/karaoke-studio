@@ -2279,7 +2279,12 @@ def shutdown_server():
 
     def kill_soon():
         time.sleep(0.5)
-        os.kill(os.getpid(), signal.SIGTERM)
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        except Exception:
+            pass
+        time.sleep(0.35)
+        os._exit(0)
 
     threading.Thread(target=kill_soon, daemon=True).start()
     return {"status": "shutting_down", "message": "Server đang tắt..."}

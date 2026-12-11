@@ -3,7 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import select
+import queue
 import subprocess
 import sys
 import tempfile
@@ -76,6 +76,7 @@ def align_song_lyrics_sync(song_dir: Path, video_id: str, lyrics_text: str) -> s
             env = os.environ.copy()
             env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
             env["PYTHONUNBUFFERED"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
 
             cmd = [
                 sys.executable,
@@ -92,33 +93,51 @@ def align_song_lyrics_sync(song_dir: Path, video_id: str, lyrics_text: str) -> s
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 bufsize=1,
                 env=env,
             )
 
             last_lines: list[str] = []
             assert proc.stdout is not None
-            fd = proc.stdout.fileno()
-            while True:
-                ready, _, _ = select.select([fd], [], [], 0.5)
-                if ready:
-                    line = proc.stdout.readline()
-                    if not line:
-                        if proc.poll() is not None:
-                            break
-                        continue
-                    clean = line.strip()
-                    if not clean:
-                        continue
-                    last_lines.append(clean)
-                    if len(last_lines) > 20:
-                        last_lines.pop(0)
-                    if clean.startswith("PROGRESS:"):
-                        msg = clean[len("PROGRESS:"):].strip()
-                        _set_align_status(video_id, {"status": "aligning", "message": f"✨ {msg}"})
-                elif proc.poll() is not None:
-                    break
+            line_q: queue.Queue[str | None] = queue.Queue()
 
+            def _reader() -> None:
+                try:
+                    for raw_ln in proc.stdout:
+                        line_q.put(raw_ln)
+                finally:
+                    line_q.put(None)
+
+            t_read = threading.Thread(target=_reader, daemon=True)
+            t_read.start()
+
+            eof_seen = False
+            while True:
+                try:
+                    line = line_q.get(timeout=0.5)
+                except queue.Empty:
+                    if eof_seen or proc.poll() is not None:
+                        if line_q.empty():
+                            break
+                    continue
+                if line is None:
+                    eof_seen = True
+                    if proc.poll() is not None:
+                        break
+                    continue
+                clean = line.strip()
+                if not clean:
+                    continue
+                last_lines.append(clean)
+                if len(last_lines) > 20:
+                    last_lines.pop(0)
+                if clean.startswith("PROGRESS:"):
+                    msg = clean[len("PROGRESS:"):].strip()
+                    _set_align_status(video_id, {"status": "aligning", "message": f"✨ {msg}"})
+
+            t_read.join(timeout=2)
             rc = proc.wait()
             if rc != 0:
                 err_tail = " | ".join(last_lines[-3:]) if last_lines else f"exit code {rc}"

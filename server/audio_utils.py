@@ -16,11 +16,32 @@ from server.separator import get_local_ai_status, load_sep_config
 
 
 def find_ffmpeg() -> str | None:
-    """Tìm đường dẫn ffmpeg đáng tin cậy trên macOS (Homebrew Apple Silicon/Intel & PATH)."""
-    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+    """Tìm đường dẫn ffmpeg đáng tin cậy trên macOS, Linux và Windows."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        prog_data = os.environ.get("ProgramData", "")
+        user_prof = os.environ.get("USERPROFILE", "")
+        win_candidates = [
+            r"C:\ffmpeg\bin\ffmpeg.exe",
+            r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+            os.path.join(local_app, r"Microsoft\WinGet\Links\ffmpeg.exe") if local_app else "",
+            os.path.join(local_app, r"Programs\ffmpeg\bin\ffmpeg.exe") if local_app else "",
+            os.path.join(prog_data, r"chocolatey\bin\ffmpeg.exe") if prog_data else "",
+            os.path.join(user_prof, r"scoop\shims\ffmpeg.exe") if user_prof else "",
+        ]
+        for candidate in win_candidates:
+            if candidate and os.path.isfile(candidate):
+                return candidate
+        return None
+
+    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg", "/snap/bin/ffmpeg"):
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-    return shutil.which("ffmpeg")
+    return None
 
 
 def normalize_audio_loudness(

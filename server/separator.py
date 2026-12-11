@@ -6,8 +6,8 @@ import io
 import json
 import os
 import platform
+import queue
 import re
-import select
 import shutil
 import subprocess
 import sys
@@ -189,11 +189,22 @@ def save_sep_config(
     return load_sep_config()
 
 
+def _has_nvidia_gpu() -> bool:
+    if sys.platform == "darwin":
+        return False
+    return bool(shutil.which("nvidia-smi"))
+
+
 def get_local_ai_status() -> dict:
     installed = importlib.util.find_spec("audio_separator") is not None
     arch = platform.machine().lower()
     is_apple_silicon = sys.platform == "darwin" and ("arm" in arch or "aarch64" in arch)
-    device = "Apple Silicon GPU (MPS + CoreML)" if is_apple_silicon else "CPU / ONNX"
+    if _has_nvidia_gpu():
+        device = "NVIDIA CUDA GPU (Windows/Linux)"
+    elif is_apple_silicon:
+        device = "Apple Silicon GPU (MPS + CoreML)"
+    else:
+        device = "CPU / ONNX"
 
     downloaded = [
         m["id"] for m in LOCAL_MODELS if (MODELS_DIR / m["id"]).exists()
@@ -244,22 +255,27 @@ def cleanup_unused_models() -> dict:
 
 
 def start_local_ai_install() -> dict:
+    has_nv = _has_nvidia_gpu()
+    hw_hint = "NVIDIA CUDA GPU" if has_nv else ("Apple Silicon MPS" if sys.platform == "darwin" else "CPU / ONNX")
     with _local_install_lock:
         if _local_install_state["installing"]:
             return {"status": "installing", "message": _local_install_state["message"]}
         _local_install_state["installing"] = True
         _local_install_state["status"] = "installing"
-        _local_install_state["message"] = "Đang cài audio-separator & PyTorch (hỗ trợ Apple Silicon MPS)..."
+        _local_install_state["message"] = f"Đang cài audio-separator & PyTorch (hỗ trợ {hw_hint})..."
         _local_install_state["log"] = ""
 
     def _run_pip() -> None:
         try:
-            cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "audio-separator[cpu]", "audioread", "torchaudio"]
+            sep_pkg = "audio-separator[gpu]" if has_nv else "audio-separator[cpu]"
+            cmd = [sys.executable, "-m", "pip", "install", "--upgrade", sep_pkg, "audioread", "torchaudio", "librosa", "onnx"]
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 bufsize=1,
             )
             lines: list[str] = []
@@ -724,12 +740,15 @@ def separate_via_local(song_dir: Path, video_id: str, model_name: str) -> None:
         chosen_model,
         str(MODELS_DIR),
     ]
+    env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.Popen(
         cmd,
         cwd=str(BASE_DIR),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
         env=env,
     )
@@ -739,38 +758,54 @@ def separate_via_local(song_dir: Path, video_id: str, model_name: str) -> None:
 
     try:
         assert proc.stdout is not None
-        fd = proc.stdout.fileno()
+        line_q: queue.Queue[str | None] = queue.Queue()
+
+        def _reader() -> None:
+            try:
+                for raw_ln in proc.stdout:
+                    line_q.put(raw_ln)
+            finally:
+                line_q.put(None)
+
+        t_read = threading.Thread(target=_reader, daemon=True)
+        t_read.start()
+
+        eof_seen = False
         while True:
             check_cancelled(video_id)
-            ready, _, _ = select.select([fd], [], [], 0.5)
-            if ready:
-                line = proc.stdout.readline()
-                if not line:
-                    if proc.poll() is not None:
+            try:
+                line = line_q.get(timeout=0.5)
+            except queue.Empty:
+                if eof_seen or proc.poll() is not None:
+                    if line_q.empty():
                         break
-                    continue
-                clean = line.strip()
-                if not clean:
-                    continue
-                last_lines.append(clean)
-                if len(last_lines) > 20:
-                    last_lines.pop(0)
-                if clean.startswith("PROGRESS:"):
-                    msg = clean[len("PROGRESS:"):].strip()
-                    jobs_status[video_id] = {"status": "separating", "engine": "local", "message": f"⚡ Local AI: {msg}"}
-                else:
-                    m_pct = pct_re.search(clean)
-                    if m_pct:
-                        pct = int(m_pct.group(1))
-                        jobs_status[video_id] = {
-                            "status": "separating",
-                            "engine": "local",
-                            "message": f"⚡ Local AI đang tách beat ({pct}%)...",
-                            "queue": {"status": "processing", "detail": f"Model: {chosen_model} ({pct}%)"},
-                        }
-            elif proc.poll() is not None:
-                break
+                continue
+            if line is None:
+                eof_seen = True
+                if proc.poll() is not None:
+                    break
+                continue
+            clean = line.strip()
+            if not clean:
+                continue
+            last_lines.append(clean)
+            if len(last_lines) > 20:
+                last_lines.pop(0)
+            if clean.startswith("PROGRESS:"):
+                msg = clean[len("PROGRESS:"):].strip()
+                jobs_status[video_id] = {"status": "separating", "engine": "local", "message": f"⚡ Local AI: {msg}"}
+            else:
+                m_pct = pct_re.search(clean)
+                if m_pct:
+                    pct = int(m_pct.group(1))
+                    jobs_status[video_id] = {
+                        "status": "separating",
+                        "engine": "local",
+                        "message": f"⚡ Local AI đang tách beat ({pct}%)...",
+                        "queue": {"status": "processing", "detail": f"Model: {chosen_model} ({pct}%)"},
+                    }
 
+        t_read.join(timeout=2)
         rc = proc.wait()
         if rc != 0:
             err_tail = " | ".join(last_lines[-3:]) if last_lines else f"exit code {rc}"
