@@ -6746,7 +6746,7 @@ function _drawRapEditorDraft() {
   const cntEl = document.getElementById("rap-editor-count");
   if (cntEl) {
     const mode = currentSong?.rap_meta?.mode || "";
-    const tag = mode === "manual" ? "thủ công" : (mode === "audio+lyrics" ? "AI âm học+lời" : (mode === "lyrics_only" ? "lời" : ""));
+    const tag = mode === "manual" ? "thủ công" : ((mode === "vocal_melody_v2" || mode === "audio+lyrics") ? "AI giai điệu vocal" : (mode ? "lời" : ""));
     cntEl.textContent = _rapEditorDraft.length
       ? `(${_rapEditorDraft.length} đoạn${tag ? " • " + tag : ""})`
       : "(chưa có đoạn Rap)";

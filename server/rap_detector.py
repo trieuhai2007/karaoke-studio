@@ -1,13 +1,17 @@
-"""Bộ phát hiện đoạn Rap đa phương thức (Multimodal Rap Section Detector).
+"""Bộ phát hiện đoạn Rap v2 — Tập trung vào Độ Giai Điệu & Sóng Hài Giọng Hát (Vocal Melodicity & Harmonicity).
 
-Kết hợp 3 tầng tín hiệu:
-  1. Âm học trên track `vocals.mp3` (librosa.yin): tỷ lệ giữ nốt ngân >= 140ms, độ ổn định cao độ F0,
-     độ phẳng phổ phụ âm — đặc trưng vật lý phân biệt hát ngân nốt vs rap nhả chữ.
-  2. Nhịp chữ & cấu trúc từ TTML/LRC (đã loại bỏ lời bè x-bg và ad-lib trong ngoặc):
-     tốc độ âm tiết/giây theo ngôn ngữ (Việt/Anh/Hàn/Nhật/Trung), độ dài âm tiết trung vị,
-     tỷ lệ từ ngân dài, và mật độ gieo vần cuối câu.
-  3. Làm mượt theo chuỗi câu (3-line smoothing + hysteresis + lọc cụm >= 3 câu & >= 7 giây)
-     để bám chuẩn biên câu lời và không báo nhầm trên nhạc Ballad.
+Nguyên lý cốt lõi (không phụ thuộc tốc độ nhanh hay chậm của bài hát):
+  1. Sóng hài giọng hát (Autocorrelation Harmonicity — FFT vectorized, nhanh gấp ~10x YIN):
+     - Giọng HÁT ngân vang có sóng hài tuần hoàn cực rõ: `harm ~ 0.86–0.95`, `hi_harm (>=0.78) ~ 0.72–0.95`.
+     - Giọng ĐỌC / RAP giàu phụ âm bật hơi & ngắt chữ: `harm ~ 0.65–0.82`, `hi_harm ~ 0.25–0.60`.
+  2. Tỷ lệ giữ nốt giai điệu (`tonal_hold >= 160ms` với `harm >= 0.70` & `|Δpitch| < 0.45st`):
+     - Giọng HÁT: `0.42–0.76` (ngân nốt rõ ràng).
+     - Giọng RAP: `0.10–0.28` (nhả âm tiết ngắt nhịp liên tục, hầu như không ngân nốt).
+  3. Biên độ lên xuống giai điệu vĩ mô (`macro_melodic_range`, lọc trung vị 300ms để khử dấu thanh tiếng Việt):
+     - Giọng HÁT lên xuống theo cung bậc nốt nhạc (`6–18 bán cung`).
+     - Giọng RAP phẳng / hẹp quanh giọng nói (`1.5–5.8 bán cung`), thường hạ quãng giọng (`pitch_shift < -2st`).
+  4. Đồng bộ theo biên câu lời (TTML/LRC, loại bỏ câu bè `x-bg`, vocal chop & điệp khúc lặp) để
+     cắt mốc bắt đầu/kết thúc chuẩn theo câu và không cắt ngang nửa chữ.
 """
 from __future__ import annotations
 
@@ -17,6 +21,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+from scipy.ndimage import median_filter
 
 _TTML_NS = "http://www.w3.org/ns/ttml"
 _TTM_NS = "http://www.w3.org/ns/ttml#metadata"
@@ -34,10 +39,15 @@ _META_LINE_RE = re.compile(
     r"[\[(（]?\s*(?:intro|music|instrumental|interlude|outro|nhạc dạo|giang tấu)\s*[\])）]?)$",
     re.IGNORECASE,
 )
+_VOCALIZE_TOKEN_RE = re.compile(
+    r"^(?:oh+|ooh+|ah+|aah+|eh+|uh+|hm+|mm+|la+|na+|da+|ya+|yeah+|hey+|woah+|whoa+|ayy+|ey+|ha+)$",
+    re.IGNORECASE,
+)
 _RAPPER_HINT_RE = re.compile(
-    r"\b(?:feat\.?|ft\.?|cùng với|x\s+|rap|đen|binz|karik|suboi|low g|b ray|bray|tlinh|mck|"
-    r"hieuthuhai|rhymastic|wowy|andree|obito|wxrdie|gducky|datmaniac|bigbang|blackpink|bts|"
-    r"stray kids|xg|eminem|drake|kendrick|nicki|cardi|megan|wiz khalifa|snoop|post malone)\b",
+    r"\b(?:feat\.?|ft\.?|cùng với|rap|đen|binz|karik|suboi|low g|b ray|bray|tlinh|mck|"
+    r"hieuthuhai|rhymastic|wowy|andree|obito|wxrdie|gducky|datmaniac|bigdaddy|ricky star|"
+    r"mr\.?a|da lab|bigbang|blackpink|bts|stray kids|xg|eminem|drake|kendrick|nicki|cardi|"
+    r"megan|wiz khalifa|snoop|post malone)\b",
     re.IGNORECASE,
 )
 
@@ -74,7 +84,6 @@ def _count_syllables(text: str) -> int:
         if _VI_DIACRITIC_RE.search(wl):
             latin_syl += 1
         else:
-            # Từ tiếng Việt không dấu thường ngắn (<= 5 ký tự) hoặc tiếng Anh đếm cụm nguyên âm
             vg = _VOWEL_GROUP_RE.findall(wl)
             syl = len(vg) if vg else 1
             if wl.endswith("e") and syl > 1 and not wl.endswith("le"):
@@ -84,32 +93,47 @@ def _count_syllables(text: str) -> int:
 
 
 def _rhyme_key(text: str) -> str:
-    """Rút khóa gieo vần từ âm tiết cuối câu (hỗ trợ tiếng Việt, Anh, Hàn)."""
     clean = _PAREN_ADLIB_RE.sub(" ", text or "").strip()
     tokens = re.findall(r"[A-Za-zÀ-ỹ]+|[\uac00-\ud7a3]", clean)
     if not tokens:
         return ""
     last = tokens[-1]
     if "\uac00" <= last <= "\ud7a3":
-        # Hangul: lấy nguyên âm giữa + phụ âm cuối
         code = ord(last) - 0xAC00
         vowel = (code % (21 * 28)) // 28
         coda = code % 28
         return f"kr_{vowel}_{coda}"
-    # Tiếng Việt / Anh: bỏ thanh điệu, lấy phần vần từ nguyên âm cuối trở đi
     plain = _strip_accents(last)
     m = re.search(r"[aeiouy][a-z]*$", plain)
-    if m:
-        return m.group(0)[-3:]
-    return plain[-2:]
+    return m.group(0)[-3:] if m else plain[-2:]
 
 
 def _clean_main_text(text: str) -> str:
     return re.sub(r"\s+", " ", _PAREN_ADLIB_RE.sub(" ", text or "")).strip()
 
 
+def _is_vocalize_line(text: str) -> bool:
+    tokens = re.findall(r"[A-Za-zÀ-ỹ]+|[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]", text or "")
+    if not tokens:
+        return True
+    non_voc = [t for t in tokens if not _VOCALIZE_TOKEN_RE.match(t)]
+    return len(non_voc) <= 1
+
+
+def _segment_lexical_diversity(seg_lines: list[dict]) -> tuple[float, float]:
+    all_words: list[str] = []
+    norm_lines: list[str] = []
+    for ln in seg_lines:
+        norm = re.sub(r"[^\w\s]", "", ln["text"].lower(), flags=re.UNICODE).strip()
+        norm_lines.append(norm)
+        all_words.extend(re.findall(r"[A-Za-zÀ-ỹ0-9]+|[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]", norm))
+    if not all_words:
+        return 0.0, 0.0
+    return len(set(all_words)) / len(all_words), len(set(norm_lines)) / max(1, len(norm_lines))
+
+
 def parse_lyric_lines_for_rap(ttml: str = "", lrc: str = "") -> list[dict]:
-    """Trích danh sách câu lời chính (đã loại lời bè x-bg và ad-lib) kèm chỉ số nhịp chữ."""
+    """Trích danh sách câu lời chính (đã lọc x-bg & ad-lib) kèm chỉ số câu/âm tiết."""
     lines: list[dict] = []
 
     if ttml and "<p" in ttml:
@@ -122,12 +146,10 @@ def parse_lyric_lines_for_rap(ttml: str = "", lrc: str = "") -> list[dict]:
                     continue
                 agent = p.attrib.get(f"{{{_TTM_NS}}}agent", "")
 
-                # Chỉ lấy span trực tiếp của giọng chính (bỏ x-bg, x-roman, x-translation)
                 main_spans: list[tuple[float, float, str]] = []
                 in_paren = False
                 for child in list(p):
-                    tag = child.tag.split("}")[-1]
-                    if tag != "span":
+                    if child.tag.split("}")[-1] != "span":
                         continue
                     role = child.attrib.get(f"{{{_TTM_NS}}}role", "")
                     if role in ("x-bg", "x-roman", "x-translation"):
@@ -147,16 +169,12 @@ def parse_lyric_lines_for_rap(ttml: str = "", lrc: str = "") -> list[dict]:
                         main_spans.append((sb, se, txt))
 
                 if main_spans:
-                    raw_txt = " ".join(x[2] for x in main_spans)
-                    txt = _clean_main_text(raw_txt)
+                    txt = _clean_main_text(" ".join(x[2] for x in main_spans))
                     line_b = main_spans[0][0]
                     line_e = max(x[1] for x in main_spans)
                     wdurs = [max(0.03, x[1] - x[0]) for x in main_spans]
                 else:
-                    # Fallback cho TTML dòng không có span từng chữ
-                    parts = []
-                    if p.text:
-                        parts.append(p.text)
+                    parts = [p.text or ""]
                     for child in list(p):
                         role = child.attrib.get(f"{{{_TTM_NS}}}role", "")
                         if role not in ("x-bg", "x-roman", "x-translation"):
@@ -164,8 +182,7 @@ def parse_lyric_lines_for_rap(ttml: str = "", lrc: str = "") -> list[dict]:
                         if child.tail:
                             parts.append(child.tail)
                     txt = _clean_main_text("".join(parts))
-                    line_b, line_e = b, e
-                    wdurs = []
+                    line_b, line_e, wdurs = b, e, []
 
                 if not txt or _META_LINE_RE.match(txt):
                     continue
@@ -173,22 +190,16 @@ def parse_lyric_lines_for_rap(ttml: str = "", lrc: str = "") -> list[dict]:
                 if syl < 2:
                     continue
                 dur = max(0.35, line_e - line_b)
-                sps = syl / dur
-                med_wd = float(np.median(wdurs)) if wdurs else (dur / max(1, syl))
-                max_wd = float(max(wdurs)) if wdurs else (dur / max(1, syl))
-                long_ratio = (sum(1 for w in wdurs if w >= 0.55) / len(wdurs)) if wdurs else 0.0
-                short_ratio = (sum(1 for w in wdurs if w <= 0.22) / len(wdurs)) if wdurs else 0.0
                 lines.append({
                     "start": round(line_b, 2),
                     "end": round(line_e, 2),
                     "text": txt,
                     "syllables": syl,
-                    "sps": sps,
+                    "sps": syl / dur,
                     "has_words": bool(wdurs),
-                    "med_wd": med_wd,
-                    "max_wd": max_wd,
-                    "long_ratio": long_ratio,
-                    "short_ratio": short_ratio,
+                    "med_wd": float(np.median(wdurs)) if wdurs else (dur / max(1, syl)),
+                    "max_wd": float(max(wdurs)) if wdurs else (dur / max(1, syl)),
+                    "long_ratio": (sum(1 for w in wdurs if w >= 0.55) / len(wdurs)) if wdurs else 0.0,
                     "agent": agent,
                     "rhyme": _rhyme_key(txt),
                 })
@@ -215,18 +226,14 @@ def parse_lyric_lines_for_rap(ttml: str = "", lrc: str = "") -> list[dict]:
 
         parsed_raw.sort(key=lambda x: x[0])
         for idx, (t0, txt, words) in enumerate(parsed_raw):
-            t1 = parsed_raw[idx + 1][0] if idx + 1 < len(parsed_raw) else (t0 + 4.0)
-            t1 = min(t1, t0 + 10.0)
+            t1 = min((parsed_raw[idx + 1][0] if idx + 1 < len(parsed_raw) else (t0 + 4.0)), t0 + 10.0)
             if t1 <= t0 + 0.3:
                 continue
             syl = _count_syllables(txt)
             if syl < 2:
                 continue
             dur = max(0.35, t1 - t0)
-            wdurs = []
-            if len(words) >= 2:
-                for k in range(len(words) - 1):
-                    wdurs.append(max(0.04, min(2.0, words[k + 1][0] - words[k][0])))
+            wdurs = [max(0.04, min(2.0, words[k + 1][0] - words[k][0])) for k in range(len(words) - 1)] if len(words) >= 2 else []
             lines.append({
                 "start": round(t0, 2),
                 "end": round(t1, 2),
@@ -237,7 +244,6 @@ def parse_lyric_lines_for_rap(ttml: str = "", lrc: str = "") -> list[dict]:
                 "med_wd": float(np.median(wdurs)) if wdurs else (dur / max(1, syl)),
                 "max_wd": float(max(wdurs)) if wdurs else (dur / max(1, syl)),
                 "long_ratio": (sum(1 for w in wdurs if w >= 0.55) / len(wdurs)) if wdurs else 0.0,
-                "short_ratio": (sum(1 for w in wdurs if w <= 0.22) / len(wdurs)) if wdurs else 0.0,
                 "agent": "",
                 "rhyme": _rhyme_key(txt),
             })
@@ -246,115 +252,142 @@ def parse_lyric_lines_for_rap(ttml: str = "", lrc: str = "") -> list[dict]:
     return lines
 
 
-def _extract_vocal_audio_per_line(vocals_path: Path, lines: list[dict]) -> list[dict | None]:
-    """Đo đặc trưng âm học vật lý (giữ nốt >= 140ms, độ ổn định F0, flatness) cho từng câu lời."""
-    if not vocals_path.exists() or not lines:
-        return [None] * len(lines)
+def _autocorr_pitch_and_harmonicity(
+    y: np.ndarray,
+    sr: int = 16000,
+    frame_length: int = 1024,
+    hop_length: int = 320,
+    fmin: float = 70.0,
+    fmax: float = 680.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Tính nhanh F0 và độ sóng hài (normalized autocorrelation peak) bằng FFT (~10x nhanh hơn YIN)."""
+    import librosa
+
+    min_lag = max(2, int(sr / fmax))
+    max_lag = min(frame_length - 2, int(sr / fmin))
+    frames = librosa.util.frame(y, frame_length=frame_length, hop_length=hop_length)
+    frames = frames - np.mean(frames, axis=0, keepdims=True)
+    energy = np.sum(frames * frames, axis=0) + 1e-10
+    n_fft = 2048
+    spec = np.fft.rfft(frames, n=n_fft, axis=0)
+    ac = np.fft.irfft(spec * np.conj(spec), n=n_fft, axis=0)[: max_lag + 1]
+    ac_norm = ac / energy[None, :]
+    sub = ac_norm[min_lag : max_lag + 1]
+    peak_idx = np.argmax(sub, axis=0) + min_lag
+    peak_val = np.clip(np.max(sub, axis=0), 0.0, 1.0)
+    f0 = sr / np.maximum(peak_idx, 1)
+    return f0, peak_val
+
+
+def _extract_vocal_melody_context(vocals_path: Path) -> dict | None:
+    """Trích chuỗi khung âm học toàn bài từ vocals.mp3 (chỉ giải mã 1 lần ~0.15s/bài)."""
+    if not vocals_path.exists():
+        return None
     try:
         import librosa
     except Exception:
-        return [None] * len(lines)
+        return None
 
     try:
         y, sr = librosa.load(str(vocals_path), sr=16000, mono=True)
     except Exception:
-        return [None] * len(lines)
+        return None
+    if y is None or len(y) < sr * 4:
+        return None
 
-    if y is None or len(y) < sr * 3:
-        return [None] * len(lines)
-
-    hop = 320  # 20ms / frame
+    hop = 320  # 20ms
     win = 1024
-    f0 = librosa.yin(y, fmin=65, fmax=750, sr=sr, frame_length=win, hop_length=hop)
+    f0, harm = _autocorr_pitch_and_harmonicity(y, sr=sr, frame_length=win, hop_length=hop)
     rms = librosa.feature.rms(y=y, frame_length=win, hop_length=hop)[0]
-    flat = librosa.feature.spectral_flatness(y=y, n_fft=win, hop_length=hop)[0]
-
-    n_frames = min(len(f0), len(rms), len(flat))
+    n_frames = min(len(f0), len(rms), len(harm))
     f0 = f0[:n_frames]
+    harm = harm[:n_frames]
     rms = rms[:n_frames]
-    flat = flat[:n_frames]
+    semi = 12.0 * np.log2(np.maximum(f0, 1.0) / 220.0)
 
-    semi = 12.0 * np.log2(np.maximum(f0, 1.0) / 440.0)
-    nz_rms = rms[rms > 1e-5]
-    if len(nz_rms) < 20:
-        return [None] * len(lines)
-    rms_thresh = float(np.percentile(nz_rms, 30)) * 0.45
+    nz = rms[rms > 1e-5]
+    if len(nz) < 25:
+        return None
+    rms_thresh = float(np.percentile(nz, 30)) * 0.45
+    active_all = rms > rms_thresh
+    voiced_all = active_all & (harm > 0.58)
+    song_pitch_med = float(np.median(semi[voiced_all])) if voiced_all.sum() > 20 else 0.0
 
-    out: list[dict | None] = []
-    for ln in lines:
-        i0 = max(0, int(ln["start"] * sr / hop))
-        i1 = min(n_frames, int(ln["end"] * sr / hop))
-        if i1 - i0 < 10:
-            out.append(None)
-            continue
-        r = rms[i0:i1]
-        active = r > rms_thresh
-        act_cnt = int(active.sum())
-        if act_cnt < 8:
-            out.append(None)
-            continue
-
-        s = semi[i0:i1]
-        ds = np.abs(np.diff(s))
-        act_pair = active[:-1] & active[1:]
-        pair_cnt = int(act_pair.sum())
-        if pair_cnt < 6:
-            out.append(None)
-            continue
-
-        stable_ratio = float(np.mean(ds[act_pair] < 0.35))
-
-        # Đếm số khung nằm trong nốt giữ cao độ ổn định >= 140ms (7 khung liên tiếp)
-        cur = 0
-        sust_frames = 0
-        for k in range(len(ds)):
-            if act_pair[k] and ds[k] < 0.45:
-                cur += 1
-            else:
-                if cur >= 7:
-                    sust_frames += cur
-                cur = 0
-        if cur >= 7:
-            sust_frames += cur
-        sust_ratio = sust_frames / max(1, act_cnt)
-
-        med_flat = float(np.median(flat[i0:i1][active]))
-        out.append({
-            "sustained_ratio": sust_ratio,
-            "pitch_stability": stable_ratio,
-            "flatness": med_flat,
-        })
-    return out
+    # Chuỗi onset để đo nhịp ngắt chữ (staccato flow)
+    onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop)[:n_frames]
+    return {
+        "sr": sr,
+        "hop": hop,
+        "n_frames": n_frames,
+        "semi": semi,
+        "harm": harm,
+        "rms": rms,
+        "rms_thresh": rms_thresh,
+        "song_pitch_med": song_pitch_med,
+        "onset_env": onset_env,
+    }
 
 
-_VOCALIZE_TOKEN_RE = re.compile(
-    r"^(?:oh+|ooh+|ah+|aah+|eh+|uh+|hm+|mm+|la+|na+|da+|ya+|yeah+|hey+|woah+|whoa+|ayy+|ey+|ha+)$",
-    re.IGNORECASE,
-)
+def _measure_window_melodicity(ctx: dict, t0: float, t1: float) -> dict | None:
+    """Đo độ giai điệu vs thuần đọc trong khoảng [t0, t1] giây."""
+    sr = ctx["sr"]
+    hop = ctx["hop"]
+    i0 = max(0, int(t0 * sr / hop))
+    i1 = min(ctx["n_frames"], int(t1 * sr / hop))
+    if i1 - i0 < 12:
+        return None
 
+    r = ctx["rms"][i0:i1]
+    h = ctx["harm"][i0:i1]
+    s = ctx["semi"][i0:i1]
+    act = r > ctx["rms_thresh"]
+    act_cnt = int(act.sum())
+    if act_cnt < 10:
+        return None
 
-def _is_vocalize_line(text: str) -> bool:
-    tokens = re.findall(r"[A-Za-zÀ-ỹ]+|[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]", text or "")
-    if not tokens:
-        return True
-    non_voc = [t for t in tokens if not _VOCALIZE_TOKEN_RE.match(t)]
-    return len(non_voc) <= 1
+    med_harm = float(np.median(h[act]))
+    hi_harm = float(np.mean(h[act] >= 0.78))
 
+    # Tonal note hold: khung liên tiếp có sóng hài trong (harm >= 0.70) VÀ giữ cao độ (|ds| < 0.45st) >= 160ms (8 khung)
+    ds = np.abs(np.diff(s))
+    good = act[:-1] & act[1:] & (h[:-1] >= 0.70) & (h[1:] >= 0.70) & (ds < 0.45)
+    cur = 0
+    sust = 0
+    for g in good:
+        if g:
+            cur += 1
+        else:
+            if cur >= 8:
+                sust += cur
+            cur = 0
+    if cur >= 8:
+        sust += cur
+    tonal_hold = sust / max(1, act_cnt)
 
-def _segment_lexical_diversity(seg_lines: list[dict]) -> tuple[float, float]:
-    """Trả về (tỷ lệ từ duy nhất, tỷ lệ câu duy nhất) để loại điệp khúc lặp & đoạn vocal chop."""
-    all_words: list[str] = []
-    norm_lines: list[str] = []
-    for ln in seg_lines:
-        txt = ln["text"].lower()
-        norm = re.sub(r"[^\w\s]", "", txt, flags=re.UNICODE).strip()
-        norm_lines.append(norm)
-        all_words.extend(re.findall(r"[A-Za-zÀ-ỹ0-9]+|[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]", norm))
-    if not all_words:
-        return 0.0, 0.0
-    word_div = len(set(all_words)) / len(all_words)
-    line_div = len(set(norm_lines)) / max(1, len(norm_lines))
-    return word_div, line_div
+    # Biên độ giai điệu vĩ mô (lọc trung vị 300ms để bỏ qua thanh điệu ngắn tiếng Việt)
+    voiced = act & (h > 0.58)
+    if int(voiced.sum()) >= 12:
+        k_size = min(15, int(voiced.sum()) | 1)
+        sv = median_filter(s[voiced], size=max(3, k_size))
+        p10, p90 = np.percentile(sv, [10, 90])
+        melodic_range = float(p90 - p10)
+        pitch_shift = float(np.median(sv) - ctx["song_pitch_med"])
+    else:
+        melodic_range = 0.0
+        pitch_shift = 0.0
+
+    # Mật độ ngắt nhịp (onset rate)
+    oe = ctx["onset_env"][i0:i1]
+    onset_mean = float(np.mean(oe)) if len(oe) else 0.0
+
+    return {
+        "med_harm": med_harm,
+        "hi_harm": hi_harm,
+        "tonal_hold": tonal_hold,
+        "melodic_range": melodic_range,
+        "pitch_shift": pitch_shift,
+        "onset_mean": onset_mean,
+    }
 
 
 def _clamp01(x: float) -> float:
@@ -376,101 +409,95 @@ def detect_rap_sections(
     artist: str = "",
     duration: float = 0.0,
 ) -> dict:
-    """Phát hiện các đoạn Rap trong bài hát, trả về dict chuẩn để lưu vào `meta.json`.
-
-    Returns:
-        {
-          "rap_sections": [{"id": "rap_1", "start": 121.0, "end": 133.4, "confidence": 0.88, "lines": 9, "source": "auto"}],
-          "rap_meta": {"mode": "audio+lyrics" | "lyrics_only", "is_full_rap": bool, "rap_ratio": float}
-        }
-    """
+    """Phát hiện đoạn Rap v2 dựa trên Độ Giai Điệu & Sóng Hài Giọng Hát (vocals.mp3) + cấu trúc lời."""
     lines = parse_lyric_lines_for_rap(ttml=ttml, lrc=lrc)
     if len(lines) < 3:
         return {"rap_sections": [], "rap_meta": {"mode": "none", "is_full_rap": False, "rap_ratio": 0.0}}
 
     vocals_path = (Path(song_dir) / "vocals.mp3") if song_dir else Path("/nonexistent")
-    audio_feats = _extract_vocal_audio_per_line(vocals_path, lines)
-    has_audio = sum(1 for a in audio_feats if a is not None) >= max(3, int(len(lines) * 0.35))
+    ctx = _extract_vocal_melody_context(vocals_path)
 
-    # Tỷ lệ gieo vần cuối câu trong cửa sổ lân cận ±2 câu
+    # Tỷ lệ gieo vần lân cận ±2 câu
     rhyme_scores: list[float] = []
     for i, ln in enumerate(lines):
         rk = ln["rhyme"]
         if not rk:
             rhyme_scores.append(0.0)
             continue
-        matches = 0
-        for j in range(max(0, i - 2), min(len(lines), i + 3)):
-            if j != i and lines[j]["rhyme"] == rk:
-                matches += 1
+        matches = sum(1 for j in range(max(0, i - 2), min(len(lines), i + 3)) if j != i and lines[j]["rhyme"] == rk)
         rhyme_scores.append(_clamp01(matches / 2.0))
 
-    # Tốc độ trung vị của cả bài & kiểm tra xem có nhiều agent (v2) không
     med_sps = float(np.median([ln["sps"] for ln in lines]))
-    agents = {ln["agent"] for ln in lines if ln["agent"]}
-    has_multi_agent = len(agents) >= 2
     artist_rap_hint = bool(_RAPPER_HINT_RE.search(f"{title} {artist}"))
+    has_audio = ctx is not None
 
     raw_scores: list[float] = []
+    line_audio: list[dict | None] = []
+
     for i, ln in enumerate(lines):
+        # Với âm học, đo trên cửa sổ ngữ cảnh tối thiểu 3.0s quanh câu để đo được biên độ giai điệu chính xác
+        m = None
+        if ctx is not None:
+            t0 = ln["start"]
+            t1 = ln["end"]
+            if (t1 - t0) < 2.2:
+                pad = (2.2 - (t1 - t0)) * 0.5
+                t0 = max(0.0, t0 - pad)
+                t1 = t1 + pad
+            m = _measure_window_melodicity(ctx, t0, t1)
+        line_audio.append(m)
+
         sps = ln["sps"]
-        af = audio_feats[i] if has_audio else None
+        if m is not None:
+            # --- LÕI CHÍNH: PHÂN BIỆT HÁT CÓ GIAI ĐIỆU vs THUẦN ĐỌC/RAP ---
+            # 1. Độ giữ nốt trong trẻo >= 160ms (hát: 0.42–0.76 ; rap: 0.14–0.26)
+            hold_rap = _lin(0.36 - m["tonal_hold"], 0.0, 0.20)
+            # 2. Tỷ lệ sóng hài cao (hát: 0.72–0.94 ; rap: 0.25–0.62)
+            hih_rap = _lin(0.70 - m["hi_harm"], 0.0, 0.28)
+            harm_rap = _lin(0.86 - m["med_harm"], 0.0, 0.14)
+            # 3. Biên độ giai điệu phẳng/hẹp (hát lên xuống 7–18st ; rap phẳng 1.5–5.5st)
+            flat_melody = _lin(7.0 - m["melodic_range"], 0.0, 4.5)
+            # 4. Hạ quãng về giọng nói (rap thường thấp hơn giọng hát điệp khúc >= 2.5st)
+            low_reg_bonus = _lin(-m["pitch_shift"], 2.0, 8.0)
 
-        # 1. Điểm nhịp chữ + gieo vần (0..1)
-        sps_abs = _lin(sps, 3.3, 5.4)
-        sps_rel = _lin(sps / max(1.5, med_sps), 1.15, 1.65)
-        if ln["has_words"]:
-            wd_fast = _lin(0.24 - ln["med_wd"], 0.0, 0.10)
-            no_hold = _lin(0.68 - ln["max_wd"], 0.0, 0.32) * (1.0 - _lin(ln["long_ratio"], 0.05, 0.25))
-            cadence_score = 0.42 * sps_abs + 0.13 * sps_rel + 0.20 * wd_fast + 0.15 * no_hold + 0.10 * rhyme_scores[i]
-        else:
-            cadence_score = 0.55 * sps_abs + 0.25 * sps_rel + 0.20 * rhyme_scores[i]
+            vocal_rap_score = (
+                0.38 * hold_rap
+                + 0.28 * hih_rap
+                + 0.16 * harm_rap
+                + 0.13 * flat_melody
+                + 0.05 * low_reg_bonus
+            )
 
-        # 2. Điểm ngữ cảnh
-        ctx_bonus = 0.0
-        if has_multi_agent and ln["agent"] == "v2":
-            ctx_bonus += 0.5
-        if artist_rap_hint:
-            ctx_bonus += 0.3
-        ctx_bonus = _clamp01(ctx_bonus)
+            # Tín hiệu phụ từ lời (chỉ chiếm 15% — KHÔNG ép rap phải nhanh hơn bài gốc!)
+            flow_bonus = 0.55 * _lin(sps, 2.8, 5.2) + 0.45 * rhyme_scores[i]
+            score = 0.85 * vocal_rap_score + 0.15 * flow_bonus
 
-        # 3. Hợp nhất với Âm học vocals.mp3 (khi có)
-        if af is not None:
-            sust = af["sustained_ratio"]
-            stab = af["pitch_stability"]
-            flat = af["flatness"]
-            sust_rap = _lin(0.60 - sust, 0.0, 0.30)       # <= 0.30 => 1.0 ; >= 0.60 => 0.0
-            stab_rap = _lin(0.80 - stab, 0.0, 0.26)       # <= 0.54 => 1.0 ; >= 0.80 => 0.0
-            flat_rap = _lin(flat, 0.00025, 0.0012)
-            audio_score = 0.58 * sust_rap + 0.32 * stab_rap + 0.10 * flat_rap
-
-            score = 0.62 * audio_score + 0.33 * cadence_score + 0.05 * ctx_bonus
-
-            # Chặn cứng: giữ nốt hát rõ rệt -> không bao giờ là rap
-            if sust >= 0.64 and stab >= 0.78:
+            # CHẶN CỨNG GIỌNG HÁT CÓ GIAI ĐIỆU RÕ:
+            # - Nếu sóng hài cao như hát chuẩn (hi_harm >= 0.72 & med_harm >= 0.86) -> HÁT (loại Super Shy, Thủy Triều!)
+            if m["hi_harm"] >= 0.71 and m["med_harm"] >= 0.85:
+                score *= 0.22
+            # - Nếu ngân giữ nốt rõ (tonal_hold >= 0.40) -> HÁT
+            if m["tonal_hold"] >= 0.40:
                 score *= 0.25
-            # Câu quá chậm (< 2.5 âm tiết/s) -> hầu như là hát ballad/spoken intro
-            if sps < 2.5:
-                score *= 0.35
-            # Nếu câu vừa nhanh (>= 4.1 sps) vừa không giữ nốt (sust <= 0.45) -> tăng độ tin cậy
-            if sps >= 4.1 and sust <= 0.46 and (not ln["has_words"] or ln["max_wd"] < 0.62):
-                score = min(1.0, score + 0.12)
+            # - Nếu giai điệu bay lên xuống mạnh (>= 8.5 bán cung) -> HÁT (loại đôi mắt kẻ tình si, ballad cao trào!)
+            if m["melodic_range"] >= 8.5:
+                score *= 0.30
         else:
-            # Fallback chỉ có TTML/LRC (bài Official Inst hoặc chưa có vocals.mp3 cục bộ)
-            score = 0.88 * cadence_score + 0.12 * ctx_bonus
-            # Siết chặt để tránh báo nhầm ballad nhanh
-            if sps < 3.9:
-                score *= 0.35
-            if ln["has_words"] and (ln["long_ratio"] > 0.10 or ln["max_wd"] > 0.68):
-                score *= 0.45
-            if not artist_rap_hint and sps < max(4.3, med_sps * 1.38):
-                score *= 0.55
+            # Fallback bảo thủ khi không có vocals.mp3 cục bộ (chỉ bắt các đoạn rap cực rõ ràng để tránh báo nhầm)
+            sps_abs = _lin(sps, 3.8, 5.8)
+            sps_rel = _lin(sps / max(1.5, med_sps), 1.25, 1.75)
+            no_hold = _lin(0.60 - ln["max_wd"], 0.0, 0.28) if ln["has_words"] else 0.5
+            score = 0.45 * sps_abs + 0.25 * sps_rel + 0.15 * no_hold + 0.15 * rhyme_scores[i]
+            if not artist_rap_hint:
+                score *= 0.72
+            if sps < 4.1 or (ln["has_words"] and ln["long_ratio"] > 0.08):
+                score *= 0.30
 
         raw_scores.append(round(_clamp01(score), 4))
 
-    # 4. Làm mượt cửa sổ 3 câu [0.22, 0.56, 0.22] theo trục câu lời (chỉ làm mượt khi 2 câu gần nhau < 4s)
-    smooth_scores: list[float] = []
+    # Làm mượt theo chuỗi 3 câu
     n = len(lines)
+    smooth_scores: list[float] = []
     for i in range(n):
         w_sum = 0.56
         val = 0.56 * raw_scores[i]
@@ -482,40 +509,26 @@ def detect_rap_sections(
             w_sum += 0.22
         smooth_scores.append(val / w_sum)
 
-    # 5. Hysteresis segmentation: seed >= seed_th, mở rộng sang câu kề >= ext_th
-    seed_th = 0.56 if has_audio else 0.59
-    ext_th = 0.39 if has_audio else 0.45
+    # Hysteresis segmentation
+    seed_th = 0.56 if has_audio else 0.62
+    ext_th = 0.40 if has_audio else 0.48
 
     is_rap = [False] * n
     for i in range(n):
         if smooth_scores[i] >= seed_th and not _is_vocalize_line(lines[i]["text"]):
             is_rap[i] = True
-    # Mở rộng 2 chiều tới các câu kế cận đạt ngưỡng mở rộng và sát nhịp (< 2.5s)
     changed = True
     while changed:
         changed = False
         for i in range(n):
             if is_rap[i]:
-                if (
-                    i > 0
-                    and not is_rap[i - 1]
-                    and not _is_vocalize_line(lines[i - 1]["text"])
-                    and (smooth_scores[i - 1] >= ext_th or raw_scores[i - 1] >= seed_th)
-                    and (lines[i]["start"] - lines[i - 1]["end"]) < 2.5
-                ):
-                    is_rap[i - 1] = True
-                    changed = True
-                if (
-                    i + 1 < n
-                    and not is_rap[i + 1]
-                    and not _is_vocalize_line(lines[i + 1]["text"])
-                    and (smooth_scores[i + 1] >= ext_th or raw_scores[i + 1] >= seed_th)
-                    and (lines[i + 1]["start"] - lines[i]["end"]) < 2.5
-                ):
-                    is_rap[i + 1] = True
-                    changed = True
+                for nb in (i - 1, i + 1):
+                    if 0 <= nb < n and not is_rap[nb] and not _is_vocalize_line(lines[nb]["text"]):
+                        gap = (lines[i]["start"] - lines[nb]["end"]) if nb < i else (lines[nb]["start"] - lines[i]["end"])
+                        if gap < 2.8 and (smooth_scores[nb] >= ext_th or raw_scores[nb] >= seed_th):
+                            is_rap[nb] = True
+                            changed = True
 
-    # Gom các đoạn liên tiếp & gộp khoảng hở nhỏ (< 3.5s) giữa 2 đoạn rap
     segments: list[tuple[int, int]] = []
     i = 0
     while i < n:
@@ -533,13 +546,12 @@ def detect_rap_sections(
         if merged:
             prev_i, prev_j = merged[-1]
             gap = lines[seg[0]]["start"] - lines[prev_j]["end"]
-            # Chỉ gộp nếu khoảng hở < 3.5s và không có quá 1 câu hát xen giữa
-            if gap < 3.5 and (seg[0] - prev_j) <= 2:
+            if gap < 3.8 and (seg[0] - prev_j) <= 2:
                 merged[-1] = (prev_i, seg[1])
                 continue
         merged.append(seg)
 
-    # Phát hiện câu điệp khúc (lặp >= 2 lần ở các phần khác nhau của bài) để tránh nhận nhầm chorus nhanh
+    # Đếm lặp câu điệp khúc trên toàn bài
     line_norm_counts: dict[str, int] = {}
     for ln in lines:
         norm = re.sub(r"[^\w\s]", "", ln["text"].lower(), flags=re.UNICODE).strip()
@@ -548,22 +560,29 @@ def detect_rap_sections(
 
     rap_sections: list[dict] = []
     total_rap_sec = 0.0
-    for idx_s, (a, b) in enumerate(merged):
+    for a, b in merged:
         seg_lines = lines[a : b + 1]
         n_lines = len(seg_lines)
         start_sec = float(seg_lines[0]["start"])
         end_sec = float(seg_lines[-1]["end"])
         seg_dur = end_sec - start_sec
         avg_conf = float(np.mean(smooth_scores[a : b + 1]))
-        peak_conf = float(np.max(raw_scores[a : b + 1]))
 
-        # Lọc cụm nhiễu cơ bản
         if not ((n_lines >= 3 and seg_dur >= 7.0) or (n_lines >= 2 and seg_dur >= 6.5 and avg_conf >= 0.72)):
             continue
-        if peak_conf < (0.60 if has_audio else 0.62):
-            continue
 
-        # Lọc vocal chop ("oh oh oh") và điệp khúc/outro lặp lời nhiều lần
+        # Kiểm định giai điệu CẤP CỤM (segment-level acoustic verification trên toàn cụm [start, end]):
+        # Rất quan trọng: trên cả đoạn 10-30 giây, hát thật sẽ lộ rõ biên độ giai điệu & sóng hài ngân!
+        if ctx is not None:
+            seg_m = _measure_window_melodicity(ctx, start_sec, end_sec)
+            if seg_m is not None:
+                # Nếu cả đoạn giữ sóng hài hát rõ (hi_harm >= 0.67) HOẶC ngân nốt rõ (tonal_hold >= 0.34)
+                # HOẶC giai điệu lên xuống cực rộng (>= 9.5 bán cung mà không phải tụt quãng rap) -> loại!
+                if seg_m["hi_harm"] >= 0.67 or seg_m["tonal_hold"] >= 0.34:
+                    continue
+                if seg_m["melodic_range"] >= 9.5 and seg_m["hi_harm"] >= 0.55:
+                    continue
+
         word_div, line_div = _segment_lexical_diversity(seg_lines)
         if word_div < 0.42 or line_div < 0.60:
             continue
@@ -572,11 +591,6 @@ def detect_rap_sections(
             if line_norm_counts.get(re.sub(r"[^\w\s]", "", ln["text"].lower(), flags=re.UNICODE).strip(), 0) >= 3
         )
         if repeated_elsewhere / max(1, n_lines) >= 0.50:
-            continue
-
-        # Với đoạn độ tin cậy trung bình (< 0.65), yêu cầu tốc độ âm tiết thực sự rõ ràng (>= 3.6 sps)
-        avg_sps = float(np.mean([ln["sps"] for ln in seg_lines]))
-        if avg_conf < 0.64 and avg_sps < 3.6:
             continue
 
         total_rap_sec += seg_dur
@@ -590,7 +604,6 @@ def detect_rap_sections(
             "preview": seg_lines[0]["text"][:48],
         })
 
-    # Tính tỷ lệ rap trên tổng thời lượng có lời để nhận diện bài Full-Rap
     total_lyric_sec = sum(max(0.5, ln["end"] - ln["start"]) for ln in lines)
     rap_ratio = round(min(1.0, total_rap_sec / max(10.0, total_lyric_sec)), 3)
     is_full_rap = rap_ratio >= 0.68
@@ -598,7 +611,7 @@ def detect_rap_sections(
     return {
         "rap_sections": rap_sections,
         "rap_meta": {
-            "mode": "audio+lyrics" if has_audio else "lyrics_only",
+            "mode": "vocal_melody_v2" if has_audio else "lyrics_conservative_v2",
             "is_full_rap": is_full_rap,
             "rap_ratio": rap_ratio,
         },
