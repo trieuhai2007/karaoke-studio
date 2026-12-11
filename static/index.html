@@ -357,16 +357,14 @@
           <span id="kaggle-status-pill" style="font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.08);color:var(--muted);">Chưa nối</span>
         </div>
         <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
-          Lấy API Token 1 lần tại <strong>kaggle.com → Settings → API → Create New Token</strong> (file <code>kaggle.json</code>). App PC sẽ tự gọi Kaggle GPU chạy ngầm <code>Karaoke_Batch_GPU.ipynb</code> không cần mở trình duyệt!
+          Lấy <strong>API Token mới</strong> 1 lần tại <strong>kaggle.com → Settings → API → Generate New Token</strong> (chuỗi <code>KGAT_...</code>). App PC lưu an toàn tại <code>~/.kaggle/access_token</code> và tự kích hoạt chạy ngầm <code>Karaoke_Batch_GPU.ipynb</code> bằng Bearer Token!
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-          <input id="kaggle-username" class="modal-input" type="text" placeholder="Kaggle Username" />
-          <input id="kaggle-apikey" class="modal-input" type="password" placeholder="API Key (để trống giữ cũ)" />
-        </div>
-        <div style="display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center;">
-          <input id="kaggle-slug" class="modal-input" type="text" placeholder="username/karaoke-studio-gpu-batch" />
-          <button type="button" onclick="document.getElementById('kaggle-json-file').click()" style="padding:7px 9px;font-size:11.5px;" title="Nạp nhanh file kaggle.json vừa tải từ Kaggle">📂 Nạp kaggle.json</button>
-          <input id="kaggle-json-file" type="file" accept=".json" style="display:none" onchange="handleKaggleJsonUpload(event)" />
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <input id="kaggle-apikey" class="modal-input" type="password" placeholder="Dán Kaggle API Token (KGAT_...) — để trống để giữ token cũ" />
+          <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:6px;">
+            <input id="kaggle-username" class="modal-input" type="text" placeholder="Kaggle Username" />
+            <input id="kaggle-slug" class="modal-input" type="text" placeholder="username/karaoke-studio-gpu-batch" />
+          </div>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
           <input id="kaggle-auto-trigger" type="checkbox" style="accent-color:#fb923c;" />

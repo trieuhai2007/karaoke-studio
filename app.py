@@ -1845,6 +1845,7 @@ def api_import_batch_queue(req: BatchImportRequest):
 
 class KaggleConfigRequest(BaseModel):
     username: str = ""
+    api_token: str = ""
     api_key: str = ""
     kernel_slug: str = ""
     auto_trigger: bool | None = None
@@ -1863,7 +1864,7 @@ def api_save_kaggle_config(req: KaggleConfigRequest):
     try:
         cfg = save_kaggle_config(
             username=req.username,
-            api_key=req.api_key,
+            api_token=req.api_token or req.api_key,
             kernel_slug=req.kernel_slug,
             auto_trigger=req.auto_trigger,
             min_batch_size=req.min_batch_size,

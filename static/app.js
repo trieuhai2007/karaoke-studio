@@ -5581,14 +5581,14 @@ async function loadKaggleConfigUI(checkLive = false) {
     const aEl = document.getElementById("kaggle-auto-trigger");
     const mEl = document.getElementById("kaggle-min-batch");
     if (uEl && !uEl.value) uEl.value = cfg.username || "";
-    if (kEl) kEl.placeholder = cfg.has_key ? `Đã lưu (${cfg.key_masked})` : "API Key từ kaggle.json";
+    if (kEl) kEl.placeholder = cfg.has_token ? `Đã lưu (${cfg.token_masked})` : "Dán Kaggle API Token (KGAT_...)";
     if (sEl) sEl.value = cfg.kernel_slug || (cfg.username ? `${cfg.username}/karaoke-studio-gpu-batch` : "");
     if (aEl) aEl.checked = Boolean(cfg.auto_trigger);
     if (mEl) mEl.value = String(cfg.min_batch_size || 3);
 
     if (pill) {
       if (cfg.configured) {
-        pill.textContent = "🟢 Đã nối API";
+        pill.textContent = cfg.auth_mode === "bearer" ? "🟢 Đã nối API Token" : "🟢 Đã nối API (Legacy)";
         pill.style.background = "rgba(16,185,129,0.2)";
         pill.style.color = "#6ee7b7";
       } else {
@@ -5639,7 +5639,7 @@ function handleKaggleJsonUpload(ev) {
 
 async function saveKaggleConfigFromUI() {
   const username = (document.getElementById("kaggle-username")?.value || "").trim();
-  const api_key = (document.getElementById("kaggle-apikey")?.value || "").trim();
+  const api_token = (document.getElementById("kaggle-apikey")?.value || "").trim();
   const kernel_slug = (document.getElementById("kaggle-slug")?.value || "").trim();
   const auto_trigger = Boolean(document.getElementById("kaggle-auto-trigger")?.checked);
   const min_batch_size = Math.max(1, Number(document.getElementById("kaggle-min-batch")?.value || 3));
@@ -5647,13 +5647,13 @@ async function saveKaggleConfigFromUI() {
     const res = await fetch("/api/kaggle-config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, api_key, kernel_slug, auto_trigger, min_batch_size }),
+      body: JSON.stringify({ username, api_token, kernel_slug, auto_trigger, min_batch_size }),
     });
     const d = await res.json();
     if (!res.ok) throw new Error(d.detail || "Không thể lưu cấu hình Kaggle");
     const kEl = document.getElementById("kaggle-apikey");
     if (kEl) kEl.value = "";
-    showToast("✅ Đã lưu cấu hình Kaggle GPU API an toàn!");
+    showToast("✅ Đã lưu Kaggle API Token an toàn (~/.kaggle/access_token)!");
     loadKaggleConfigUI(false);
   } catch (e) {
     showToast("❌ " + e.message);
