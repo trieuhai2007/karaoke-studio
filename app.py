@@ -47,6 +47,7 @@ from server.cloud_sync import (
     delete_song_async,
     ensure_song_audio_local,
     ensure_song_file_local,
+    start_periodic_cloud_sync_loop,
     sync_metadata_async,
     sync_metadata_from_cloud,
     upload_cookies_to_cloud,
@@ -181,9 +182,10 @@ async def cloud_pin_auth_middleware(request: Request, call_next):
 
 @app.on_event("startup")
 def _on_startup_cloud_sync():
-    """Khởi động đồng bộ 2 chiều từ HF Private Dataset & vòng lặp Mac Autopilot (tách bài + làm lời)."""
+    """Khởi động đồng bộ 2 chiều từ HF Private Dataset (lúc mở app + định kỳ mỗi 2 phút) & vòng lặp Mac Autopilot."""
     register_song_processor(process_song_pipeline)
     sync_metadata_async()
+    start_periodic_cloud_sync_loop(interval_sec=120)
     start_shop_autopilot_loop()
 
 
@@ -587,7 +589,7 @@ def process_song_pipeline(
         official_hit: dict | None = None
         sep_info: dict = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            lyrics_future = pool.submit(fetch_lyrics_with_meta, final_title, final_artist, duration)
+            lyrics_future = pool.submit(fetch_lyrics_with_meta, final_title, final_artist, duration, video_id)
             if sep_cfg_now.get("prefer_official_inst", True):
                 official_hit = _try_download_official_instrumental(
                     song_dir, video_id, final_title, final_artist, duration
@@ -900,7 +902,7 @@ def prepare_client_separation(req: ProcessRequest):
         is_word_lrc = False
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            lyrics_future = pool.submit(fetch_lyrics_with_meta, final_title, final_artist, duration)
+            lyrics_future = pool.submit(fetch_lyrics_with_meta, final_title, final_artist, duration, vid)
             if sep_cfg.get("prefer_official_inst", True):
                 official_hit = _try_download_official_instrumental(
                     song_dir, vid, final_title, final_artist, duration
@@ -1350,15 +1352,18 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
     artist = req.artist.strip() or data.get("artist", "")
     duration = int(data.get("duration") or 0)
 
-    found_lrc, source, is_word = fetch_lyrics_with_meta(title, artist, duration)
+    found_lrc, source, is_word = fetch_lyrics_with_meta(title, artist, duration, video_id=vid)
     if not found_lrc:
         raise HTTPException(
             status_code=404,
-            detail=f"Không tìm thấy lời cho '{title}' - '{artist}' trên LyricsPlus, lrc.red và LRCLIB.",
+            detail=f"Không tìm thấy lời cho '{title}' - '{artist}' trên LyricsPlus, BetterLyrics, BiniLyrics, lrc.red, Potato, KuGou, YouTube Music và LRCLIB.",
         )
 
     data["lrc"] = found_lrc
-    data.pop("ttml", None)
+    if is_ttml_content(found_lrc):
+        data["ttml"] = found_lrc
+    else:
+        data.pop("ttml", None)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)

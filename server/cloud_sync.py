@@ -449,6 +449,27 @@ def sync_metadata_async() -> None:
     threading.Thread(target=sync_metadata_from_cloud, daemon=True).start()
 
 
+_periodic_sync_started = False
+
+
+def start_periodic_cloud_sync_loop(interval_sec: int = 120) -> None:
+    """Chạy đồng bộ 2 chiều định kỳ mỗi 2 phút trong nền để máy Mac tự kéo bài mới từ Kaggle/Colab/Web về."""
+    global _periodic_sync_started
+    if _periodic_sync_started or not is_cloud_sync_enabled():
+        return
+    _periodic_sync_started = True
+
+    def _loop() -> None:
+        while True:
+            time.sleep(max(30, int(interval_sec)))
+            try:
+                sync_metadata_from_cloud()
+            except Exception as exc:
+                print(f"[CloudSync Periodic Warning]: {exc}", flush=True)
+
+    threading.Thread(target=_loop, daemon=True, name="cloud-sync-periodic").start()
+
+
 def ensure_song_file_local(video_id: str, filename: str) -> Path | None:
     """Tải theo yêu cầu (on-demand) 1 file của bài hát từ HF Private Dataset nếu chưa có trên đĩa tạm."""
     if filename not in _SYNC_ALLOWED_FILES:

@@ -163,6 +163,7 @@
           <button type="button" onclick="playAllFavorites()" title="Thêm tất cả bài yêu thích vào hàng chờ">▶ Hát tủ</button>
           <button type="button" onclick="auditLibraryMissing()">🔍 Kiểm tra file</button>
           <button type="button" onclick="triggerImportAudio()">📥 Import nhạc</button>
+          <button type="button" id="btn-lib-sync-cloud" onclick="syncLibraryWithCloud()" title="Đồng bộ bài mới từ kho Hugging Face về ngay lập tức">☁️ Đồng bộ</button>
           <button type="button" onclick="recoverIncompleteLibrary()" title="Tự lấy lại tên/ca sĩ thật và tách beat AI cho các bài còn thiếu hoặc chưa tách">🔧 Khôi phục</button>
           <button type="button" onclick="normalizeLibraryAll()">🧹 Chuẩn hoá</button>
           <input id="import-audio-input" type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.webm,.opus" style="display:none" onchange="handleImportAudioFile(event)" />

@@ -1215,7 +1215,10 @@ function returnToHomeStage(showNotice = false, hasPending = false) {
   }
 }
 
-function loadSong(data) {
+function loadSong(data, fromAutoplay = false) {
+  if (!fromAutoplay) {
+    _autoplayConsecutiveCount = 0;
+  }
   stopGuideVocal();
   dismissShopNudge();
   if (window.innerWidth <= 768) {
@@ -2148,12 +2151,42 @@ async function openLibrary(toggleIfOpen = false) {
       playlistsCache = plData.playlists || [];
       playHistoryCache = plData.history || [];
     }
-    const sizeTxt = data.total_size_mb != null ? ` • ${data.total_size_mb} MB` : "";
-    document.getElementById("panel-title").textContent = `📚 Thư viện (${libraryCache.length}${sizeTxt})`;
+    document.getElementById("panel-title").textContent = `📚 Thư viện (${libraryCache.length} bài)`;
     renderPlaylistTabs();
     renderLibraryList(true);
   } catch (e) {
     list.innerHTML = `<div style="padding:12px;color:#fca5a5">Lỗi: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function syncLibraryWithCloud() {
+  const btn = document.getElementById("btn-lib-sync-cloud");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Đang đồng bộ...";
+  }
+  try {
+    const res = await fetch("/api/cloud/sync", { method: "POST" });
+    const d = await res.json();
+    if (d.skipped && d.reason === "already_syncing") {
+      showToast("⏳ Đang đồng bộ với Hugging Face, đợi xíu nhé...");
+    } else if (d.skipped) {
+      showToast("ℹ️ Chưa cấu hình kho Hugging Face (.env).");
+    } else if (d.ok) {
+      const added = d.updated_meta || 0;
+      const rem = d.removed || 0;
+      showToast(`☁️ Đã đồng bộ ${d.songs || 0} bài từ Hugging Face${added ? ` (+${added} cập nhật)` : ""}${rem ? ` (-${rem} đã xóa)` : ""}!`);
+      await openLibrary(false);
+    } else {
+      showToast(`⚠️ Lỗi đồng bộ Cloud: ${d.error || "Không rõ"}`);
+    }
+  } catch (e) {
+    showToast(`⚠️ Lỗi đồng bộ Cloud: ${e.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "☁️ Đồng bộ";
+    }
   }
 }
 
@@ -3864,9 +3897,12 @@ document.addEventListener("visibilitychange", () => {
 // ================= AUTOPLAY THÔNG MINH =================
 let autoplayEnabled = false;
 const _autoplayRecentIds = [];
+let _autoplayConsecutiveCount = 0;
+const CLOUD_AUTOPLAY_MAX = 3;
 
 function applyAutoplayUI(enabled) {
   autoplayEnabled = Boolean(enabled);
+  if (!autoplayEnabled) _autoplayConsecutiveCount = 0;
   const btn = document.getElementById("btn-autoplay");
   if (btn) {
     btn.classList.toggle("active", autoplayEnabled);
@@ -3877,11 +3913,22 @@ function applyAutoplayUI(enabled) {
 function toggleAutoplay() {
   applyAutoplayUI(!autoplayEnabled);
   try { localStorage.setItem("karaoke_autoplay_v1", autoplayEnabled ? "1" : "0"); } catch (_) {}
-  showToast(autoplayEnabled ? "🔁 Đã bật Tự phát tiếp khi hết hàng chờ!" : "🔁 Đã tắt Tự phát tiếp.");
+  showToast(
+    autoplayEnabled
+      ? (cloudModeActive ? "🔁 Đã bật Tự phát tiếp (tối đa 3 bài liên tiếp khi hàng chờ trống)!" : "🔁 Đã bật Tự phát tiếp khi hết hàng chờ!")
+      : "🔁 Đã tắt Tự phát tiếp."
+  );
 }
 
 async function _playAutoplayNext() {
   try {
+    // Chỉ áp dụng giới hạn 3 bài liên tiếp trên bản Web Cloud để tiết kiệm băng thông; máy Mac Local giữ nguyên
+    if (cloudModeActive && _autoplayConsecutiveCount >= CLOUD_AUTOPLAY_MAX) {
+      _autoplayConsecutiveCount = 0;
+      returnToHomeStage(true, false);
+      showToast("🎵 Đã tự phát 3 bài liên tiếp — hãy thêm bài yêu thích vào Hàng chờ để hát tiếp nhé!");
+      return;
+    }
     if (!libraryCache.length) {
       const res = await fetch("/api/library");
       if (res.ok) libraryCache = (await res.json()).songs || [];
@@ -3906,8 +3953,16 @@ async function _playAutoplayNext() {
     const stRes = await fetch(`/api/status/${encodeURIComponent(pick.video_id)}`);
     const st = await stRes.json();
     if (st.data) {
-      showToast(`🔁 Autoplay: đang phát "${st.data.title}"`);
-      loadSong(st.data);
+      if (cloudModeActive) {
+        _autoplayConsecutiveCount += 1;
+        const tail = _autoplayConsecutiveCount >= CLOUD_AUTOPLAY_MAX
+          ? " — hãy thêm bài vào Hàng chờ để hát tiếp nhé!"
+          : "";
+        showToast(`🔁 Autoplay (${_autoplayConsecutiveCount}/${CLOUD_AUTOPLAY_MAX}): đang phát "${st.data.title}"${tail}`);
+      } else {
+        showToast(`🔁 Autoplay: đang phát "${st.data.title}"`);
+      }
+      loadSong(st.data, true);
       return;
     }
   } catch (_) {}
