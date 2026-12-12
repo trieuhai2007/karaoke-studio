@@ -1280,6 +1280,26 @@ async function applyLyricsToPlayer(songData) {
 
   if (romanEnabled) {
     const krJpRe = /[\uAC00-\uD7A3\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]/;
+    const kanaRe = /[\u3040-\u30FF]/;
+    const songHasKana = parsedLines.some((l) => kanaRe.test((l.words || []).map(w => w.word).join("")));
+    const savedRoman = Array.isArray(songData.roman_lines) ? songData.roman_lines : [];
+
+    // 1. Ưu tiên tuyệt đối: áp dụng Romaji chuẩn đã lưu sẵn (Lyrical Nonsense / Thủ công / MeCab) — 0ms độ trễ!
+    if (savedRoman.length > 0) {
+      let romIdx = 0;
+      parsedLines.forEach((l) => {
+        if (l.isBG) return;
+        const fullText = (l.words || []).map(w => w.word).join("").trim();
+        if (!fullText) return;
+        const romVal = (savedRoman[romIdx] || "").trim();
+        romIdx += 1;
+        if (romVal) {
+          l.romanLyric = romVal;
+          (l.words || []).forEach((w) => { w.romanWord = ""; });
+        }
+      });
+    }
+
     const wordRefs = [];
     const lineRefs = [];
 
@@ -1287,16 +1307,17 @@ async function applyLyricsToPlayer(songData) {
       const words = l.words || [];
       const fullText = words.map(w => w.word).join("");
       if (!krJpRe.test(fullText)) return;
+      const hasNativeRoman = Boolean(l.romanLyric) || words.some(w => Boolean(w.romanWord));
+      if (hasNativeRoman) return;
 
-      if (words.length > 1) {
-        const hasNativeRoman = Boolean(l.romanLyric) || words.some(w => Boolean(w.romanWord));
-        if (!hasNativeRoman) {
-          words.forEach((w) => {
-            if (krJpRe.test(w.word)) wordRefs.push(w);
-          });
-        }
-      } else if (!l.romanLyric) {
+      // QUAN TRỌNG: Với tiếng Nhật, LUÔN gửi CẢ CÂU (lineRefs) để MeCab/Cutlet đọc chuẩn ngữ cảnh Kanji & trợ từ (は->wa, へ->e),
+      // tuyệt đối không cắt lẻ từng <span> chữ đơn lẻ (sẽ làm sai Kanji ghép & trợ từ)!
+      if (songHasKana || words.length <= 1) {
         lineRefs.push({ line: l, text: fullText });
+      } else {
+        words.forEach((w) => {
+          if (krJpRe.test(w.word)) wordRefs.push(w);
+        });
       }
     });
 
@@ -1328,7 +1349,10 @@ async function applyLyricsToPlayer(songData) {
         });
         const rData = await rRes.json();
         (rData.romanized || []).forEach((rom, idx) => {
-          if (rom) lineRefs[idx].line.romanLyric = rom;
+          if (rom) {
+            lineRefs[idx].line.romanLyric = rom;
+            (lineRefs[idx].line.words || []).forEach((w) => { w.romanWord = ""; });
+          }
         });
       }
     } catch (_) {}
@@ -3142,6 +3166,7 @@ async function openLyricsModal() {
   }
   _syncLyricsModalAlignUI();
   renderRapEditorList();
+  renderRomanEditorBox();
   document.getElementById("lyrics-modal").classList.add("open");
 
   // Nếu trước đó user tải lại trang khi server vẫn đang căn lời -> nối lại thanh tiến trình ngay
@@ -3307,6 +3332,7 @@ async function restoreOriginalLyrics() {
     if (ta) ta.value = currentSong.lrc || "";
     await applyLyricsToPlayer(currentSong);
     _syncLyricsModalAlignUI();
+    renderRomanEditorBox();
     const st = document.getElementById("refetch-status");
     if (st) {
       st.style.display = "block";
@@ -3363,6 +3389,7 @@ async function refetchLyricsOnline() {
     if (!res.ok) throw new Error(data.detail || "Không tìm thấy lời.");
     currentSong = data.data;
     document.getElementById("lyrics-textarea").value = currentSong.ttml || currentSong.lrc || "";
+    renderRomanEditorBox();
     applyLyricsToPlayer(currentSong);
     st.style.color = "#86efac";
     st.textContent = `✅ Đã tìm thấy từ ${data.source} (${data.is_word ? "Word-by-Word" : "Line-by-Line"}) và áp dụng ngay!`;
@@ -6956,6 +6983,115 @@ async function saveManualRapSections() {
     resetRapAssistForSong(currentSong);
     renderRapEditorList();
     showToast(`✅ Đã lưu ${(currentSong.rap_sections || []).length} đoạn Rap (đồng bộ Cloud)!`);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+// ================= 🔤 CHỈNH PHIÊN ÂM ROMAJI TIẾNG NHẬT =================
+function renderRomanEditorBox() {
+  const box = document.getElementById("roman-editor-box");
+  if (!box || !currentSong) return;
+  const rawLyrics = (currentSong.ttml || currentSong.lrc || "");
+  const isJp = /[\u3040-\u30FF]/.test(rawLyrics) || (Array.isArray(currentSong.roman_lines) && currentSong.roman_lines.length > 0);
+  box.style.display = (!cloudModeActive && isJp) ? "" : "none";
+
+  const lines = Array.isArray(currentSong.roman_lines) ? currentSong.roman_lines : [];
+  const src = currentSong.roman_source || "";
+  const badge = document.getElementById("roman-editor-badge");
+  if (badge) {
+    const srcLabel = src === "lyrical_nonsense"
+      ? "Lyrical Nonsense chuẩn"
+      : src === "manual"
+        ? "Thủ công"
+        : src === "cutlet"
+          ? "MeCab (Cutlet)"
+          : "";
+    badge.textContent = lines.length
+      ? `(${lines.length} dòng${srcLabel ? " • " + srcLabel : ""})`
+      : "(chưa lưu sẵn)";
+  }
+  const linkEl = document.getElementById("roman-source-link");
+  if (linkEl) {
+    if (currentSong.roman_url) {
+      linkEl.href = currentSong.roman_url;
+      linkEl.style.display = "";
+    } else {
+      linkEl.style.display = "none";
+    }
+  }
+  const ta = document.getElementById("roman-textarea");
+  if (ta) ta.value = lines.join("\n");
+}
+
+async function fetchSongRomajiOnline() {
+  if (!currentSong) return;
+  const btn = document.getElementById("btn-roman-online");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang tìm trên Lyrical Nonsense..."; }
+  try {
+    const res = await fetch(`/api/song/${encodeURIComponent(currentSong.video_id)}/romanize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "fetch_online" }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không thể lấy Romaji chuẩn.");
+    currentSong = d.data;
+    renderRomanEditorBox();
+    await applyLyricsToPlayer(currentSong);
+    const pct = Math.round((Number(d.matched_rate) || 0) * 100);
+    if (d.roman_source === "lyrical_nonsense") {
+      showToast(`🌐 Đã lấy Romaji chuẩn từ Lyrical Nonsense (khớp ${pct}% câu)!`);
+    } else {
+      showToast(`🤖 Chưa có trên Lyrical Nonsense — đã tạo bản Romaji MeCab (${d.count || 0} dòng)!`);
+    }
+  } catch (e) {
+    showToast("❌ " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🌐 Lấy Romaji chuẩn (Lyrical Nonsense)"; }
+  }
+}
+
+async function regenerateSongRomajiAuto() {
+  if (!currentSong) return;
+  const btn = document.getElementById("btn-roman-auto");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang tạo..."; }
+  try {
+    const res = await fetch(`/api/song/${encodeURIComponent(currentSong.video_id)}/romanize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "auto" }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Lỗi tạo Romaji bằng MeCab.");
+    currentSong = d.data;
+    renderRomanEditorBox();
+    await applyLyricsToPlayer(currentSong);
+    showToast(`🤖 Đã tạo lại Romaji bằng MeCab (${d.count || 0} dòng)!`);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🤖 Tạo lại (MeCab)"; }
+  }
+}
+
+async function saveManualSongRomaji() {
+  if (!currentSong) return;
+  const ta = document.getElementById("roman-textarea");
+  const raw = (ta?.value || "").replace(/\r\n/g, "\n");
+  const lines = raw.trim() ? raw.split("\n") : [];
+  try {
+    const res = await fetch(`/api/song/${encodeURIComponent(currentSong.video_id)}/romanize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", roman_lines: lines }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Lỗi lưu Romaji.");
+    currentSong = d.data;
+    renderRomanEditorBox();
+    await applyLyricsToPlayer(currentSong);
+    showToast(lines.length ? `✅ Đã lưu ${lines.length} dòng Romaji thủ công & đồng bộ Cloud!` : "🗑️ Đã xóa Romaji lưu sẵn.");
   } catch (e) {
     showToast("❌ " + e.message);
   }

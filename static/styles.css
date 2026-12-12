@@ -2470,6 +2470,12 @@ body.lyric-tv-focus #amll-container .FmKaba_lyricLineWrapper[data-tv-dist="far"]
   border-radius: 10px;
   padding: 8px 10px;
 }
+.roman-editor-box {
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
 .rap-editor-row {
   display: flex;
   align-items: center;

@@ -888,6 +888,13 @@ def _romanize_korean(text: str) -> str:
 
 
 def _romanize_japanese(text: str) -> str:
+    try:
+        from server.jp_romanizer import romanize_japanese_line_cutlet
+        rom = romanize_japanese_line_cutlet(text)
+        if rom:
+            return rom
+    except Exception:
+        pass
     if not _kks:
         return ""
     res = _kks.convert(text)

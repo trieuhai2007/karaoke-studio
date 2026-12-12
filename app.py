@@ -152,6 +152,7 @@ from server.shop_requests import (
     submit_shop_request,
     trigger_shop_requests_processing,
 )
+from server.jp_romanizer import fetch_or_build_japanese_romanization
 from server.ytmusic import (
     fetch_explore_audio_tracks,
     find_official_instrumental_candidates,
@@ -735,6 +736,7 @@ def process_song_pipeline(
             "updated_at": round(time.time(), 3),
         }
         _attach_rap_sections_safe(song_dir, meta_data)
+        _attach_jp_romanization_safe(meta_data)
         meta_file.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
         prefetch_file.unlink(missing_ok=True)
         upload_song_async(video_id, "process")
@@ -1127,6 +1129,7 @@ def prepare_client_separation(req: ProcessRequest):
                 "karaoke_mode": "official_inst",
             }
             _attach_rap_sections_safe(song_dir, meta_data)
+            _attach_jp_romanization_safe(meta_data)
             meta_file.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
             (song_dir / ".prefetch.json").unlink(missing_ok=True)
             upload_song_async(vid, "official")
@@ -1267,6 +1270,7 @@ async def complete_client_separation(
         "separated_by": "client_onnx",
     }
     _attach_rap_sections_safe(song_dir, meta_data)
+    _attach_jp_romanization_safe(meta_data)
     (song_dir / "meta.json").write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
     prep_file.unlink(missing_ok=True)
     (song_dir / ".prefetch.json").unlink(missing_ok=True)
@@ -1543,12 +1547,95 @@ def _attach_rap_sections_safe(song_dir: Path, meta: dict, force: bool = False) -
         print(f"[RapDetector Warning] {song_dir.name}: {e}", flush=True)
 
 
+def _attach_jp_romanization_safe(meta: dict, force: bool = False, try_online: bool = True) -> dict:
+    """Ưu tiên lấy sẵn Romaji tiếng Nhật chuẩn từ Lyrical Nonsense (UtaTime), fallback MeCab (Cutlet).
+    Không ghi đè nếu chủ shop đã chỉnh tay (roman_source == 'manual'), trừ khi force=True."""
+    if not force and meta.get("roman_source") == "manual" and meta.get("roman_lines"):
+        return {
+            "roman_lines": meta.get("roman_lines") or [],
+            "roman_source": "manual",
+            "matched_rate": 1.0,
+            "source_url": "",
+        }
+    try:
+        res = fetch_or_build_japanese_romanization(
+            title=str(meta.get("title") or ""),
+            artist=str(meta.get("artist") or ""),
+            ttml=str(meta.get("ttml") or ""),
+            lrc=str(meta.get("lrc") or ""),
+            try_online=try_online,
+        )
+        lines = res.get("roman_lines") or []
+        if lines:
+            meta["roman_lines"] = lines
+            meta["roman_source"] = res.get("roman_source") or "cutlet"
+            if res.get("source_url"):
+                meta["roman_url"] = res["source_url"]
+            else:
+                meta.pop("roman_url", None)
+        elif force:
+            meta.pop("roman_lines", None)
+            meta.pop("roman_source", None)
+            meta.pop("roman_url", None)
+        return res
+    except Exception as e:
+        print(f"[JPRomanizer Warning] {meta.get('video_id', '')}: {e}", flush=True)
+        return {"roman_lines": [], "roman_source": "", "matched_rate": 0.0, "source_url": ""}
+
+
 class UpdateRapSectionsRequest(BaseModel):
     action: str = "save"  # "save" | "reanalyze"
     rap_sections: list[dict] = []
 
 
+class UpdateSongRomanRequest(BaseModel):
+    action: str = "fetch_online"  # "fetch_online" | "auto" | "save"
+    roman_lines: list[str] = []
+
+
 # ================= LYRICS, OFFSET, ROMANIZE =================
+
+@app.post("/api/song/{video_id}/romanize")
+def update_song_romanization(video_id: str, req: UpdateSongRomanRequest):
+    """Lấy Romaji chính chủ (Lyrical Nonsense), tạo lại bằng MeCab (Cutlet), hoặc lưu Romaji sửa tay."""
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    meta_file = song_dir / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+
+    matched_rate = 0.0
+    if req.action == "save":
+        cleaned = [str(x or "").strip() for x in (req.roman_lines or [])]
+        if any(cleaned):
+            data["roman_lines"] = cleaned
+            data["roman_source"] = "manual"
+            data.pop("roman_url", None)
+            matched_rate = 1.0
+        else:
+            data.pop("roman_lines", None)
+            data.pop("roman_source", None)
+            data.pop("roman_url", None)
+    elif req.action == "auto":
+        res = _attach_jp_romanization_safe(data, force=True, try_online=False)
+        matched_rate = float(res.get("matched_rate") or 0.0)
+    else:
+        res = _attach_jp_romanization_safe(data, force=True, try_online=True)
+        matched_rate = float(res.get("matched_rate") or 0.0)
+
+    data["updated_at"] = round(time.time(), 3)
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    enrich_meta_urls(song_dir, data)
+    upload_song_async(vid, "romanize")
+    return {
+        "status": "ok",
+        "roman_source": data.get("roman_source") or "",
+        "roman_url": data.get("roman_url") or "",
+        "matched_rate": matched_rate,
+        "count": len(data.get("roman_lines") or []),
+        "data": data,
+    }
 
 @app.post("/api/song/{video_id}/rap-sections")
 def update_song_rap_sections(video_id: str, req: UpdateRapSectionsRequest):
@@ -1627,6 +1714,7 @@ def update_lyrics(video_id: str, req: UpdateLyricsRequest):
         data.pop("ttml", None)
 
     _attach_rap_sections_safe(CACHE_DIR / vid, data, force=False)
+    _attach_jp_romanization_safe(data, force=False, try_online=True)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)
@@ -1647,6 +1735,7 @@ def restore_original_lyrics(video_id: str):
         raise HTTPException(status_code=400, detail="Bài này không có bản lời LRC gốc dự phòng để khôi phục.")
     data["lrc"] = orig_lrc
     data.pop("ttml", None)
+    _attach_jp_romanization_safe(data, force=False, try_online=True)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)
@@ -1678,6 +1767,7 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
         data["ttml"] = found_lrc
     else:
         data.pop("ttml", None)
+    _attach_jp_romanization_safe(data, force=False, try_online=True)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)
