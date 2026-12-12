@@ -6023,6 +6023,44 @@ function renderGuestCategoryBar() {
   }
 }
 
+const _guestRecentRandomIds = [];
+
+function _getGuestCatDisplayName(catId) {
+  if (catId === "hot") return "🔥 Hot Pick";
+  const found = _LIB_CAT_META.find((m) => m.id === catId);
+  return found ? found.label : "🌐 Tất cả";
+}
+
+function guestPickRandomFromList(rows, label) {
+  if (!activeGuestRoom || !Array.isArray(rows) || !rows.length) {
+    showToast("Không có bài nào trong mục này để chọn ngẫu nhiên.");
+    return;
+  }
+  // Tránh lặp lại bài vừa random hoặc bài đang phát / đang trong hàng chờ
+  const busyIds = new Set();
+  if (activeGuestRoom.state?.current?.video_id) busyIds.add(activeGuestRoom.state.current.video_id);
+  for (const qItem of (activeGuestRoom.state?.queue || [])) {
+    if (qItem?.video_id) busyIds.add(qItem.video_id);
+  }
+  const recentSet = new Set(_guestRecentRandomIds);
+  let pool = rows.filter((s) => !busyIds.has(s.video_id) && !recentSet.has(s.video_id));
+  if (!pool.length) pool = rows.filter((s) => !recentSet.has(s.video_id));
+  if (!pool.length) pool = rows;
+
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  _guestRecentRandomIds.push(pick.video_id);
+  const maxRemember = Math.min(12, Math.max(1, rows.length - 1));
+  while (_guestRecentRandomIds.length > maxRemember) _guestRecentRandomIds.shift();
+
+  sendGuestCmd("add_song", {
+    video_id: pick.video_id,
+    title: pick.title,
+    artist: pick.artist,
+    url: `https://www.youtube.com/watch?v=${pick.video_id}`,
+  });
+  showToast(`🎲 Random (${label}): "${pick.title}" — ${pick.artist || ""}`);
+}
+
 function renderGuestLibrary() {
   if (!activeGuestRoom) return;
   const box = document.getElementById("guest-lib-list");
@@ -6042,6 +6080,23 @@ function renderGuestLibrary() {
     return;
   }
   box.innerHTML = "";
+
+  // Nút Random ở ngay đầu mỗi mục thể loại trên Remote điện thoại
+  const catLabel = _getGuestCatDisplayName(activeGuestRoom.cat || "all");
+  const randCard = document.createElement("button");
+  randCard.type = "button";
+  randCard.className = "guest-random-row";
+  randCard.innerHTML = `
+    <span class="guest-random-icon">🎲</span>
+    <span class="guest-random-text">
+      <span class="guest-random-title">Chọn ngẫu nhiên 1 bài • ${escapeHtml(catLabel)}</span>
+      <span class="guest-random-sub">${q ? `Trong ${rows.length} bài đang lọc` : `Chưa biết hát gì? Bấm chọn đại trong ${rows.length} bài`}</span>
+    </span>
+    <span class="guest-random-cta">＋ Random</span>
+  `;
+  randCard.onclick = () => guestPickRandomFromList(rows, catLabel);
+  box.appendChild(randCard);
+
   for (const s of rows.slice(0, 150)) {
     const el = document.createElement("div");
     el.className = "guest-song-row";
