@@ -2108,29 +2108,32 @@ function closeSearchPanel() {
 }
 
 function renderSourceBadge(item) {
-  if (!item || !item.badge) return "";
-  const cls = item.source === "library" ? "lib"
-    : item.source === "ytmusic" ? "ytm"
+  if (!item) return "";
+  if (item.source === "library" || item.is_cached) {
+    return `<span class="src-badge lib">📚 Có sẵn</span>`;
+  }
+  if (!item.badge) return "";
+  const cls = item.source === "ytmusic" ? "ytm"
     : item.source === "official_audio" ? "audio"
     : "";
-  const label = item.source === "library" ? `📚 ${item.badge}` : item.badge;
-  return `<span class="src-badge ${cls}">${escapeHtml(label)}</span>`;
+  return `<span class="src-badge ${cls}">${escapeHtml(item.badge)}</span>`;
 }
 
 async function selectSearchResult(item) {
   closeSearchPanel();
   const channelName = item.artist || item.channel || "YouTube Music";
-  if (item.is_cached && item.video_id) {
+  const targetVid = (item.is_cached && item.cached_video_id) ? item.cached_video_id : item.video_id;
+  if (item.is_cached && targetVid) {
     try {
-      const st = await (await fetch(`/api/status/${encodeURIComponent(item.video_id)}`)).json();
+      const st = await (await fetch(`/api/status/${encodeURIComponent(targetVid)}`)).json();
       if (st.status === "done" && st.data) {
         enqueueSong({
-          url: item.url,
-          video_id: item.video_id,
+          url: `https://www.youtube.com/watch?v=${targetVid}`,
+          video_id: targetVid,
           title: st.data.title || item.title,
           artist: st.data.artist || channelName,
-          thumbnail: `/api/thumb/${item.video_id}`,
-          source: item.source || "library",
+          thumbnail: `/api/thumb/${targetVid}`,
+          source: "library",
           data: st.data,
         }, true);
         return;
@@ -2173,7 +2176,6 @@ async function runDirectSearch(queryText) {
       row.style.animationDelay = `${Math.min(idx, 8) * 22}ms`;
       const channelName = item.artist || item.channel || "YouTube Music";
       const durText = item.duration || (item.duration_sec ? fmtTime(item.duration_sec) : "");
-      const cachedBadge = item.is_cached && item.source !== "library" ? " • ✅ Đã lưu" : "";
       const srcBadge = renderSourceBadge(item);
       const shopBtnHtml = (cloudModeActive && !item.is_cached)
         ? `<button type="button" class="icon-btn" data-act="shop-song" title="Nhờ chủ shop (máy Mac M1) tải, tách beat & làm lời chạy chữ hộ">📩</button>`
@@ -2182,7 +2184,7 @@ async function runDirectSearch(queryText) {
         ${item.thumbnail ? `<img src="${escapeHtml(item.thumbnail)}" alt="" onerror="this.style.display='none'" style="width:46px;height:46px;border-radius:8px;object-fit:cover;" />` : ""}
         <div class="song-meta">
           <div class="song-title">${escapeHtml(item.title)}</div>
-          <div class="song-sub">${srcBadge}${escapeHtml(channelName)}${durText ? " • " + escapeHtml(durText) : ""}${cachedBadge}</div>
+          <div class="song-sub">${srcBadge}${escapeHtml(channelName)}${durText ? " • " + escapeHtml(durText) : ""}</div>
         </div>
         ${shopBtnHtml}
       `;

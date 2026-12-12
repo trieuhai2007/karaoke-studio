@@ -793,7 +793,9 @@ def _load_library_lookup() -> tuple[set[str], dict[str, str], dict[str, set[str]
 
 @app.get("/api/search")
 def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1, le=20)):
-    local_hits = search_local_library(q, limit=min(5, limit))
+    from server.playlist_import import _norm_match
+
+    local_hits = search_local_library(q, limit=min(12, max(limit, 8)))
     seen_ids = {item["video_id"] for item in local_hits}
     local_tmap = build_existing_title_map(local_hits)
 
@@ -805,8 +807,10 @@ def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1
             raise HTTPException(status_code=500, detail=f"Lỗi tìm kiếm: {e}")
         print(f"[Online Search Warning]: {e}")
 
-    existing_ids, _, all_lib_tmap = _load_library_lookup()
-    merged = list(local_hits)
+    existing_ids, title_to_vid, all_lib_tmap = _load_library_lookup()
+    cached_group = list(local_hits)
+    online_group: list[dict] = []
+
     for item in online_hits:
         vid = item["video_id"]
         if vid in seen_ids:
@@ -815,13 +819,30 @@ def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1
         if is_song_duplicate_in_index(vid, item.get("title", ""), item.get("artist", ""), seen_ids, local_tmap):
             continue
         if is_song_duplicate_in_index(vid, item.get("title", ""), item.get("artist", ""), existing_ids, all_lib_tmap):
-            item = {**item, "is_cached": True}
+            # Hợp nhất về đúng định dạng "📚 Có sẵn" và trỏ về video_id đã lưu trong kho để phát ngay 0ms!
+            c_vid = vid if vid in existing_ids else (title_to_vid.get(_norm_match(item.get("title", "")), "") or vid)
+            if c_vid in seen_ids:
+                continue
+            seen_ids.add(vid)
+            seen_ids.add(c_vid)
+            cached_group.append({
+                **item,
+                "video_id": c_vid,
+                "cached_video_id": c_vid,
+                "url": f"https://www.youtube.com/watch?v={c_vid}",
+                "thumbnail": f"/api/thumb/{c_vid}",
+                "source": "library",
+                "badge": "Có sẵn",
+                "is_cached": True,
+            })
+            continue
         seen_ids.add(vid)
-        merged.append(item)
-        if len(merged) >= limit + len(local_hits):
+        online_group.append(item)
+        if len(online_group) >= limit:
             break
 
-    return {"results": merged, "local_count": len(local_hits)}
+    merged = cached_group + online_group
+    return {"results": merged, "local_count": len(cached_group)}
 
 
 _EXPLORE_CACHE: dict[str, dict] = {}
