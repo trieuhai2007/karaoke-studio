@@ -2489,3 +2489,66 @@ body.lyric-tv-focus #amll-container .FmKaba_lyricLineWrapper[data-tv-dist="far"]
     max-width: none;
   }
 }
+
+/* --- TAG CHƯA DUYỆT (PC ONLY) & HOT PICK PLAY COUNT --- */
+.mode-tag.unreviewed {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+.mode-tag.hot-plays {
+  background: rgba(249, 115, 22, 0.2);
+  border: 1px solid rgba(251, 146, 60, 0.5);
+  color: #fed7aa;
+}
+#btn-lib-review-mode.active,
+#btn-review-quick.active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.35), rgba(234, 88, 12, 0.4));
+  border-color: rgba(251, 191, 36, 0.75);
+  color: #fef3c7;
+}
+
+/* --- THANH XÁC NHẬN DUYỆT BÀI (PC ONLY — HIỆN SAU KHI HẾT BÀI / VUỐT CUỐI BÀI) --- */
+.review-confirm-bar {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 46;
+  width: min(520px, calc(100vw - 32px));
+  background: linear-gradient(135deg, rgba(18, 22, 42, 0.95), rgba(38, 24, 52, 0.95));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(251, 191, 36, 0.6);
+  border-radius: 18px;
+  padding: 14px 16px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.58), 0 0 28px rgba(245, 158, 11, 0.2);
+  color: #fffbeb;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: rapPopIn 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.review-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.review-confirm-sub {
+  font-size: 12px;
+  color: rgba(254, 243, 199, 0.8);
+  line-height: 1.4;
+}
+.review-confirm-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.review-confirm-actions button {
+  padding: 7px 12px;
+  font-size: 12.5px;
+  border-radius: 10px;
+}

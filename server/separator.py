@@ -116,6 +116,20 @@ def _resolve_model_for_mode(model_id: str | None, mode: str) -> str:
 
 
 def load_sep_config() -> dict:
+    # Trên bản Web (CLOUD_MODE): luôn mặc định MVSEP có bè (backing); nếu lỗi sẽ tự đẩy sang yêu cầu PC Host xử lý!
+    if CLOUD_MODE:
+        return {
+            "engine": "mvsep",
+            "colab_url": "",
+            "local_model": DEFAULT_LOCAL_MODEL,
+            "karaoke_mode": "backing",
+            "auto_align_lyrics": False,
+            "prefer_official_inst": True,
+            "shop_autopilot": False,
+            "updated_at": 0.0,
+            "colab_available": False,
+            "max_concurrency": 1,
+        }
     if SEP_CFG_FILE.exists():
         try:
             data = json.loads(SEP_CFG_FILE.read_text(encoding="utf-8"))

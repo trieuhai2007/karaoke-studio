@@ -20,7 +20,8 @@ _failed_attempts: dict[str, list[float]] = defaultdict(list)
 
 
 def is_pin_required() -> bool:
-    return bool(CLOUD_MODE and KARAOKE_PIN)
+    """Đã bỏ khóa mã PIN phòng theo yêu cầu — truy cập thẳng không cần nhập PIN."""
+    return False
 
 
 def _compute_session_token(pin: str) -> str:

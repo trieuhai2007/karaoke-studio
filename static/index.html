@@ -12,7 +12,7 @@
   <link rel="manifest" href="/static/manifest.json" />
   <meta name="theme-color" content="#fa2d48" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261211e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261212b" />
 </head>
 <body>
   <div id="bg-layer">
@@ -43,14 +43,14 @@
       <button id="btn-menu" onclick="toggleMoreMenu(event)" title="Thêm tùy chọn">☰</button>
       <div id="more-menu">
         <div class="menu-section-title">🎤 Trải nghiệm hát</div>
-        <button id="btn-edit-lyrics" onclick="closeMoreMenu(); openLyricsModal();" disabled>📝 Chỉnh / Nhập lời</button>
+        <button id="btn-edit-lyrics" onclick="closeMoreMenu(); handleLyricsMenuAction();" disabled>📝 Chỉnh / Nhập lời</button>
         <button id="btn-autoplay" onclick="toggleAutoplay()">🔁 Tự phát tiếp (Autoplay): Tắt</button>
         <button id="btn-roman" class="active" onclick="toggleRomanization()">🔤 Phiên âm KR/JP/CN: Bật</button>
         <button id="btn-webgl" class="active" onclick="toggleWebGL()">✨ Nền động: Bật</button>
         <button id="btn-lite-mode" onclick="toggleLiteMode()" title="Giảm hiệu ứng blur/WebGL/60fps để chạy siêu mượt trên máy cấu hình nhẹ hoặc điện thoại">⚡ Chế độ nhẹ: Tắt</button>
 
         <div class="menu-controls">
-          <div class="menu-ctrl-row">
+          <div id="menu-ctrl-offset-row" class="menu-ctrl-row">
             <span class="menu-ctrl-label">⏱ Đồng bộ lời</span>
             <div class="menu-ctrl-right">
               <button type="button" class="mini-step-btn" onclick="adjustOffset(-250)" title="Sớm hơn 0.25s (Phím [)">−</button>
@@ -105,8 +105,7 @@
 
         <div class="menu-divider"></div>
         <div class="menu-section-title">⚙️ Hệ thống</div>
-        <button onclick="closeMoreMenu(); openRoomModal();">📱 Phòng hát QR (Điều khiển ĐT)</button>
-        <button onclick="closeMoreMenu(); openBatchImportModal();">🚀 Nhập Playlist (Spotify/YT → Kaggle)</button>
+        <button id="btn-menu-batch-import" onclick="closeMoreMenu(); openBatchImportModal();">🚀 Nhập Playlist (Spotify/YT → Kaggle)</button>
         <button id="btn-menu-shop-inbox" onclick="closeMoreMenu(); openShopInboxModal();">📩 Yêu cầu làm lời chạy chữ</button>
         <button id="btn-menu-wizard" onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
         <button id="btn-menu-sep" onclick="closeMoreMenu(); configureSeparator();" title="Chọn Local Mac GPU hoặc MVSep">☁️ Bộ tách beat</button>
@@ -160,6 +159,7 @@
       </div>
       <button type="button" id="skip-intro-btn" onclick="skipIntroNow()">⏭ Bỏ qua nhạc dạo</button>
       <div id="rap-assist-popup" class="rap-assist-popup" role="dialog" aria-live="polite" style="display:none;"></div>
+      <div id="review-confirm-bar" class="review-confirm-bar" role="dialog" aria-live="polite" style="display:none;"></div>
       <div id="amll-container"></div>
       <div id="empty-state" class="idle-stage">
         <div class="idle-orb">
@@ -204,11 +204,10 @@
         <div id="playlist-tabs-bar" class="playlist-tabs-bar"></div>
         <div id="playlist-active-bar" class="playlist-active-bar" style="display:none;"></div>
         <div id="library-toolbar" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
-          <button type="button" id="btn-lib-fav" onclick="toggleLibraryFavFilter()" style="display:none;">❤️ Yêu thích</button>
-          <button type="button" onclick="playAllFavorites()" title="Thêm tất cả bài yêu thích vào hàng chờ">▶ Hát tủ</button>
-          <button type="button" onclick="openBatchImportModal()" title="Dán link Playlist Spotify / YouTube để gửi lên hàng chờ Kaggle GPU">🚀 Nhập Playlist</button>
-          <button type="button" onclick="auditLibraryMissing()">🔍 Kiểm tra file</button>
-          <button type="button" onclick="triggerImportAudio()">📥 Import nhạc</button>
+          <button type="button" id="btn-lib-review-mode" onclick="toggleReviewMode()" title="Bật chế độ duyệt bài chưa nghe trên máy tính — tự hiện nút xác nhận hoàn thiện sau mỗi bài">🧐 Duyệt bài: Tắt</button>
+          <button type="button" id="btn-lib-batch-import" onclick="openBatchImportModal()" title="Dán link Playlist Spotify / YouTube để gửi lên hàng chờ Kaggle GPU">🚀 Nhập Playlist</button>
+          <button type="button" id="btn-lib-audit" onclick="auditLibraryMissing()">🔍 Kiểm tra file</button>
+          <button type="button" id="btn-lib-import-audio" onclick="triggerImportAudio()">📥 Import nhạc</button>
           <button type="button" id="btn-lib-sync-cloud" onclick="syncLibraryWithCloud()" title="Đồng bộ bài mới từ kho Hugging Face về ngay lập tức">☁️ Đồng bộ</button>
           <button type="button" id="btn-lib-recover" onclick="recoverIncompleteLibrary()" title="Tự lấy lại tên/ca sĩ thật và tách beat AI cho các bài còn thiếu hoặc chưa tách">🔧 Khôi phục</button>
           <button type="button" onclick="normalizeLibraryAll()">🧹 Chuẩn hoá</button>
@@ -258,6 +257,7 @@
           </div>
         </div>
         <button type="button" id="btn-guide-vocal" onclick="triggerGuideVocal3s()" title="Bấm 1 lần (hoặc phím G) để nhắc giọng ca sĩ trong 3 giây rồi tự tắt">✨ Nhắc giọng (3s)</button>
+        <button type="button" id="btn-review-quick" onclick="openReviewConfirmForCurrent()" style="display:none;" title="Xác nhận bài hát đã hoàn thiện hay cần sửa lời (Chỉ trên PC)">🧐 Duyệt bài</button>
       </div>
     </div>
   </footer>
@@ -933,6 +933,6 @@
   <audio id="vocal-player" crossorigin="anonymous"></audio>
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261211c"></script>
-  <script src="/static/app.js?v=20261212a"></script>
+  <script src="/static/app.js?v=20261212b"></script>
 </body>
 </html>

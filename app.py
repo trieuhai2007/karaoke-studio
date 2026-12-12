@@ -729,7 +729,8 @@ def process_song_pipeline(
             **({"official_inst_id": official_hit["video_id"]} if official_hit else {}),
             "offset_ms": 0,
             "pitch": 0,
-            "favorite": False,
+            "approved": False,
+            "play_count": 0,
             "karaoke_mode": sep_info.get("karaoke_mode") or "backing",
             "updated_at": round(time.time(), 3),
         }
@@ -746,7 +747,29 @@ def process_song_pipeline(
             shutil.rmtree(song_dir, ignore_errors=True)
     except Exception as e:
         print(f"[Pipeline Error]: {e}")
-        jobs_status[video_id] = {"status": "error", "message": str(e)}
+        if CLOUD_MODE:
+            # Trên bản Web: nếu tải/tách MVSEP lỗi -> tự động đẩy sang yêu cầu PC Host (Chủ shop) xử lý!
+            auto_sent = False
+            try:
+                submit_shop_request(
+                    video_id=video_id,
+                    title=custom_title or video_id,
+                    artist=custom_artist or "YouTube",
+                    note=f"Tự động chuyển từ Web do Cloud lỗi tách beat: {str(e)[:120]}",
+                    kind="song",
+                    url=url,
+                )
+                auto_sent = True
+            except Exception as _sre:
+                print(f"[Cloud Auto-Shop Fallback Err]: {_sre}", flush=True)
+            msg = (
+                "☁️ Cloud không tách được bài này → Đã tự động gửi yêu cầu sang PC Chủ Shop xử lý hộ!"
+                if auto_sent
+                else str(e)
+            )
+            jobs_status[video_id] = {"status": "error", "message": msg, "auto_requested_shop": auto_sent}
+        else:
+            jobs_status[video_id] = {"status": "error", "message": str(e)}
     finally:
         cancelled_jobs.discard(video_id)
 
@@ -1099,7 +1122,8 @@ def prepare_client_separation(req: ProcessRequest):
                 "official_inst_id": official_hit["video_id"],
                 "offset_ms": 0,
                 "pitch": 0,
-                "favorite": False,
+                "approved": False,
+                "play_count": 0,
                 "karaoke_mode": "official_inst",
             }
             _attach_rap_sections_safe(song_dir, meta_data)
@@ -1237,7 +1261,8 @@ async def complete_client_separation(
         **({"ttml": ttml_aligned} if ttml_aligned else {}),
         "offset_ms": 0,
         "pitch": 0,
-        "favorite": False,
+        "approved": False,
+        "play_count": 0,
         "karaoke_mode": norm_mode,
         "separated_by": "client_onnx",
     }
@@ -1283,6 +1308,8 @@ def list_cached_songs():
             title = data.get("title") or song_dir.name
             artist = data.get("artist") or "YouTube"
             lrc_raw = str(data.get("lrc") or data.get("ttml") or "")
+            play_cnt = int(data.get("play_count") or 0)
+            is_approved = bool(data["approved"]) if "approved" in data else (play_cnt > 0)
             songs.append({
                 "video_id": data.get("video_id") or song_dir.name,
                 "title": title,
@@ -1290,7 +1317,8 @@ def list_cached_songs():
                 "duration": int(data.get("duration") or 0),
                 "has_lyrics": bool(data.get("lrc") or data.get("ttml")),
                 "has_vocals": (song_dir / "vocals.mp3").exists(),
-                "favorite": bool(data.get("favorite", False)),
+                "play_count": play_cnt,
+                "approved": is_approved,
                 "pitch": int(data.get("pitch") or 0),
                 "karaoke_mode": data.get("karaoke_mode") or "",
                 "category": _detect_song_category(title, artist, lrc_raw),
@@ -1299,6 +1327,25 @@ def list_cached_songs():
             continue
     total_mb = round(get_cache_size_bytes() / (1024 * 1024), 1)
     return {"songs": songs, "total_size_mb": total_mb}
+
+
+class ReviewSongRequest(BaseModel):
+    approved: bool = True
+
+
+@app.post("/api/song/{video_id}/review")
+def review_song(video_id: str, req: ReviewSongRequest):
+    """Đánh dấu bài hát đã hoàn thiện (đã duyệt) hoặc cần sửa lại (chưa duyệt) — đồng bộ lên HF."""
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+    data["approved"] = bool(req.approved)
+    data["updated_at"] = round(time.time(), 3)
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    upload_song_async(vid, "review")
+    return {"status": "ok", "video_id": vid, "approved": data["approved"]}
 
 
 @app.post("/api/library/{video_id}/favorite")
@@ -1928,7 +1975,19 @@ def api_update_playlist_song(playlist_id: str, req: PlaylistSongRequest):
 def api_record_history(req: HistoryRecordRequest):
     vid = _require_safe_id(req.video_id)
     hist = record_play_history(vid, req.title, req.artist)
-    return {"status": "ok", "count": len(hist)}
+    play_count = 0
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if meta_file.exists():
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            play_count = int(data.get("play_count") or 0) + 1
+            data["play_count"] = play_count
+            data["updated_at"] = round(time.time(), 3)
+            meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            upload_song_async(vid, "play-count")
+        except Exception:
+            pass
+    return {"status": "ok", "count": len(hist), "play_count": play_count}
 
 
 @app.post("/api/system/cleanup-storage")

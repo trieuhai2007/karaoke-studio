@@ -1381,9 +1381,11 @@ async function applyLyricsToPlayer(songData) {
 function returnToHomeStage(showNotice = false, hasPending = false) {
   stopGuideVocal();
   resetRapAssistForSong(null);
+  closeReviewConfirmBar();
   document.body.classList.remove("tv-playing");
   document.body.classList.add("tv-chrome-visible");
   currentSong = null;
+  updateReviewQuickButton();
   parsedVocalTimeline = [];
   hasSeparateVocals = false;
   syncOffsetMs = 0;
@@ -1533,6 +1535,8 @@ function loadSong(data, fromAutoplay = false) {
 
   applyLyricsToPlayer(data);
   resetRapAssistForSong(data);
+  closeReviewConfirmBar();
+  updateReviewQuickButton();
   updateUpNextBanner();
 }
 
@@ -1754,7 +1758,7 @@ function pollJobStatus(vid, item) {
         } else if (st.status === "cancelled") {
           finish({ ok: false, cancelled: true, message: st.message || "Đã hủy tác vụ" });
         } else if (st.status === "error") {
-          finish({ ok: false, message: st.message || "Lỗi tách beat" });
+          finish({ ok: false, message: st.message || "Lỗi tách beat", auto_requested_shop: Boolean(st.auto_requested_shop) });
         } else {
           item.message = st.message || "Đang xử lý...";
           item.queueInfo = st.queue || null;
@@ -1942,8 +1946,12 @@ async function _processSingleQueueItem(nextItem, assignedEngine) {
       nextItem.status = "error";
       nextItem.message = outcome.message;
       updateQueueBadge();
-      showToast(`❌ Lỗi tách "${nextItem.title}": ${outcome.message}`);
-      if (cloudModeActive) _showCloudSongErrorShopNudge(nextItem);
+      if (cloudModeActive && outcome.auto_requested_shop) {
+        showToast(`📩 "${nextItem.title}": Đã tự động đẩy sang PC Chủ Shop xử lý giúp bạn!`);
+      } else {
+        showToast(`❌ Lỗi tách "${nextItem.title}": ${outcome.message}`);
+        if (cloudModeActive) _showCloudSongErrorShopNudge(nextItem);
+      }
     }
   } catch (e) {
     if (nextItem._cancelled || e.name === "AbortError") {
@@ -2011,6 +2019,15 @@ function playNextInQueue() {
 
 audio.addEventListener("ended", () => {
   releaseWakeLock();
+  // Chế độ duyệt bài (chỉ PC): khi kết thúc 1 bài chưa duyệt hoặc đang bật Duyệt bài -> hiện nút xác nhận hoàn thiện!
+  if (!cloudModeActive && currentSong && (reviewModeActive || !currentSong.approved)) {
+    openReviewConfirmForSong(currentSong, true);
+    return;
+  }
+  _advanceAfterSongEnded();
+});
+
+function _advanceAfterSongEnded() {
   if (playQueue.some(i => i.status === "ready" && i.data)) {
     playNextInQueue();
     return;
@@ -2021,7 +2038,7 @@ audio.addEventListener("ended", () => {
     return;
   }
   returnToHomeStage(true, hasPending);
-});
+}
 
 function openQueuePanel(toggleIfOpen = false) {
   const panel = document.getElementById("side-panel");
@@ -2530,8 +2547,13 @@ function renderLibraryList(animate = false) {
 
   let baseSongs = libraryCache;
   let preserveOrder = false;
-  if (activeLibraryView === "fav" || libraryFavOnly) {
-    baseSongs = libraryCache.filter(s => s.favorite);
+  if (activeLibraryView === "hot") {
+    baseSongs = libraryCache
+      .filter(s => (Number(s.play_count) || 0) > 0)
+      .sort((a, b) => (Number(b.play_count) || 0) - (Number(a.play_count) || 0));
+    preserveOrder = true;
+  } else if (activeLibraryView === "unreviewed" && !cloudModeActive) {
+    baseSongs = libraryCache.filter(s => !s.approved);
   } else if (activeLibraryView === "recent") {
     const byId = new Map(libraryCache.map(s => [s.video_id, s]));
     baseSongs = playHistoryCache.map(h => byId.get(h.video_id)).filter(Boolean);
@@ -2551,20 +2573,20 @@ function renderLibraryList(animate = false) {
     ? baseSongs.filter(s => _normSearchVi(s.title).includes(q) || _normSearchVi(s.artist).includes(q))
     : baseSongs.slice();
   if (!preserveOrder) {
-    filtered = filtered.sort((a, b) => {
-      const favDiff = Number(Boolean(b.favorite)) - Number(Boolean(a.favorite));
-      if (favDiff !== 0) return favDiff;
-      return _sortTitleKey(a.title).localeCompare(_sortTitleKey(b.title), "vi", { sensitivity: "base", numeric: true });
-    });
+    filtered = filtered.sort((a, b) =>
+      _sortTitleKey(a.title).localeCompare(_sortTitleKey(b.title), "vi", { sensitivity: "base", numeric: true })
+    );
   }
   if (!filtered.length) {
-    const emptyMsg = activeLibraryView === "recent"
-      ? "Chưa có lịch sử hát gần đây."
-      : activeLibraryView.startsWith("pl:")
-        ? "Playlist này chưa có bài nào — bấm nút 📂 trên bài hát để thêm nhé!"
-        : (activeLibraryView === "fav" || libraryFavOnly)
-          ? "Chưa có bài Yêu thích nào."
-          : "Không có bài hát nào khớp.";
+    const emptyMsg = activeLibraryView === "hot"
+      ? "🔥 Chưa có bài nào trong Hot Pick — hát vài bài để bảng đề xuất tự cập nhật nhé!"
+      : activeLibraryView === "unreviewed"
+        ? "✅ Tuyệt vời! Tất cả bài hát trong thư viện đều đã được duyệt."
+        : activeLibraryView === "recent"
+          ? "Chưa có lịch sử hát gần đây."
+          : activeLibraryView.startsWith("pl:")
+            ? "Playlist này chưa có bài nào — bấm nút 📂 trên bài hát để thêm nhé!"
+            : "Không có bài hát nào khớp.";
     list.innerHTML = `<div style='padding:12px;color:var(--muted)'>${emptyMsg}</div>`;
     return;
   }
@@ -2580,32 +2602,45 @@ function renderLibraryList(animate = false) {
         : s.karaoke_mode === "backing"
           ? `<span class="mode-tag back">🎤 Có bè</span>`
           : `<span class="mode-tag legacy">🏷️ Chưa gắn</span>`;
+    const unrevTag = (!cloudModeActive && !s.approved)
+      ? `<span class="mode-tag unreviewed">🆕 Chưa duyệt</span>`
+      : "";
+    const plays = Number(s.play_count) || 0;
+    const hotTag = plays > 0
+      ? `<span class="mode-tag hot-plays">🔥 ${plays} lượt</span>`
+      : "";
     const vocalTag = s.has_vocals ? " • Stems" : "";
     const pitchTag = s.pitch ? ` • Tone ${s.pitch > 0 ? "+" + s.pitch : s.pitch}` : "";
     const missingTag = s.missing && s.missing.length ? ` • ⚠️ Thiếu: ${escapeHtml(s.missing.join(", "))}` : "";
+    const pcAdminBtns = cloudModeActive
+      ? ""
+      : `
+        <button class="icon-btn" title="Tách beat lại" data-act="resep">🔄</button>
+        <button class="icon-btn" title="Sửa tên/ca sĩ" data-act="edit">✏️</button>
+        <button class="icon-btn danger" title="Xóa bài khỏi máy" data-act="del">🗑️</button>
+      `;
     div.innerHTML = `
       <img src="/api/thumb/${vid}" alt="" onerror="this.style.display='none'" />
       <div class="song-meta">
         <div class="song-title">${escapeHtml(s.title)}</div>
-        <div class="song-sub">${modeTag}${escapeHtml(s.artist || "YouTube")} • ${s.has_lyrics ? "Có lời" : "Chưa có lời"}${vocalTag}${pitchTag}${missingTag}</div>
+        <div class="song-sub">${unrevTag}${hotTag}${modeTag}${escapeHtml(s.artist || "YouTube")} • ${s.has_lyrics ? "Có lời" : "Chưa có lời"}${vocalTag}${pitchTag}${missingTag}</div>
       </div>
       <div class="song-actions">
         <button class="icon-btn primary" title="Hát ngay" data-act="play">▶</button>
         <button class="icon-btn" title="Thêm vào hàng chờ" data-act="queue">+</button>
         <button class="icon-btn" title="Thêm vào Playlist" data-act="pl">📂</button>
-        <button class="icon-btn" title="${s.favorite ? "Bỏ yêu thích" : "Thêm yêu thích"}" data-act="fav">${s.favorite ? "❤️" : "🤍"}</button>
-        <button class="icon-btn" title="Tách beat lại" data-act="resep">🔄</button>
-        <button class="icon-btn" title="Sửa tên/ca sĩ" data-act="edit">✏️</button>
-        <button class="icon-btn danger" title="Xóa bài khỏi máy" data-act="del">🗑️</button>
+        ${pcAdminBtns}
       </div>
     `;
     div.querySelector('[data-act="play"]').onclick = () => playLibrarySong(s.video_id);
     div.querySelector('[data-act="queue"]').onclick = () => queueLibrarySong(s.video_id);
     div.querySelector('[data-act="pl"]').onclick = () => openPlaylistPicker(s.video_id, s.title);
-    div.querySelector('[data-act="fav"]').onclick = () => toggleFavoriteSong(s.video_id);
-    div.querySelector('[data-act="resep"]').onclick = () => reseparateLibrarySong(s.video_id, s.title);
-    div.querySelector('[data-act="edit"]').onclick = () => editLibrarySong(s.video_id);
-    div.querySelector('[data-act="del"]').onclick = () => deleteLibrarySong(s.video_id);
+    const resepBtn = div.querySelector('[data-act="resep"]');
+    if (resepBtn) resepBtn.onclick = () => reseparateLibrarySong(s.video_id, s.title);
+    const editBtn = div.querySelector('[data-act="edit"]');
+    if (editBtn) editBtn.onclick = () => editLibrarySong(s.video_id);
+    const delBtn = div.querySelector('[data-act="del"]');
+    if (delBtn) delBtn.onclick = () => deleteLibrarySong(s.video_id);
     list.appendChild(div);
   });
 }
@@ -2849,6 +2884,15 @@ seekBar.addEventListener("input", () => {
   }
   updateSkipIntroButton();
   updateRapAssistTick();
+});
+
+seekBar.addEventListener("change", () => {
+  const dur = Number(audio.duration || currentSong?.duration || 0);
+  const val = Number(seekBar.value || 0);
+  // Khi vuốt thanh thời gian tới cuối bài (chỉ PC) -> hiện ngay nút xác nhận bài đã hoàn thiện chưa!
+  if (!cloudModeActive && currentSong && dur > 10 && val >= dur - 3.5 && (reviewModeActive || !currentSong.approved)) {
+    openReviewConfirmForSong(currentSong, false);
+  }
 });
 
 let offsetSaveTimer = null;
@@ -4097,17 +4141,55 @@ async function finishSetupWizard() {
 let cloudModeActive = false;
 let cloudPinRequired = false;
 
+function handleLyricsMenuAction() {
+  if (!currentSong) return;
+  if (cloudModeActive) {
+    openShopRequestModal();
+  } else {
+    openLyricsModal();
+  }
+}
+
 function applyCloudModeUI(authInfo) {
   cloudModeActive = Boolean(authInfo?.cloud_mode);
-  cloudPinRequired = Boolean(authInfo?.pin_required);
+  cloudPinRequired = false; // Đã bỏ khóa mã PIN phòng
   const btnPower = document.getElementById("btn-power");
   if (btnPower) btnPower.style.display = cloudModeActive ? "none" : "";
   const btnYtdlp = document.getElementById("btn-update-ytdlp");
   if (btnYtdlp) btnYtdlp.style.display = cloudModeActive ? "none" : "";
   const btnLogout = document.getElementById("btn-logout-pin");
-  if (btnLogout) btnLogout.style.display = (cloudModeActive && cloudPinRequired) ? "block" : "none";
-  // Trên bản Web: ẩn toàn bộ mục xử lý tách beat / đồng bộ lời AI / dọn cache máy cục bộ
-  for (const id of ["btn-menu-sep", "btn-menu-wizard", "btn-menu-clean-cache", "btn-lib-recover", "sep-client-ai-box", "wizard-client-ai-row", "btn-auto-align", "btn-batch-run-kaggle"]) {
+  if (btnLogout) btnLogout.style.display = "none";
+
+  // Đổi nút "Chỉnh / Nhập lời" thành "🙋 Nhắc chủ shop sửa lời" trên bản Web
+  const btnEditLyr = document.getElementById("btn-edit-lyrics");
+  if (btnEditLyr) {
+    btnEditLyr.textContent = cloudModeActive ? "🙋 Nhắc chủ shop sửa lời" : "📝 Chỉnh / Nhập lời";
+    btnEditLyr.title = cloudModeActive
+      ? "Gửi yêu cầu để chủ shop sửa hoặc căn lại lời chạy chữ"
+      : "Chỉnh sửa hoặc nhập lời bài hát (TTML / LRC / YAML)";
+  }
+
+  // Trên bản Web: ẩn toàn bộ setting thừa (Bộ tách beat, Đồng bộ lời, Nhập Playlist, Yêu cầu xử lý, Duyệt bài PC, Dọn cache...)
+  const webHiddenIds = [
+    "btn-menu-sep",
+    "btn-menu-wizard",
+    "btn-menu-clean-cache",
+    "btn-menu-batch-import",
+    "btn-menu-shop-inbox",
+    "menu-ctrl-offset-row",
+    "btn-lib-review-mode",
+    "btn-lib-batch-import",
+    "btn-lib-audit",
+    "btn-lib-import-audio",
+    "btn-lib-recover",
+    "sep-client-ai-box",
+    "wizard-client-ai-row",
+    "btn-auto-align",
+    "btn-batch-run-kaggle",
+    "btn-shop-badge",
+    "btn-review-quick",
+  ];
+  for (const id of webHiddenIds) {
     const el = document.getElementById(id);
     if (el) el.style.display = cloudModeActive ? "none" : "";
   }
@@ -4803,7 +4885,20 @@ function _recordSongPlayHistory(song) {
       title: song.title || song.video_id,
       artist: song.artist || "YouTube",
     }),
-  }).catch(() => {});
+  })
+    .then(r => r.ok ? r.json() : null)
+    .then(d => {
+      if (d && typeof d.play_count === "number") {
+        const hit = libraryCache.find(x => x.video_id === song.video_id);
+        if (hit) hit.play_count = d.play_count;
+        if (currentSong && currentSong.video_id === song.video_id) {
+          currentSong.play_count = d.play_count;
+        }
+        renderPlaylistTabs();
+        if (currentPanelMode === "library") renderLibraryList(false);
+      }
+    })
+    .catch(() => {});
 }
 
 function renderPlaylistTabs() {
@@ -4811,11 +4906,16 @@ function renderPlaylistTabs() {
   const activeBar = document.getElementById("playlist-active-bar");
   if (!bar) return;
 
+  const hotCount = libraryCache.filter(s => (Number(s.play_count) || 0) > 0).length;
+  const unrevCount = libraryCache.filter(s => !s.approved).length;
   const tabs = [
     { id: "all", label: `📚 Tất cả (${libraryCache.length})` },
-    { id: "fav", label: `❤️ Yêu thích (${libraryCache.filter(s => s.favorite).length})` },
+    { id: "hot", label: `🔥 Hot Pick (${hotCount})` },
     { id: "recent", label: `🕘 Gần đây (${playHistoryCache.length})` },
   ];
+  if (!cloudModeActive) {
+    tabs.push({ id: "unreviewed", label: `🧐 Chưa duyệt (${unrevCount})` });
+  }
   playlistsCache.forEach((pl) => {
     tabs.push({ id: `pl:${pl.id}`, label: `${pl.icon || "🎵"} ${pl.name} (${(pl.songs || []).length})` });
   });
@@ -5858,13 +5958,19 @@ function renderGuestCategoryBar() {
   if (!activeGuestRoom) return;
   const bar = document.getElementById("guest-cat-bar");
   if (!bar) return;
-  const counts = { all: activeGuestRoom.lib.length, vi: 0, en: 0, kr: 0, jp: 0, cn: 0 };
+  const hotCount = activeGuestRoom.lib.filter(s => (Number(s.play_count) || 0) > 0).length;
+  const counts = { all: activeGuestRoom.lib.length, hot: hotCount, vi: 0, en: 0, kr: 0, jp: 0, cn: 0 };
   for (const s of activeGuestRoom.lib) {
     const c = s.category || "en";
     if (counts[c] != null) counts[c]++;
   }
   bar.innerHTML = "";
+  const tabs = [{ id: "all", label: "🌐 Tất cả" }];
+  if (hotCount > 0) tabs.push({ id: "hot", label: "🔥 Hot Pick" });
   for (const meta of _LIB_CAT_META) {
+    if (meta.id !== "all") tabs.push(meta);
+  }
+  for (const meta of tabs) {
     if (meta.id !== "all" && counts[meta.id] === 0) continue;
     const btn = document.createElement("button");
     btn.type = "button";
@@ -5884,11 +5990,15 @@ function renderGuestLibrary() {
   const box = document.getElementById("guest-lib-list");
   if (!box) return;
   const q = _normSearchVi(document.getElementById("guest-lib-filter")?.value || "");
-  const rows = activeGuestRoom.lib.filter(s => {
-    if (activeGuestRoom.cat !== "all" && (s.category || "en") !== activeGuestRoom.cat) return false;
+  let rows = activeGuestRoom.lib.filter(s => {
+    if (activeGuestRoom.cat === "hot" && !(Number(s.play_count) > 0)) return false;
+    else if (activeGuestRoom.cat !== "all" && activeGuestRoom.cat !== "hot" && (s.category || "en") !== activeGuestRoom.cat) return false;
     if (q && !_normSearchVi(s.title).includes(q) && !_normSearchVi(s.artist).includes(q)) return false;
     return true;
   });
+  if (activeGuestRoom.cat === "hot") {
+    rows = rows.slice().sort((a, b) => (Number(b.play_count) || 0) - (Number(a.play_count) || 0));
+  }
   if (!rows.length) {
     box.innerHTML = `<div style="text-align:center;color:var(--muted);padding:20px;font-size:13px;">Không tìm thấy bài phù hợp trong kho nhạc.</div>`;
     return;
@@ -5897,11 +6007,13 @@ function renderGuestLibrary() {
   for (const s of rows.slice(0, 150)) {
     const el = document.createElement("div");
     el.className = "guest-song-row";
+    const plays = Number(s.play_count) || 0;
+    const hotSuffix = plays > 0 ? ` • 🔥 ${plays}` : "";
     el.innerHTML = `
       <img src="/api/thumb/${encodeURIComponent(s.video_id)}?room=${encodeURIComponent(activeGuestRoom.code)}" loading="lazy" alt="" onerror="this.style.visibility='hidden'" />
       <div class="guest-song-info">
         <div class="guest-song-title">${escapeHtml(s.title)}</div>
-        <div class="guest-song-artist">${escapeHtml(s.artist || "")}</div>
+        <div class="guest-song-artist">${escapeHtml(s.artist || "")}${hotSuffix}</div>
       </div>
       <button type="button" class="primary" style="padding:6px 10px;font-size:12px;flex-shrink:0;">＋ Chọn</button>
     `;
@@ -6846,6 +6958,183 @@ async function saveManualRapSections() {
     showToast(`✅ Đã lưu ${(currentSong.rap_sections || []).length} đoạn Rap (đồng bộ Cloud)!`);
   } catch (e) {
     showToast("❌ " + e.message);
+  }
+}
+
+// ================= 🧐 CHẾ ĐỘ DUYỆT BÀI (PC ONLY) =================
+let reviewModeActive = false;
+let _reviewConfirmSong = null;
+let _reviewAfterEnded = false;
+
+function toggleReviewMode() {
+  if (cloudModeActive) return;
+  reviewModeActive = !reviewModeActive;
+  const btn = document.getElementById("btn-lib-review-mode");
+  if (btn) {
+    btn.classList.toggle("active", reviewModeActive);
+    btn.textContent = reviewModeActive ? "🧐 Duyệt bài: Bật" : "🧐 Duyệt bài: Tắt";
+  }
+  updateReviewQuickButton();
+  if (reviewModeActive) {
+    selectLibraryView("unreviewed");
+    const unrev = libraryCache.filter(s => !s.approved);
+    showToast(`🧐 Đã bật Chế độ duyệt bài (${unrev.length} bài chưa duyệt) — hết bài hoặc vuốt cuối bài sẽ hiện nút xác nhận!`);
+    if (!currentSong && unrev.length) {
+      playLibrarySong(unrev[0].video_id);
+    }
+  } else {
+    closeReviewConfirmBar();
+    showToast("Đã tắt Chế độ duyệt bài.");
+  }
+}
+
+function updateReviewQuickButton() {
+  const btn = document.getElementById("btn-review-quick");
+  if (!btn) return;
+  if (cloudModeActive || !currentSong) {
+    btn.style.display = "none";
+    return;
+  }
+  const libItem = libraryCache.find(s => s.video_id === currentSong.video_id);
+  const isApproved = currentSong.approved === true || (libItem && libItem.approved === true);
+  currentSong.approved = Boolean(isApproved);
+  if (reviewModeActive || !isApproved) {
+    btn.style.display = "inline-flex";
+    btn.classList.toggle("active", !isApproved);
+    btn.textContent = isApproved ? "✅ Đã duyệt" : "🧐 Duyệt bài";
+  } else {
+    btn.style.display = "none";
+  }
+}
+
+function openReviewConfirmForCurrent() {
+  if (cloudModeActive || !currentSong) return;
+  openReviewConfirmForSong(currentSong, false);
+}
+
+function openReviewConfirmForSong(song, afterEnded = false) {
+  if (cloudModeActive || !song) return;
+  _reviewConfirmSong = song;
+  _reviewAfterEnded = Boolean(afterEnded);
+  const bar = document.getElementById("review-confirm-bar");
+  if (!bar) return;
+  const libItem = libraryCache.find(s => s.video_id === song.video_id);
+  const isApp = song.approved === true || (libItem && libItem.approved === true);
+  bar.style.display = "flex";
+  bar.innerHTML = `
+    <div class="review-confirm-head">
+      <span>🧐 Xác nhận duyệt bài hát</span>
+      <button type="button" onclick="dismissReviewConfirm()" style="padding:3px 8px;font-size:12px;">✕</button>
+    </div>
+    <div class="review-confirm-sub">
+      <strong>${escapeHtml(song.title || song.video_id)}</strong> — ${escapeHtml(song.artist || "YouTube")}<br/>
+      Beat & lời chạy chữ của bài này đã hoàn thiện chưa? ${isApp ? "(Đang gắn: Đã duyệt)" : "(Đang gắn: 🆕 Chưa duyệt)"}
+    </div>
+    <div class="review-confirm-actions">
+      <button type="button" class="primary" onclick="confirmReviewSong(true)">✅ Đã hoàn thiện</button>
+      <button type="button" onclick="openLyricsFromReview()">✏️ Chưa ổn — Sửa lời</button>
+      <button type="button" class="danger" onclick="deleteSongFromReview()">🗑️ Xóa bài</button>
+      <button type="button" onclick="dismissReviewConfirm()">⏭ Để sau</button>
+    </div>
+  `;
+}
+
+function closeReviewConfirmBar() {
+  _reviewConfirmSong = null;
+  _reviewAfterEnded = false;
+  const bar = document.getElementById("review-confirm-bar");
+  if (bar) {
+    bar.style.display = "none";
+    bar.innerHTML = "";
+  }
+}
+
+function dismissReviewConfirm() {
+  const wasEnded = _reviewAfterEnded;
+  closeReviewConfirmBar();
+  if (wasEnded) {
+    if (reviewModeActive) _playNextUnreviewedSong();
+    else _advanceAfterSongEnded();
+  }
+}
+
+function openLyricsFromReview() {
+  const song = _reviewConfirmSong || currentSong;
+  closeReviewConfirmBar();
+  if (song && currentSong && song.video_id === currentSong.video_id) {
+    openLyricsModal();
+  }
+}
+
+async function confirmReviewSong(approved = true) {
+  const song = _reviewConfirmSong || currentSong;
+  if (!song || !song.video_id) return;
+  const vid = song.video_id;
+  const wasEnded = _reviewAfterEnded;
+  try {
+    const res = await fetch(`/api/song/${encodeURIComponent(vid)}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approved: Boolean(approved) }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không thể lưu trạng thái duyệt.");
+    if (currentSong && currentSong.video_id === vid) currentSong.approved = Boolean(d.approved);
+    const hit = libraryCache.find(s => s.video_id === vid);
+    if (hit) hit.approved = Boolean(d.approved);
+    renderPlaylistTabs();
+    if (currentPanelMode === "library") renderLibraryList(false);
+    updateReviewQuickButton();
+    closeReviewConfirmBar();
+    showToast(d.approved ? `✅ Đã duyệt hoàn thiện "${song.title}" (đồng bộ Cloud)!` : `🆕 Đã giữ trạng thái Chưa duyệt cho "${song.title}".`);
+    if (reviewModeActive) {
+      _playNextUnreviewedSong(vid);
+    } else if (wasEnded) {
+      _advanceAfterSongEnded();
+    }
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+async function deleteSongFromReview() {
+  const song = _reviewConfirmSong || currentSong;
+  if (!song || !song.video_id) return;
+  const vid = song.video_id;
+  if (!confirm(`Xóa vĩnh viễn bài "${song.title || vid}" khỏi máy & Cloud?`)) return;
+  closeReviewConfirmBar();
+  try {
+    const res = await fetch(`/api/library/${encodeURIComponent(vid)}`, { method: "DELETE" });
+    if (!res.ok) throw new Error("Xóa bài thất bại.");
+    libraryCache = libraryCache.filter(s => s.video_id !== vid);
+    renderLibraryCategoryBar();
+    renderPlaylistTabs();
+    if (currentPanelMode === "library") renderLibraryList(false);
+    showToast(`🗑️ Đã xóa "${song.title}".`);
+    if (reviewModeActive) {
+      _playNextUnreviewedSong(vid);
+    } else {
+      returnToHomeStage(false, false);
+    }
+  } catch (e) {
+    showToast("❌ " + e.message);
+  }
+}
+
+function _playNextUnreviewedSong(excludeVid = "") {
+  const next = libraryCache.find(s => !s.approved && s.video_id !== excludeVid);
+  if (next) {
+    showToast(`🧐 Chuyển sang bài chưa duyệt tiếp theo: "${next.title}"`);
+    playLibrarySong(next.video_id);
+  } else {
+    showToast("🎉 Đã duyệt xong tất cả các bài trong thư viện!");
+    reviewModeActive = false;
+    const btn = document.getElementById("btn-lib-review-mode");
+    if (btn) {
+      btn.classList.remove("active");
+      btn.textContent = "🧐 Duyệt bài: Tắt";
+    }
+    _advanceAfterSongEnded();
   }
 }
 
