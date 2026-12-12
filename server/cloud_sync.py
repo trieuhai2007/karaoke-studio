@@ -39,6 +39,35 @@ _remote_song_files: dict[str, set[str]] = {}
 _file_locks_guard = threading.Lock()
 _file_locks: dict[str, threading.Lock] = {}
 _upload_queue_lock = threading.Lock()
+_pending_deleted_lock = threading.Lock()
+_pending_deleted_ts: dict[str, float] = {}
+_PENDING_DELETE_GRACE_SEC = 600.0
+
+
+def _mark_vids_pending_delete(vids: list[str]) -> None:
+    now = time.time()
+    with _pending_deleted_lock:
+        for v in vids:
+            if v:
+                _pending_deleted_ts[v] = now
+
+
+def _is_vid_pending_delete(vid: str) -> bool:
+    now = time.time()
+    with _pending_deleted_lock:
+        ts = _pending_deleted_ts.get(vid)
+        if ts is None:
+            return False
+        if now - ts > _PENDING_DELETE_GRACE_SEC:
+            _pending_deleted_ts.pop(vid, None)
+            return False
+        return True
+
+
+def _clear_vids_pending_delete(vids: list[str]) -> None:
+    with _pending_deleted_lock:
+        for v in vids:
+            _pending_deleted_ts.pop(v, None)
 
 
 def _get_file_lock(key: str) -> threading.Lock:
@@ -357,6 +386,9 @@ def sync_metadata_from_cloud() -> dict:
             _, vid, fname = parts
             if not vid or vid.startswith("_") or fname not in _SYNC_ALLOWED_FILES:
                 continue
+            if _is_vid_pending_delete(vid):
+                # Bỏ qua bài người dùng vừa xóa trên máy để sync định kỳ không tải ngược "hồi sinh" lại!
+                continue
 
             by_song.setdefault(vid, set()).add(fname)
             new_blobs[fpath] = blob_id
@@ -580,6 +612,9 @@ def upload_song_async(video_id: str, reason: str = "update") -> None:
 
 
 def delete_song_async(video_id: str) -> None:
+    if not video_id:
+        return
+    _mark_vids_pending_delete([video_id])
     if not is_cloud_sync_enabled():
         return
 
@@ -597,6 +632,7 @@ def delete_song_async(video_id: str) -> None:
                 manifest = _load_manifest()
                 manifest["songs"] = [s for s in (manifest.get("songs") or []) if s != video_id]
                 _save_manifest(manifest)
+                _clear_vids_pending_delete([video_id])
                 print(f"[CloudSync Delete OK] {video_id}", flush=True)
             except Exception as exc:
                 print(f"[CloudSync Delete Warning] {video_id}: {exc}", flush=True)
@@ -604,49 +640,64 @@ def delete_song_async(video_id: str) -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
-def delete_songs_batch_async(video_ids: list[str]) -> None:
-    """Xóa hàng loạt nhiều bài trên HF Private Dataset trong 1 commit nguyên tử duy nhất (tránh chạm rate-limit)."""
+def delete_songs_batch_sync(video_ids: list[str]) -> dict:
+    """Xóa hàng loạt nhiều bài trên HF Private Dataset ĐỒNG BỘ trong 1 commit nguyên tử duy nhất.
+    Đánh dấu pending_delete ngay lập tức để sync nền 2 phút không bao giờ hồi sinh bài vừa xóa."""
     vids = [v for v in dict.fromkeys(video_ids) if v]
-    if not vids or not is_cloud_sync_enabled():
+    if not vids:
+        return {"hf_ok": True, "hf_deleted": 0, "hf_error": ""}
+    _mark_vids_pending_delete(vids)
+    if not is_cloud_sync_enabled():
+        return {"hf_ok": True, "hf_deleted": 0, "hf_error": ""}
+
+    with _upload_queue_lock:
+        try:
+            from huggingface_hub import CommitOperationDelete
+
+            api = _get_hf_api()
+            repo_files = set(api.list_repo_files(repo_id=HF_DATASET_REPO, repo_type="dataset"))
+
+            ops = []
+            for vid in vids:
+                prefix = f"{_REMOTE_PREFIX}/{vid}/"
+                if any(f.startswith(prefix) for f in repo_files):
+                    ops.append(CommitOperationDelete(path_in_repo=f"{_REMOTE_PREFIX}/{vid}", is_folder=True))
+
+            if ops:
+                api.create_commit(
+                    repo_id=HF_DATASET_REPO,
+                    repo_type="dataset",
+                    operations=ops,
+                    commit_message=f"Batch delete {len(ops)} songs via Studio Admin",
+                )
+
+            vid_set = set(vids)
+            for vid in vids:
+                _remote_song_files.pop(vid, None)
+            manifest = _load_manifest()
+            manifest["songs"] = [s for s in (manifest.get("songs") or []) if s not in vid_set]
+            blobs = manifest.get("blobs")
+            if isinstance(blobs, dict):
+                for vid in vids:
+                    pfx = f"{_REMOTE_PREFIX}/{vid}/"
+                    for k in [k for k in blobs if k.startswith(pfx)]:
+                        blobs.pop(k, None)
+            _save_manifest(manifest)
+            _clear_vids_pending_delete(vids)
+            print(f"[CloudSync Batch Delete OK] {len(ops)}/{len(vids)} folders removed", flush=True)
+            return {"hf_ok": True, "hf_deleted": len(ops), "hf_error": ""}
+        except Exception as exc:
+            print(f"[CloudSync Batch Delete Warning]: {exc}", flush=True)
+            return {"hf_ok": False, "hf_deleted": 0, "hf_error": str(exc)}
+
+
+def delete_songs_batch_async(video_ids: list[str]) -> None:
+    """Wrapper chạy nền cho delete_songs_batch_sync."""
+    vids = [v for v in dict.fromkeys(video_ids) if v]
+    if not vids:
         return
-
-    def _run() -> None:
-        with _upload_queue_lock:
-            try:
-                from huggingface_hub import CommitOperationDelete
-
-                api = _get_hf_api()
-                # Chỉ tạo lệnh xóa cho những thư mục thực sự tồn tại trên repo (tránh lỗi 404 làm hủy cả commit)
-                try:
-                    repo_files = set(api.list_repo_files(repo_id=HF_DATASET_REPO, repo_type="dataset"))
-                except Exception:
-                    repo_files = set()
-
-                ops = []
-                for vid in vids:
-                    prefix = f"{_REMOTE_PREFIX}/{vid}/"
-                    if not repo_files or any(f.startswith(prefix) for f in repo_files):
-                        ops.append(CommitOperationDelete(path_in_repo=f"{_REMOTE_PREFIX}/{vid}", is_folder=True))
-
-                if ops:
-                    api.create_commit(
-                        repo_id=HF_DATASET_REPO,
-                        repo_type="dataset",
-                        operations=ops,
-                        commit_message=f"Batch delete {len(ops)} songs via Studio Admin",
-                    )
-
-                vid_set = set(vids)
-                for vid in vids:
-                    _remote_song_files.pop(vid, None)
-                manifest = _load_manifest()
-                manifest["songs"] = [s for s in (manifest.get("songs") or []) if s not in vid_set]
-                _save_manifest(manifest)
-                print(f"[CloudSync Batch Delete OK] {len(ops)}/{len(vids)} folders removed", flush=True)
-            except Exception as exc:
-                print(f"[CloudSync Batch Delete Warning]: {exc}", flush=True)
-
-    threading.Thread(target=_run, daemon=True).start()
+    _mark_vids_pending_delete(vids)
+    threading.Thread(target=delete_songs_batch_sync, args=(vids,), daemon=True).start()
 
 
 def upload_meta_batch_async(video_ids: list[str], reason: str = "admin-batch") -> None:

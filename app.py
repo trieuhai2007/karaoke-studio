@@ -46,6 +46,7 @@ from server.audio_utils import (
 from server.cloud_sync import (
     delete_song_async,
     delete_songs_batch_async,
+    delete_songs_batch_sync,
     ensure_song_audio_local,
     ensure_song_file_local,
     start_periodic_cloud_sync_loop,
@@ -1583,13 +1584,18 @@ def admin_batch_delete(req: AdminBatchIdsRequest):
         song_dir = CACHE_DIR / vid
         if song_dir.exists() and song_dir.is_dir():
             shutil.rmtree(song_dir, ignore_errors=True)
-            jobs_status.pop(vid, None)
             deleted.append(vid)
+        jobs_status.pop(vid, None)
 
-    if deleted:
-        remove_songs_from_playlists_and_history(deleted)
-        delete_songs_batch_async(deleted)
-    return {"status": "ok", "deleted": deleted, "count": len(deleted)}
+    remove_songs_from_playlists_and_history(vids)
+    # Xóa ĐỒNG BỘ trên Hugging Face trong 1 commit duy nhất (tránh sync nền 2 phút hồi sinh bài vừa xóa!)
+    hf_res = delete_songs_batch_sync(vids)
+    return {
+        "status": "ok",
+        "deleted": deleted,
+        "count": len(deleted) or len(vids),
+        **hf_res,
+    }
 
 
 @app.post("/api/admin/clean-garbage")
@@ -1608,9 +1614,8 @@ def admin_clean_garbage():
         if d.exists() and d.is_dir():
             shutil.rmtree(d, ignore_errors=True)
             removed.append(safe_vid)
-    if removed:
-        delete_songs_batch_async(removed)
-    return {"status": "ok", "removed": removed, "count": len(removed)}
+    hf_res = delete_songs_batch_sync(removed) if removed else {"hf_ok": True, "hf_deleted": 0, "hf_error": ""}
+    return {"status": "ok", "removed": removed, "count": len(removed), **hf_res}
 
 
 @app.post("/api/admin/batch-update")

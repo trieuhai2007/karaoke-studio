@@ -572,7 +572,7 @@ async function confirmBatchDelete() {
   const vids = [..._pendingDeleteIds];
   if (!vids.length) return;
   const btn = document.getElementById("btn-confirm-batch-del");
-  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang xóa..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang xóa & đồng bộ HF..."; }
   try {
     const res = await fetch("/api/admin/batch-delete", {
       method: "POST",
@@ -581,10 +581,17 @@ async function confirmBatchDelete() {
     });
     const d = await res.json();
     if (!res.ok) throw new Error(d.detail || "Lỗi xóa bài hát.");
+    const delSet = new Set(vids);
+    allSongs = allSongs.filter((s) => !delSet.has(s.video_id));
     for (const id of vids) selectedIds.delete(id);
-    if (previewSong && vids.includes(previewSong.video_id)) closePreviewDock();
+    if (previewSong && delSet.has(previewSong.video_id)) closePreviewDock();
     closeDeleteModal();
-    showToast(`🗑️ Đã xóa ${d.count} bài (đang đồng bộ 1 commit lên Hugging Face)!`);
+    renderTable();
+    if (d.hf_ok === false && d.hf_error) {
+      showToast(`⚠️ Đã xóa ${d.count} bài trên máy, nhưng HF báo lỗi: ${d.hf_error}`);
+    } else {
+      showToast(`🗑️ Đã xóa sạch ${d.count} bài trên máy & Hugging Face!`);
+    }
     await loadAdminLibrary();
   } catch (e) {
     showToast("❌ " + e.message);
