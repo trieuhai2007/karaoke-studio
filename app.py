@@ -76,6 +76,7 @@ from server.config import (
     THUMBS_DIR,
     YDL_BASE_OPTS,
     apply_runtime_cookies,
+    build_ydl_download_attempts,
     cancelled_jobs,
     check_cancelled,
     extract_video_id_from_url,
@@ -452,7 +453,7 @@ def _ensure_downloaded_and_normalized(
 
         raw_audio_template = str(song_dir / "original.%(ext)s")
         ydl_common = {
-            "format": "bestaudio*/best/18/140/251",
+            "format": "bestaudio[protocol^=http][protocol!=m3u8_native][protocol!=m3u8]/bestaudio*/best",
             "outtmpl": raw_audio_template,
             "noplaylist": True,
             "progress_hooks": [_ydl_progress_hook],
@@ -463,28 +464,19 @@ def _ensure_downloaded_and_normalized(
             }],
         }
 
-        ydl_attempts = [
-            {**YDL_BASE_OPTS, **ydl_common},
-            {
-                **{k: v for k, v in YDL_BASE_OPTS.items() if k != "cookiefile"},
-                "extractor_args": {
-                    "youtube": {
-                        "player_client": ["android_vr", "ios", "tv_embedded", "web"]
-                    }
-                },
-                **ydl_common,
-            },
-        ]
+        ydl_attempts = build_ydl_download_attempts(ydl_common)
 
         info = None
         last_dl_err: Exception | None = None
         for idx, attempt_opts in enumerate(ydl_attempts):
+            for stale_f in song_dir.glob("original_raw*"):
+                stale_f.unlink(missing_ok=True)
             try:
                 if idx > 0 and update_status:
                     check_cancelled(video_id)
                     jobs_status[video_id] = {
                         "status": "downloading",
-                        "message": "🔄 Thử lại tải nhạc YouTube qua luồng dự phòng (android_vr/ios)...",
+                        "message": f"🔄 Thử lại tải nhạc YouTube qua luồng dự phòng ({idx + 1}/{len(ydl_attempts)})...",
                     }
                 with yt_dlp.YoutubeDL(attempt_opts) as ydl:
                     info = ydl.extract_info(url, download=True)
@@ -582,7 +574,7 @@ def _try_download_official_instrumental(
                 "message": f"💿 Đang tải ứng viên #{idx}: {cand.get('title', '')}...",
             }
             cand_common = {
-                "format": "bestaudio*/best/18/140/251",
+                "format": "bestaudio[protocol^=http][protocol!=m3u8_native][protocol!=m3u8]/bestaudio*/best",
                 "outtmpl": str(song_dir / "inst_cand.%(ext)s"),
                 "noplaylist": True,
                 "progress_hooks": [_hook],
@@ -592,20 +584,11 @@ def _try_download_official_instrumental(
                     "preferredquality": "192",
                 }],
             }
-            cand_attempts = [
-                {**YDL_BASE_OPTS, **cand_common},
-                {
-                    **{k: v for k, v in YDL_BASE_OPTS.items() if k != "cookiefile"},
-                    "extractor_args": {
-                        "youtube": {
-                            "player_client": ["android_vr", "ios", "tv_embedded", "web"]
-                        }
-                    },
-                    **cand_common,
-                },
-            ]
+            cand_attempts = build_ydl_download_attempts(cand_common)
             dl_ok = False
             for c_opts in cand_attempts:
+                for stale_c in song_dir.glob("inst_cand*"):
+                    stale_c.unlink(missing_ok=True)
                 try:
                     with yt_dlp.YoutubeDL(c_opts) as ydl:
                         ydl.extract_info(cand["url"], download=True)

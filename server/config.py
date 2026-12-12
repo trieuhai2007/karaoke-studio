@@ -46,13 +46,30 @@ YDL_BASE_OPTS: dict = {
     "no_warnings": True,
     "js_runtimes": {"deno": {"path": None}, "node": {"path": None}},
     "remote_components": ["ejs:github"],
-    "extractor_args": {
-        "youtube": {
-            "player_client": ["tv", "web_safari", "mweb", "web"]
-        }
-    },
+    "retries": 4,
+    "fragment_retries": 4,
+    "extractor_retries": 2,
+    "concurrent_fragment_downloads": 1,
     **({"cookiefile": str(COOKIE_FILE)} if COOKIE_FILE.exists() else {}),
 }
+
+
+def build_ydl_download_attempts(common_opts: dict) -> list[dict]:
+    """Tạo chuỗi 4 tầng tải YouTube ĐỘC LẬP từng player_client (tránh trộn ios/web làm 403/404/part-Frag):
+    1) Mặc định sạch của yt-dlp mới nhất (tv_samsung + visionos, không cookies)
+    2) visionos độc lập (không cookies, không cần JS, lấy chuẩn Opus 251 HTTPS)
+    3) android_vr độc lập (không cookies, audio HTTP trực tiếp)
+    4) Mặc định có cookies (nếu có cookies.txt) cho bài giới hạn độ tuổi / yêu cầu đăng nhập."""
+    no_cookie_base = {k: v for k, v in YDL_BASE_OPTS.items() if k not in ("cookiefile", "extractor_args")}
+    attempts: list[dict] = [
+        {**no_cookie_base, **common_opts},
+        {**no_cookie_base, "extractor_args": {"youtube": {"player_client": ["visionos"]}}, **common_opts},
+        {**no_cookie_base, "extractor_args": {"youtube": {"player_client": ["android_vr"]}}, **common_opts},
+    ]
+    if YDL_BASE_OPTS.get("cookiefile"):
+        with_cookie_base = {k: v for k, v in YDL_BASE_OPTS.items() if k != "extractor_args"}
+        attempts.append({**with_cookie_base, **common_opts})
+    return attempts
 
 
 def apply_runtime_cookies(cookies_text: str) -> Path:
