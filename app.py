@@ -45,14 +45,17 @@ from server.audio_utils import (
 )
 from server.cloud_sync import (
     delete_song_async,
+    delete_songs_batch_async,
     ensure_song_audio_local,
     ensure_song_file_local,
     start_periodic_cloud_sync_loop,
     sync_metadata_async,
     sync_metadata_from_cloud,
     upload_cookies_to_cloud,
+    upload_meta_batch_async,
     upload_song_async,
 )
+from server.admin_tools import clean_song_title_pro, scan_admin_library
 from server.rap_detector import detect_rap_sections
 from server.auth import (
     SESSION_COOKIE_NAME,
@@ -141,6 +144,7 @@ from server.playlists import (
     delete_playlist,
     get_playlists_and_history,
     record_play_history,
+    remove_songs_from_playlists_and_history,
     update_playlist_song,
 )
 from server.shop_requests import (
@@ -770,6 +774,20 @@ def serve_home():
             headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
         )
     return {"message": "Backend đã sẵn sàng!"}
+
+
+@app.get("/admin")
+def serve_admin_studio():
+    """Trang Quản Trị Kho Nhạc Toàn Màn Hình (Chỉ dành cho bản PC Local, ẩn hoàn toàn trên Web Cloud)."""
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Trang Quản Trị Kho Nhạc chỉ khả dụng trên ứng dụng PC chủ shop.")
+    admin_path = STATIC_DIR / "admin.html"
+    if admin_path.exists():
+        return FileResponse(
+            str(admin_path),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+    raise HTTPException(status_code=404, detail="Không tìm thấy giao diện quản trị.")
 
 
 # ================= SEARCH & EXPLORE =================
@@ -1504,8 +1522,265 @@ def delete_song(video_id: str):
         raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
     shutil.rmtree(song_dir, ignore_errors=True)
     jobs_status.pop(vid, None)
+    remove_songs_from_playlists_and_history([vid])
     delete_song_async(vid)
     return {"status": "ok", "deleted": vid}
+
+
+# ================= STUDIO ADMIN (PC ONLY) =================
+
+def _require_pc_admin() -> None:
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Tính năng quản trị kho chỉ dành cho máy tính PC chủ shop.")
+
+
+class AdminBatchIdsRequest(BaseModel):
+    video_ids: list[str] = []
+
+
+class AdminBatchUpdateRequest(BaseModel):
+    video_ids: list[str] = []
+    action: str = "approve"  # "approve" | "unapprove" | "swap_title_artist" | "clean_titles"
+
+
+@app.get("/api/admin/library")
+def admin_list_library():
+    """Quét toàn bộ kho nhạc chi tiết (bao gồm bài thiếu lời, trùng lặp, tên rác, thư mục lỗi)."""
+    _require_pc_admin()
+    return scan_admin_library()
+
+
+@app.get("/api/admin/song/{video_id}")
+def admin_get_song_detail(video_id: str):
+    """Lấy đầy đủ meta.json + URL phát nhạc thử của 1 bài trong Trang Quản Trị."""
+    _require_pc_admin()
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    mf = song_dir / "meta.json"
+    if not mf.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(mf.read_text(encoding="utf-8"))
+    enrich_meta_urls(song_dir, data)
+    return data
+
+
+@app.post("/api/admin/batch-delete")
+def admin_batch_delete(req: AdminBatchIdsRequest):
+    """Xóa hàng loạt nhiều bài khỏi máy local + Playlist/History + 1 commit nguyên tử trên Hugging Face."""
+    _require_pc_admin()
+    vids: list[str] = []
+    for raw in req.video_ids or []:
+        try:
+            vids.append(_require_safe_id(str(raw).strip()))
+        except HTTPException:
+            continue
+    vids = list(dict.fromkeys(vids))
+    if not vids:
+        return {"status": "ok", "deleted": [], "count": 0}
+
+    deleted: list[str] = []
+    for vid in vids:
+        song_dir = CACHE_DIR / vid
+        if song_dir.exists() and song_dir.is_dir():
+            shutil.rmtree(song_dir, ignore_errors=True)
+            jobs_status.pop(vid, None)
+            deleted.append(vid)
+
+    if deleted:
+        remove_songs_from_playlists_and_history(deleted)
+        delete_songs_batch_async(deleted)
+    return {"status": "ok", "deleted": deleted, "count": len(deleted)}
+
+
+@app.post("/api/admin/clean-garbage")
+def admin_clean_garbage():
+    """Dọn sạch các thư mục rác trong songs_cache/ thiếu meta.json hoặc JSON hỏng."""
+    _require_pc_admin()
+    scan = scan_admin_library()
+    removed: list[str] = []
+    for g in scan.get("garbage_dirs") or []:
+        vid = str(g.get("video_id") or "")
+        try:
+            safe_vid = _require_safe_id(vid)
+        except HTTPException:
+            continue
+        d = CACHE_DIR / safe_vid
+        if d.exists() and d.is_dir():
+            shutil.rmtree(d, ignore_errors=True)
+            removed.append(safe_vid)
+    if removed:
+        delete_songs_batch_async(removed)
+    return {"status": "ok", "removed": removed, "count": len(removed)}
+
+
+@app.post("/api/admin/batch-update")
+def admin_batch_update(req: AdminBatchUpdateRequest):
+    """Cập nhật hàng loạt (duyệt / bỏ duyệt / đảo Tên↔Ca sĩ / dọn tên rác MV-Official) và đồng bộ 1 commit HF."""
+    _require_pc_admin()
+    action = (req.action or "").strip()
+    if action not in ("approve", "unapprove", "swap_title_artist", "clean_titles"):
+        raise HTTPException(status_code=400, detail="Hành động không hợp lệ.")
+
+    updated: list[dict] = []
+    updated_vids: list[str] = []
+    now = round(time.time(), 3)
+
+    for raw in dict.fromkeys(req.video_ids or []):
+        try:
+            vid = _require_safe_id(str(raw).strip())
+        except HTTPException:
+            continue
+        mf = CACHE_DIR / vid / "meta.json"
+        if not mf.exists():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+
+        changed = False
+        if action == "approve":
+            if not data.get("approved"):
+                data["approved"] = True
+                changed = True
+        elif action == "unapprove":
+            if data.get("approved") is not False:
+                data["approved"] = False
+                changed = True
+        elif action == "swap_title_artist":
+            old_t = str(data.get("title") or "").strip()
+            old_a = str(data.get("artist") or "").strip()
+            if old_t and old_a and old_a.lower() != "youtube":
+                data["title"], data["artist"] = old_a, old_t
+                changed = True
+        elif action == "clean_titles":
+            old_t = str(data.get("title") or "")
+            old_a = str(data.get("artist") or "")
+            new_t, new_a = clean_song_title_pro(old_t, old_a)
+            if new_t != old_t or new_a != old_a:
+                data["title"] = new_t
+                data["artist"] = new_a
+                changed = True
+
+        if changed:
+            data["updated_at"] = now
+            mf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            updated_vids.append(vid)
+            updated.append({"video_id": vid, "title": data.get("title"), "artist": data.get("artist"), "approved": bool(data.get("approved"))})
+
+    if updated_vids:
+        upload_meta_batch_async(updated_vids, f"admin-{action}")
+    return {"status": "ok", "action": action, "count": len(updated_vids), "updated": updated}
+
+
+@app.post("/api/admin/batch-refetch-lyrics")
+def admin_batch_refetch_lyrics(req: AdminBatchIdsRequest):
+    """Tìm lại lời bài hát online hàng loạt (tối đa 40 bài/lượt) + tự cập nhật Romaji Nhật & đồng bộ 1 commit HF."""
+    _require_pc_admin()
+    vids = list(dict.fromkeys(str(x).strip() for x in (req.video_ids or []) if str(x).strip()))[:40]
+    found_vids: list[str] = []
+    results: list[dict] = []
+    now = round(time.time(), 3)
+
+    for raw in vids:
+        try:
+            vid = _require_safe_id(raw)
+        except HTTPException:
+            continue
+        mf = CACHE_DIR / vid / "meta.json"
+        if not mf.exists():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        title = str(data.get("title") or "")
+        artist = str(data.get("artist") or "")
+        dur = int(data.get("duration") or 0)
+        lrc_found, src, is_word = fetch_lyrics_with_meta(title, artist, dur, video_id=vid)
+        if not lrc_found:
+            results.append({"video_id": vid, "ok": False, "title": title})
+            continue
+        data["lrc"] = lrc_found
+        if is_ttml_content(lrc_found):
+            data["ttml"] = lrc_found
+        else:
+            data.pop("ttml", None)
+        _attach_jp_romanization_safe(data, force=False, try_online=True)
+        data["updated_at"] = now
+        mf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        found_vids.append(vid)
+        results.append({"video_id": vid, "ok": True, "source": src, "is_word": is_word, "title": title})
+
+    if found_vids:
+        upload_meta_batch_async(found_vids, "admin-batch-lyrics")
+    return {"status": "ok", "found": len(found_vids), "total": len(vids), "results": results}
+
+
+@app.post("/api/admin/batch-romanize")
+def admin_batch_romanize(req: AdminBatchIdsRequest):
+    """Lấy Romaji chính chủ (Lyrical Nonsense -> MeCab) hàng loạt cho các bài tiếng Nhật đã chọn."""
+    _require_pc_admin()
+    vids = list(dict.fromkeys(str(x).strip() for x in (req.video_ids or []) if str(x).strip()))[:50]
+    updated_vids: list[str] = []
+    ln_count = 0
+    now = round(time.time(), 3)
+
+    for raw in vids:
+        try:
+            vid = _require_safe_id(raw)
+        except HTTPException:
+            continue
+        mf = CACHE_DIR / vid / "meta.json"
+        if not mf.exists():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        res = _attach_jp_romanization_safe(data, force=True, try_online=True)
+        if res.get("roman_lines"):
+            data["updated_at"] = now
+            mf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            updated_vids.append(vid)
+            if data.get("roman_source") == "lyrical_nonsense":
+                ln_count += 1
+
+    if updated_vids:
+        upload_meta_batch_async(updated_vids, "admin-batch-romaji")
+    return {"status": "ok", "updated": len(updated_vids), "lyrical_nonsense": ln_count}
+
+
+@app.post("/api/admin/batch-requeue-kaggle")
+def admin_batch_requeue_kaggle(req: AdminBatchIdsRequest):
+    """Đẩy các bài đã chọn vào hàng chờ Kaggle GPU để tách lại beat (đồng thời giữ hoặc xóa bản cũ tùy user)."""
+    _require_pc_admin()
+    items: list[dict] = []
+    for raw in dict.fromkeys(req.video_ids or []):
+        try:
+            vid = _require_safe_id(str(raw).strip())
+        except HTTPException:
+            continue
+        mf = CACHE_DIR / vid / "meta.json"
+        title, artist = vid, "YouTube"
+        if mf.exists():
+            try:
+                d = json.loads(mf.read_text(encoding="utf-8"))
+                title = str(d.get("title") or vid)
+                artist = str(d.get("artist") or "YouTube")
+            except Exception:
+                pass
+        items.append({
+            "video_id": vid,
+            "url": f"https://www.youtube.com/watch?v={vid}",
+            "title": title,
+            "artist": artist,
+            "source": "admin-requeue",
+        })
+    if not items:
+        return {"status": "ok", "added": 0}
+    res = enqueue_kaggle_batch_items(items)
+    return {"status": "ok", **res}
 
 
 def _attach_rap_sections_safe(song_dir: Path, meta: dict, force: bool = False) -> None:

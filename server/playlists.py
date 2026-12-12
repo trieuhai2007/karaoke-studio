@@ -120,3 +120,27 @@ def record_play_history(video_id: str, title: str, artist: str) -> list[dict]:
         data["history"] = hist[:40]
         _save_data(data, f"history {video_id}")
         return data["history"]
+
+
+def remove_songs_from_playlists_and_history(video_ids: list[str]) -> None:
+    """Gỡ sạch danh sách bài đã xóa khỏi tất cả Playlist và Lịch sử phát."""
+    vid_set = {v for v in video_ids if v}
+    if not vid_set:
+        return
+    with _pl_lock:
+        data = _load_data()
+        changed = False
+        for pl in data["playlists"]:
+            old_songs = list(pl.get("songs") or [])
+            new_songs = [s for s in old_songs if s not in vid_set]
+            if len(new_songs) != len(old_songs):
+                pl["songs"] = new_songs
+                pl["updated_at"] = round(time.time(), 3)
+                changed = True
+        old_hist = list(data["history"])
+        new_hist = [h for h in old_hist if h.get("video_id") not in vid_set]
+        if len(new_hist) != len(old_hist):
+            data["history"] = new_hist
+            changed = True
+        if changed:
+            _save_data(data, f"prune {len(vid_set)} deleted")

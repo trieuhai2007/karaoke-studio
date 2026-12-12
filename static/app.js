@@ -4201,9 +4201,11 @@ function applyCloudModeUI(authInfo) {
     "btn-menu-sep",
     "btn-menu-wizard",
     "btn-menu-clean-cache",
+    "btn-menu-admin-pro",
     "btn-menu-batch-import",
     "btn-menu-shop-inbox",
     "menu-ctrl-offset-row",
+    "btn-lib-admin-pro",
     "btn-lib-review-mode",
     "btn-lib-batch-import",
     "btn-lib-audit",
@@ -4288,6 +4290,15 @@ function _startAppAfterAuth() {
   }
   setTimeout(() => {
     dismissIntro();
+    const playParam = (new URLSearchParams(window.location.search).get("play") || "").trim();
+    if (playParam && /^[A-Za-z0-9_-]{3,64}$/.test(playParam)) {
+      fetch(`/api/status/${encodeURIComponent(playParam)}`)
+        .then(r => (r.ok ? r.json() : null))
+        .then(st => {
+          if (st && st.data) loadSong(st.data, false);
+        })
+        .catch(() => {});
+    }
     if (!cloudModeActive) {
       setTimeout(() => openSetupWizard(false), 380);
     }

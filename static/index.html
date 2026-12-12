@@ -105,6 +105,7 @@
 
         <div class="menu-divider"></div>
         <div class="menu-section-title">⚙️ Hệ thống</div>
+        <button id="btn-menu-admin-pro" onclick="closeMoreMenu(); window.open('/admin', '_blank');" title="Mở Trang Quản Trị Kho Nhạc toàn màn hình (xóa hàng loạt, lọc bài lỗi/trùng, sửa nhanh tên/lời)">🎛️ Quản lý kho (Pro)</button>
         <button id="btn-menu-batch-import" onclick="closeMoreMenu(); openBatchImportModal();">🚀 Nhập Playlist (Spotify/YT → Kaggle)</button>
         <button id="btn-menu-shop-inbox" onclick="closeMoreMenu(); openShopInboxModal();">📩 Yêu cầu làm lời chạy chữ</button>
         <button id="btn-menu-wizard" onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
@@ -204,6 +205,7 @@
         <div id="playlist-tabs-bar" class="playlist-tabs-bar"></div>
         <div id="playlist-active-bar" class="playlist-active-bar" style="display:none;"></div>
         <div id="library-toolbar" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+          <button type="button" id="btn-lib-admin-pro" class="primary" onclick="window.open('/admin', '_blank')" title="Mở Trang Quản Trị Kho Nhạc toàn màn hình (xóa hàng loạt, lọc bài lỗi/trùng, sửa nhanh trên bảng)">🎛️ Quản lý kho (Pro)</button>
           <button type="button" id="btn-lib-review-mode" onclick="toggleReviewMode()" title="Bật chế độ duyệt bài chưa nghe trên máy tính — tự hiện nút xác nhận hoàn thiện sau mỗi bài">🧐 Duyệt bài: Tắt</button>
           <button type="button" id="btn-lib-batch-import" onclick="openBatchImportModal()" title="Dán link Playlist Spotify / YouTube để gửi lên hàng chờ Kaggle GPU">🚀 Nhập Playlist</button>
           <button type="button" id="btn-lib-audit" onclick="auditLibraryMissing()">🔍 Kiểm tra file</button>

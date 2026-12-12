@@ -604,6 +604,88 @@ def delete_song_async(video_id: str) -> None:
     threading.Thread(target=_run, daemon=True).start()
 
 
+def delete_songs_batch_async(video_ids: list[str]) -> None:
+    """Xóa hàng loạt nhiều bài trên HF Private Dataset trong 1 commit nguyên tử duy nhất (tránh chạm rate-limit)."""
+    vids = [v for v in dict.fromkeys(video_ids) if v]
+    if not vids or not is_cloud_sync_enabled():
+        return
+
+    def _run() -> None:
+        with _upload_queue_lock:
+            try:
+                from huggingface_hub import CommitOperationDelete
+
+                api = _get_hf_api()
+                # Chỉ tạo lệnh xóa cho những thư mục thực sự tồn tại trên repo (tránh lỗi 404 làm hủy cả commit)
+                try:
+                    repo_files = set(api.list_repo_files(repo_id=HF_DATASET_REPO, repo_type="dataset"))
+                except Exception:
+                    repo_files = set()
+
+                ops = []
+                for vid in vids:
+                    prefix = f"{_REMOTE_PREFIX}/{vid}/"
+                    if not repo_files or any(f.startswith(prefix) for f in repo_files):
+                        ops.append(CommitOperationDelete(path_in_repo=f"{_REMOTE_PREFIX}/{vid}", is_folder=True))
+
+                if ops:
+                    api.create_commit(
+                        repo_id=HF_DATASET_REPO,
+                        repo_type="dataset",
+                        operations=ops,
+                        commit_message=f"Batch delete {len(ops)} songs via Studio Admin",
+                    )
+
+                vid_set = set(vids)
+                for vid in vids:
+                    _remote_song_files.pop(vid, None)
+                manifest = _load_manifest()
+                manifest["songs"] = [s for s in (manifest.get("songs") or []) if s not in vid_set]
+                _save_manifest(manifest)
+                print(f"[CloudSync Batch Delete OK] {len(ops)}/{len(vids)} folders removed", flush=True)
+            except Exception as exc:
+                print(f"[CloudSync Batch Delete Warning]: {exc}", flush=True)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def upload_meta_batch_async(video_ids: list[str], reason: str = "admin-batch") -> None:
+    """Đẩy hàng loạt meta.json đã sửa lên HF Private Dataset trong 1 commit nguyên tử duy nhất."""
+    vids = [v for v in dict.fromkeys(video_ids) if v]
+    if not vids or not is_cloud_sync_enabled():
+        return
+
+    def _run() -> None:
+        with _upload_queue_lock:
+            try:
+                from huggingface_hub import CommitOperationAdd
+
+                api = _get_hf_api()
+                ops = []
+                for vid in vids:
+                    mf = CACHE_DIR / vid / "meta.json"
+                    if mf.is_file():
+                        ops.append(
+                            CommitOperationAdd(
+                                path_in_repo=f"{_REMOTE_PREFIX}/{vid}/meta.json",
+                                path_or_fileobj=str(mf),
+                            )
+                        )
+                if not ops:
+                    return
+                api.create_commit(
+                    repo_id=HF_DATASET_REPO,
+                    repo_type="dataset",
+                    operations=ops,
+                    commit_message=f"Batch update {len(ops)} songs ({reason})",
+                )
+                print(f"[CloudSync Batch Meta OK] {len(ops)} songs ({reason})", flush=True)
+            except Exception as exc:
+                print(f"[CloudSync Batch Meta Warning] ({reason}): {exc}", flush=True)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def push_all_local_songs() -> dict:
     """Đẩy toàn bộ thư viện hiện có trên máy lên HF Private Dataset trong 1 commit duy nhất."""
     if not is_cloud_sync_enabled():

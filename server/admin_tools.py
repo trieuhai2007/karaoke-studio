@@ -1,0 +1,243 @@
+"""Công cụ quản trị kho nhạc chuyên nghiệp (PC Only) cho trang /admin."""
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from collections import defaultdict
+from pathlib import Path
+
+from server.config import CACHE_DIR
+from server.ytmusic import is_vietnamese_song
+
+_CAT_HANGUL_RE = re.compile(r"[\uAC00-\uD7A3]")
+_CAT_KANA_RE = re.compile(r"[\u3040-\u30FF]")
+_CAT_HANZI_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF]")
+_ENHANCED_LRC_RE = re.compile(r"<\d+:\d+(?:\.\d+)?>")
+
+_MESSY_TITLE_RE = re.compile(
+    r"(?i)(?:\bofficial\b|\bmusic\s*video\b|\bmusic\s*clip\b|\bmv\b|\byoutube\b|\blyrics?\b|\bkaraoke\b|\bvisualizer\b|\bhd\b|\b4k\b|\btopic\b|\bvevo\b|【[^】]*】|\[[^\]]*\]|［[^］]*］|『[^』]*』|\s-\s)"
+)
+
+
+def _detect_category(title: str, artist: str, lrc_sample: str = "") -> str:
+    sample = f"{title} {artist} {lrc_sample[:500]}"
+    if _CAT_HANGUL_RE.search(sample):
+        return "kr"
+    if _CAT_KANA_RE.search(sample):
+        return "jp"
+    if _CAT_HANZI_RE.search(sample):
+        return "cn"
+    if is_vietnamese_song(title, artist) or is_vietnamese_song(lrc_sample[:500], ""):
+        return "vi"
+    return "en"
+
+
+def _norm_dup_key(text: str) -> str:
+    s = unicodedata.normalize("NFKC", text or "").lower()
+    # Loại rác ngoặc vuông/tròn trước khi gom nhóm trùng
+    s = re.sub(r"[\(\[\{（【「『].*?[\)\]\}）】」』]", " ", s)
+    s = re.sub(
+        r"(?i)\b(?:official|mv|music\s*video|music\s*clip|lyric|lyrics|audio|hd|4k|visualizer|karaoke|ver\.?|version|full|youtube|topic|vevo)\b",
+        " ",
+        s,
+    )
+    s = re.sub(r"[^\w\u00C0-\u024F\u1E00-\u1EFF\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7A3]+", "", s)
+    return s.strip()
+
+
+def clean_song_title_pro(title: str, artist: str) -> tuple[str, str]:
+    """Làm sạch rác YouTube trong tên bài & ca sĩ (an toàn, giữ nguyên tên gốc nếu làm sạch ra rỗng)."""
+    t = unicodedata.normalize("NFKC", title or "").strip()
+    a = unicodedata.normalize("NFKC", artist or "").strip()
+
+    # Gỡ ngoặc rỗng [] ［］ ()
+    t = re.sub(r"\[\s*\]|［\s*］|\(\s*\)", " ", t)
+    # Gỡ tag rác kiểu [Official MV], (Music Video), 【Ado】...
+    t = re.sub(r"【[^】]*】", " ", t)
+    t = re.sub(
+        r"[\(\[]\s*[^)\]]*(?:official|mv|music\s*video|music\s*clip|lyric|audio|visualizer|hd|4k|youtube|ver\.?|full)[^)\]]*[\)\]]",
+        " ",
+        t,
+        flags=re.I,
+    )
+    t = re.sub(
+        r"(?i)(?:-|–|—|\|)?\s*\b(?:official\s*(?:music\s*video|video|audio|mv|lyric\s*video)?|music\s*clip|m/v|mv|youtube|hd|4k|visualizer)\b",
+        " ",
+        t,
+    )
+    # Gỡ dấu ngoặc kiểu 『炎』 / 「怪物」 nếu bao quanh tên bài
+    m_jp = re.search(r"[『「]([^』」]{1,40})[』」]", t)
+    if m_jp and len(t) > len(m_jp.group(1)) + 3:
+        # VD: "LiSA 『炎』" -> title="炎", nếu artist trống hoặc chứa LiSA thì giữ artist gọn
+        prefix = t[: m_jp.start()].strip(" -–—/・")
+        if prefix and (not a or prefix.lower() in a.lower() or "youtube" in a.lower()):
+            a = prefix
+        t = m_jp.group(1).strip()
+
+    # Dọn tên ca sĩ rác: " - Topic", "Official", "YouTube", "VEVO"
+    a = re.sub(r"(?i)\s*-\s*topic\b", "", a)
+    a = re.sub(r"(?i)\b(?:official\s*channel|official|youtube|vevo)\b", " ", a)
+    a = re.sub(r"\s+", " ", a).strip(" -–—|/,")
+    t = re.sub(r"\s+", " ", t).strip(" -–—|/")
+
+    # Nếu title có dạng "Artist - Song" và phần đầu trùng artist -> giữ phần Song
+    if " - " in t:
+        p1, p2 = [p.strip() for p in t.split(" - ", 1)]
+        if p1 and p2:
+            if a and (p1.lower() in a.lower() or a.lower() in p1.lower()):
+                t = p2
+            elif not a or a.lower() == "youtube":
+                a, t = p1, p2
+
+    return (t or title.strip()), (a or artist.strip() or "YouTube")
+
+
+def _classify_lyrics(data: dict) -> str:
+    ttml = str(data.get("ttml") or "").strip()
+    lrc = str(data.get("lrc") or "").strip()
+    if ttml and ("<span" in ttml.lower() or "itunes:timing=\"word\"" in ttml.lower()):
+        return "word"
+    if lrc and _ENHANCED_LRC_RE.search(lrc):
+        return "word"
+    if ttml or lrc:
+        return "line"
+    return "none"
+
+
+def scan_admin_library() -> dict:
+    """Quét toàn bộ kho nhạc chi tiết cho Trang Quản Trị /admin (PC Only)."""
+    songs: list[dict] = []
+    garbage_dirs: list[dict] = []
+
+    if CACHE_DIR.exists():
+        for entry in sorted(CACHE_DIR.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_dir() or entry.name.startswith(".") or entry.name == "_thumbs":
+                continue
+
+            # Tính dung lượng thư mục
+            total_bytes = 0
+            file_names: list[str] = []
+            try:
+                for f in entry.iterdir():
+                    if f.is_file():
+                        file_names.append(f.name)
+                        try:
+                            total_bytes += f.stat().st_size
+                        except OSError:
+                            pass
+            except OSError:
+                continue
+
+            meta_file = entry / "meta.json"
+            if not meta_file.exists():
+                garbage_dirs.append({
+                    "video_id": entry.name,
+                    "reason": "Thiếu meta.json",
+                    "files": file_names[:8],
+                    "size_mb": round(total_bytes / (1024 * 1024), 2),
+                })
+                continue
+
+            try:
+                data = json.loads(meta_file.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("meta.json không phải JSON object")
+            except Exception as exc:
+                garbage_dirs.append({
+                    "video_id": entry.name,
+                    "reason": f"meta.json lỗi ({str(exc)[:60]})",
+                    "files": file_names[:8],
+                    "size_mb": round(total_bytes / (1024 * 1024), 2),
+                })
+                continue
+
+            vid = str(data.get("video_id") or entry.name)
+            title = str(data.get("title") or vid)
+            artist = str(data.get("artist") or "YouTube")
+            lrc_raw = str(data.get("ttml") or data.get("lrc") or "")
+            lyrics_type = _classify_lyrics(data)
+            play_cnt = int(data.get("play_count") or 0)
+            is_approved = bool(data["approved"]) if "approved" in data else (play_cnt > 0)
+            cat = _detect_category(title, artist, lrc_raw)
+            has_local_inst = (entry / "instrumental.mp3").exists()
+            has_inst_url = bool(data.get("instrumental_url"))
+            has_vocals = (entry / "vocals.mp3").exists() or bool(data.get("vocals_url"))
+            has_original = (entry / "original.mp3").exists() or bool(data.get("original_url"))
+            roman_lines = data.get("roman_lines") if isinstance(data.get("roman_lines"), list) else []
+            roman_source = str(data.get("roman_source") or "")
+            rap_sections = data.get("rap_sections") if isinstance(data.get("rap_sections"), list) else []
+            messy = bool(_MESSY_TITLE_RE.search(title) or _MESSY_TITLE_RE.search(artist) or len(title) > 58)
+            missing_audio = (not has_local_inst) and (not has_inst_url)
+
+            songs.append({
+                "video_id": vid,
+                "title": title,
+                "artist": artist,
+                "duration": int(data.get("duration") or 0),
+                "category": cat,
+                "lyrics_type": lyrics_type,
+                "has_lyrics": lyrics_type != "none",
+                "has_local_inst": has_local_inst,
+                "missing_audio": missing_audio,
+                "has_vocals": has_vocals,
+                "has_original": has_original,
+                "karaoke_mode": str(data.get("karaoke_mode") or "backing"),
+                "separated_by": str(data.get("separated_by") or ""),
+                "official_inst_id": str(data.get("official_inst_id") or ""),
+                "roman_source": roman_source,
+                "roman_count": len(roman_lines),
+                "rap_count": len(rap_sections),
+                "approved": is_approved,
+                "play_count": play_cnt,
+                "offset_ms": int(data.get("offset_ms") or 0),
+                "pitch": int(data.get("pitch") or 0),
+                "messy_title": messy,
+                "size_mb": round(total_bytes / (1024 * 1024), 2),
+                "updated_at": float(data.get("updated_at") or meta_file.stat().st_mtime),
+                "duplicate_group": "",
+                "duplicate_count": 0,
+            })
+
+    # Phát hiện nhóm trùng bài (theo tên đã chuẩn hóa)
+    by_norm_title: dict[str, list[dict]] = defaultdict(list)
+    for s in songs:
+        nk = _norm_dup_key(s["title"])
+        if len(nk) >= 3:
+            by_norm_title[nk].append(s)
+
+    dup_idx = 0
+    duplicate_song_count = 0
+    for nk, group in by_norm_title.items():
+        if len(group) >= 2:
+            dup_idx += 1
+            gid = f"dup_{dup_idx}"
+            for item in group:
+                item["duplicate_group"] = gid
+                item["duplicate_count"] = len(group)
+                duplicate_song_count += 1
+
+    # Thống kê nhanh cho thanh sức khỏe kho nhạc
+    stats = {
+        "total": len(songs),
+        "garbage_dirs": len(garbage_dirs),
+        "unreviewed": sum(1 for s in songs if not s["approved"]),
+        "approved": sum(1 for s in songs if s["approved"]),
+        "no_lyrics": sum(1 for s in songs if s["lyrics_type"] == "none"),
+        "line_only": sum(1 for s in songs if s["lyrics_type"] == "line"),
+        "word_lyrics": sum(1 for s in songs if s["lyrics_type"] == "word"),
+        "duplicates": duplicate_song_count,
+        "duplicate_groups": dup_idx,
+        "messy_titles": sum(1 for s in songs if s["messy_title"]),
+        "missing_audio": sum(1 for s in songs if s["missing_audio"]),
+        "jp_no_official_romaji": sum(
+            1 for s in songs if s["category"] == "jp" and s["has_lyrics"] and s["roman_source"] not in ("lyrical_nonsense", "manual")
+        ),
+        "total_size_mb": round(sum(s["size_mb"] for s in songs) + sum(g["size_mb"] for g in garbage_dirs), 1),
+    }
+
+    return {
+        "songs": songs,
+        "garbage_dirs": garbage_dirs,
+        "stats": stats,
+    }

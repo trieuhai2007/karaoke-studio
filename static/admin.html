@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quản Trị Kho Nhạc (Pro) — Karaoke Studio</title>
+  <link rel="stylesheet" href="/static/admin.css?v=20261212c" />
+</head>
+<body>
+  <div class="admin-shell">
+    <header class="admin-header">
+      <div class="brand-row">
+        <div class="brand-title">
+          🎛️ Quản Trị Kho Nhạc
+          <span class="brand-badge">PC STUDIO PRO</span>
+        </div>
+        <span id="header-meta" style="font-size:12px;color:var(--muted);">Đang tải kho nhạc...</span>
+      </div>
+      <div class="header-actions">
+        <button type="button" onclick="loadAdminLibrary(true)" title="Tải lại toàn bộ kho từ đĩa">🔄 Làm mới</button>
+        <button type="button" onclick="exportLibraryCsv()" title="Xuất danh sách hiện đang lọc ra file CSV (mở được bằng Excel/Sheets)">📥 Xuất CSV</button>
+        <button type="button" class="primary" onclick="window.location.href='/'">🎤 Về phòng hát</button>
+      </div>
+    </header>
+
+    <!-- Thanh KPI sức khỏe kho nhạc (bấm trực tiếp để lọc) -->
+    <section class="kpi-strip" id="kpi-strip">
+      <button class="kpi-card active" data-issue="all" onclick="setIssueFilter('all')">
+        <span class="kpi-label">📚 Tổng bài hát</span>
+        <span class="kpi-val" id="kpi-total">—</span>
+      </button>
+      <button class="kpi-card" data-issue="unreviewed" onclick="setIssueFilter('unreviewed')">
+        <span class="kpi-label">🆕 Chưa duyệt</span>
+        <span class="kpi-val warn" id="kpi-unreviewed">—</span>
+      </button>
+      <button class="kpi-card" data-issue="no_lyrics" onclick="setIssueFilter('no_lyrics')">
+        <span class="kpi-label">❌ Thiếu lời</span>
+        <span class="kpi-val err" id="kpi-no-lyrics">—</span>
+      </button>
+      <button class="kpi-card" data-issue="line_only" onclick="setIssueFilter('line_only')">
+        <span class="kpi-label">📝 Chỉ từng dòng</span>
+        <span class="kpi-val warn" id="kpi-line-only">—</span>
+      </button>
+      <button class="kpi-card" data-issue="duplicates" onclick="setIssueFilter('duplicates')">
+        <span class="kpi-label">👯 Nghi trùng bài</span>
+        <span class="kpi-val sky" id="kpi-duplicates">—</span>
+      </button>
+      <button class="kpi-card" data-issue="messy_title" onclick="setIssueFilter('messy_title')">
+        <span class="kpi-label">🏷️ Tên rác / MV</span>
+        <span class="kpi-val warn" id="kpi-messy">—</span>
+      </button>
+      <button class="kpi-card" data-issue="jp_romaji" onclick="setIssueFilter('jp_romaji')">
+        <span class="kpi-label">🇯🇵 Thiếu Romaji chuẩn</span>
+        <span class="kpi-val sky" id="kpi-jp-rom">—</span>
+      </button>
+      <button class="kpi-card" data-issue="approved" onclick="setIssueFilter('approved')">
+        <span class="kpi-label">✅ Đã duyệt</span>
+        <span class="kpi-val ok" id="kpi-approved">—</span>
+      </button>
+    </section>
+
+    <!-- Cảnh báo thư mục rác (thiếu meta.json) -->
+    <div id="garbage-banner" class="garbage-banner">
+      <div>
+        <strong>⚠️ Phát hiện <span id="garbage-count">0</span> thư mục rác thiếu <code>meta.json</code>:</strong>
+        <span id="garbage-names" style="color:var(--muted);margin-left:6px;"></span>
+      </div>
+      <button type="button" class="danger" id="btn-clean-garbage" onclick="cleanGarbageDirs()">🧹 Dọn sạch thư mục rác</button>
+    </div>
+
+    <!-- Thanh tìm kiếm & bộ lọc kết hợp -->
+    <section class="toolbar">
+      <div class="toolbar-row">
+        <input id="admin-search" class="search-input" type="search" placeholder="🔍 Tìm nhanh theo tên bài, ca sĩ, video_id..." oninput="renderTable()" />
+        <select id="admin-sort" class="select-ctrl" onchange="renderTable()" title="Sắp xếp danh sách">
+          <option value="updated_desc">🕒 Mới cập nhật nhất</option>
+          <option value="title_asc">🔤 Tên bài A → Z</option>
+          <option value="artist_asc">👤 Ca sĩ A → Z</option>
+          <option value="plays_desc">🔥 Lượt hát cao nhất</option>
+          <option value="dup_group">👯 Gom nhóm trùng lặp</option>
+          <option value="size_desc">💾 Dung lượng lớn nhất</option>
+        </select>
+        <div class="chip-group" id="lang-chips">
+          <button type="button" class="chip active" data-lang="all" onclick="setLangFilter('all')">Tất cả ngôn ngữ</button>
+          <button type="button" class="chip" data-lang="vi" onclick="setLangFilter('vi')">🇻🇳 Việt</button>
+          <button type="button" class="chip" data-lang="jp" onclick="setLangFilter('jp')">🇯🇵 Nhật</button>
+          <button type="button" class="chip" data-lang="kr" onclick="setLangFilter('kr')">🇰🇷 Hàn</button>
+          <button type="button" class="chip" data-lang="cn" onclick="setLangFilter('cn')">🇨🇳 Trung</button>
+          <button type="button" class="chip" data-lang="en" onclick="setLangFilter('en')">🇺🇸 Âu Mỹ</button>
+        </div>
+      </div>
+      <div class="toolbar-row" style="justify-content:space-between;">
+        <div class="chip-group" id="extra-chips">
+          <button type="button" class="chip" data-issue="missing_audio" onclick="setIssueFilter('missing_audio')">⚠️ Thiếu file nhạc</button>
+          <button type="button" class="chip" data-issue="has_rap" onclick="setIssueFilter('has_rap')">🔥 Có đoạn Rap</button>
+          <button type="button" class="chip" data-issue="official_inst" onclick="setIssueFilter('official_inst')">💿 Official Inst</button>
+        </div>
+        <span id="filter-summary" style="font-size:12px;color:var(--muted);">Hiển thị 0 bài • Mẹo: Giữ <strong>Shift + Click</strong> ô tick để chọn hàng loạt!</span>
+      </div>
+    </section>
+
+    <!-- Thanh hành động hàng loạt khi chọn >= 1 bài -->
+    <div id="batch-bar" class="batch-bar">
+      <div class="batch-left">
+        <span class="batch-count" id="batch-count-label">Đã chọn 0 bài</span>
+        <button type="button" onclick="selectAllFiltered()">☑️ Chọn tất cả đang lọc</button>
+        <button type="button" onclick="clearSelection()">✕ Bỏ chọn</button>
+      </div>
+      <div class="batch-actions">
+        <button type="button" class="success" onclick="runBatchUpdate('approve')">✅ Duyệt</button>
+        <button type="button" onclick="runBatchUpdate('unapprove')">↩️ Bỏ duyệt</button>
+        <button type="button" onclick="runBatchUpdate('swap_title_artist')" title="Đảo Tên bài ↔ Ca sĩ cho các bài bị ngược">⇄ Đảo Tên/Ca sĩ</button>
+        <button type="button" class="amber" onclick="runBatchUpdate('clean_titles')" title="Tự gỡ rác [Official MV], -MUSiC CLiP, YouTube, Topic...">✨ Dọn tên rác</button>
+        <button type="button" id="btn-batch-lyrics" onclick="runBatchRefetchLyrics()" title="Tìm lại lời online cho tối đa 40 bài/lượt">🔍 Tìm lại lời</button>
+        <button type="button" id="btn-batch-romaji" onclick="runBatchRomanize()" title="Lấy Romaji chính chủ (Lyrical Nonsense -> MeCab) cho các bài Nhật">🌐 Lấy Romaji</button>
+        <button type="button" onclick="runBatchRequeueKaggle()" title="Đẩy lại vào hàng chờ Kaggle GPU để tách lại beat">🔥 Đẩy Kaggle</button>
+        <button type="button" class="danger" onclick="openBatchDeleteModal()">🗑️ Xóa hàng loạt</button>
+      </div>
+    </div>
+
+    <!-- Bảng dữ liệu kho nhạc -->
+    <div class="table-wrap">
+      <table class="song-table">
+        <thead>
+          <tr>
+            <th class="chk-cell">
+              <input id="chk-select-all" type="checkbox" title="Chọn / bỏ chọn toàn bộ danh sách đang hiển thị" onchange="toggleHeaderCheckbox(this.checked)" />
+            </th>
+            <th>Bài hát (bấm trực tiếp để sửa tên)</th>
+            <th>Ca sĩ (sửa nhanh)</th>
+            <th>Ngôn ngữ</th>
+            <th>Beat</th>
+            <th>Lời</th>
+            <th>Romaji / Rap</th>
+            <th>Duyệt</th>
+            <th>Hát / Dung lượng</th>
+            <th>Thao tác</th>
+          </tr>
+        </thead>
+        <tbody id="song-tbody">
+          <tr><td colspan="10" class="empty-state">⏳ Đang tải danh sách bài hát...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Thanh nghe thử & duyệt siêu tốc ở đáy trang -->
+  <div id="preview-dock" class="preview-dock hidden">
+    <div class="dock-info">
+      <img id="dock-thumb" src="" alt="" />
+      <div class="dock-text">
+        <div class="dock-title" id="dock-title">—</div>
+        <div class="dock-sub" id="dock-sub">—</div>
+        <div class="dock-lyric" id="dock-lyric">♪ Đang sẵn sàng nghe thử...</div>
+      </div>
+    </div>
+    <div class="dock-center">
+      <div class="dock-controls">
+        <button type="button" class="primary" id="dock-play-btn" onclick="toggleDockPlay()">▶ Phát</button>
+        <button type="button" onclick="jumpDockPct(0)">0%</button>
+        <button type="button" onclick="jumpDockPct(0.35)" title="Nhảy tới đoạn điệp khúc (~35%)">35%</button>
+        <button type="button" onclick="jumpDockPct(0.55)">55%</button>
+        <button type="button" onclick="jumpDockPct(0.75)">75%</button>
+        <button type="button" id="dock-vocal-btn" onclick="toggleDockVocal()" title="Bật/tắt giọng ca sĩ gốc để kiểm tra khớp beat & lời">🎤 Giọng gốc: Tắt</button>
+      </div>
+      <div class="dock-seek-row">
+        <span id="dock-cur">0:00</span>
+        <input id="dock-seek" type="range" min="0" max="100" value="0" step="0.2" oninput="seekDockTo(this.value)" />
+        <span id="dock-dur">0:00</span>
+      </div>
+    </div>
+    <div class="dock-triage">
+      <button type="button" class="success" onclick="approveAndNextPreview()" title="Đánh dấu Đã duyệt và tự phát bài kế tiếp">✅ Duyệt & Tiếp</button>
+      <button type="button" onclick="playNextPreview(1)" title="Qua bài kế tiếp trong danh sách đang lọc">⏭ Tiếp</button>
+      <button type="button" class="danger" onclick="deleteCurrentPreviewAndNext()" title="Xóa bài đang nghe thử và chuyển bài kế">🗑️ Xóa & Tiếp</button>
+      <button type="button" onclick="closePreviewDock()" title="Đóng thanh nghe thử">✕</button>
+    </div>
+  </div>
+
+  <!-- Modal xác nhận xóa hàng loạt -->
+  <div id="delete-modal" class="modal-backdrop" onclick="if(event.target===this) closeDeleteModal()">
+    <div class="modal-box narrow">
+      <div class="modal-head">
+        <strong>🗑️ Xác nhận xóa hàng loạt (<span id="del-modal-cnt">0</span> bài)</strong>
+        <button type="button" onclick="closeDeleteModal()">✕</button>
+      </div>
+      <div style="font-size:12.5px;color:#fecaca;line-height:1.45;">
+        Các bài dưới đây sẽ bị xóa khỏi <strong>máy tính</strong>, <strong>Playlist/Lịch sử</strong> và đồng bộ xóa lên <strong>Hugging Face trong 1 commit duy nhất</strong> (không thể hoàn tác):
+      </div>
+      <div id="del-modal-list" class="delete-list"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" onclick="closeDeleteModal()">Hủy</button>
+        <button type="button" id="btn-confirm-batch-del" class="danger" onclick="confirmBatchDelete()">🗑️ Xóa vĩnh viễn</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal sửa nhanh Lời & Romaji ngay trong /admin -->
+  <div id="inspect-modal" class="modal-backdrop" onclick="if(event.target===this) closeInspectModal()">
+    <div class="modal-box">
+      <div class="modal-head">
+        <strong id="ins-title">📝 Sửa nhanh Lời & Romaji</strong>
+        <button type="button" onclick="closeInspectModal()">✕</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="button" id="btn-ins-refetch" class="primary" onclick="inspectRefetchLyrics()">🔍 Tìm lời online</button>
+        <button type="button" id="btn-ins-romaji" onclick="inspectFetchRomaji()">🌐 Lấy Romaji chuẩn (Lyrical Nonsense)</button>
+        <button type="button" onclick="inspectOpenInPlayer()" style="margin-left:auto;">🎤 Mở trong phòng hát</button>
+      </div>
+      <div id="ins-status" style="font-size:12px;color:var(--muted);"></div>
+      <label style="font-size:12px;font-weight:700;color:var(--muted);">Lời bài hát (TTML / LRC):</label>
+      <textarea id="ins-lyrics" class="modal-textarea" placeholder="Chưa có lời..."></textarea>
+      <div id="ins-romaji-wrap" style="display:flex;flex-direction:column;gap:6px;">
+        <label style="font-size:12px;font-weight:700;color:#7dd3fc;">🔤 Phiên âm Romaji tiếng Nhật (mỗi dòng ứng với 1 câu):</label>
+        <textarea id="ins-romaji" class="modal-textarea" style="min-height:110px;" placeholder="Trống nếu không phải bài tiếng Nhật..."></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" onclick="closeInspectModal()">Đóng</button>
+        <button type="button" class="primary" onclick="inspectSaveAll()">💾 Lưu Lời & Romaji</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <audio id="dock-audio-inst" preload="auto"></audio>
+  <audio id="dock-audio-voc" preload="auto"></audio>
+  <script src="/static/admin.js?v=20261212c"></script>
+</body>
+</html>
