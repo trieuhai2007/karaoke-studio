@@ -2567,6 +2567,12 @@ body.lyric-tv-focus #amll-container .FmKaba_lyricLineWrapper[data-tv-dist="far"]
   border: 1px solid rgba(251, 146, 60, 0.5);
   color: #fed7aa;
 }
+#btn-lib-review-mode {
+  margin-left: auto;
+}
+#btn-review-quick {
+  margin-left: auto;
+}
 #btn-lib-review-mode.active,
 #btn-review-quick.active {
   background: linear-gradient(135deg, rgba(245, 158, 11, 0.35), rgba(234, 88, 12, 0.4));
@@ -2574,14 +2580,14 @@ body.lyric-tv-focus #amll-container .FmKaba_lyricLineWrapper[data-tv-dist="far"]
   color: #fef3c7;
 }
 
-/* --- THANH XÁC NHẬN DUYỆT BÀI (PC ONLY — HIỆN SAU KHI HẾT BÀI / VUỐT CUỐI BÀI) --- */
+/* --- THANH XÁC NHẬN DUYỆT BÀI (PC ONLY — DẠT PHẢI CÔNG THÁI HỌC, KHÔNG CHE LỜI Ở GIỮA) --- */
 .review-confirm-bar {
   position: absolute;
   bottom: 22px;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 22px;
+  left: auto;
   z-index: 46;
-  width: min(520px, calc(100vw - 32px));
+  width: min(440px, calc(100vw - 32px));
   background: linear-gradient(135deg, rgba(18, 22, 42, 0.95), rgba(38, 24, 52, 0.95));
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);

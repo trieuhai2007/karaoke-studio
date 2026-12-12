@@ -3857,6 +3857,7 @@ document.addEventListener("keydown", (e) => {
     closeShopRequestModal();
     closeShopInboxModal();
     closePlaylistPickerModal();
+    closeReviewConfirmBar();
     return;
   }
   if (tapSyncActive && e.key === " ") {
@@ -3918,6 +3919,56 @@ document.addEventListener("keydown", (e) => {
     case "S":
       skipIntroNow();
       break;
+    case "r":
+    case "R":
+      if (!cloudModeActive) {
+        e.preventDefault();
+        toggleReviewMode();
+      }
+      break;
+    case "d":
+    case "D": {
+      const revBar = document.getElementById("review-confirm-bar");
+      const revBarOpen = revBar && revBar.style.display !== "none";
+      if (!cloudModeActive && (revBarOpen || reviewModeActive)) {
+        e.preventDefault();
+        confirmReviewSong(true);
+      }
+      break;
+    }
+    case "e":
+    case "E": {
+      const revBar = document.getElementById("review-confirm-bar");
+      const revBarOpen = revBar && revBar.style.display !== "none";
+      if (!cloudModeActive && (revBarOpen || reviewModeActive) && currentSong) {
+        e.preventDefault();
+        openLyricsFromReview();
+      }
+      break;
+    }
+    case "x":
+    case "X": {
+      const revBar = document.getElementById("review-confirm-bar");
+      const revBarOpen = revBar && revBar.style.display !== "none";
+      if (!cloudModeActive && (revBarOpen || reviewModeActive) && currentSong) {
+        e.preventDefault();
+        deleteSongFromReview();
+      }
+      break;
+    }
+    case "k":
+    case "K": {
+      const revBar = document.getElementById("review-confirm-bar");
+      const revBarOpen = revBar && revBar.style.display !== "none";
+      if (!cloudModeActive && revBarOpen) {
+        e.preventDefault();
+        dismissReviewConfirm();
+      } else if (!cloudModeActive && reviewModeActive) {
+        e.preventDefault();
+        _playNextUnreviewedSong(currentSong?.video_id || "");
+      }
+      break;
+    }
     case "?":
       openShortcutsModal();
       break;
@@ -7233,10 +7284,10 @@ function openReviewConfirmForSong(song, afterEnded = false) {
       Beat & lời chạy chữ của bài này đã hoàn thiện chưa? ${isApp ? "(Đang gắn: Đã duyệt)" : "(Đang gắn: 🆕 Chưa duyệt)"}
     </div>
     <div class="review-confirm-actions">
-      <button type="button" class="primary" onclick="confirmReviewSong(true)">✅ Đã hoàn thiện</button>
-      <button type="button" onclick="openLyricsFromReview()">✏️ Chưa ổn — Sửa lời</button>
-      <button type="button" class="danger" onclick="deleteSongFromReview()">🗑️ Xóa bài</button>
-      <button type="button" onclick="dismissReviewConfirm()">⏭ Để sau</button>
+      <button type="button" class="primary" onclick="confirmReviewSong(true)" title="Phím tắt: D">✅ Đã hoàn thiện (D)</button>
+      <button type="button" onclick="openLyricsFromReview()" title="Phím tắt: E">✏️ Sửa lời (E)</button>
+      <button type="button" class="danger" onclick="deleteSongFromReview()" title="Phím tắt: X">🗑️ Xóa (X)</button>
+      <button type="button" onclick="dismissReviewConfirm()" title="Phím tắt: K">⏭ Để sau (K)</button>
     </div>
   `;
 }
