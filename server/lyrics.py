@@ -789,46 +789,88 @@ def fetch_lrclib_only(track_name: str, artist_name: str, duration: int) -> str:
         return ""
 
 
+_HOMOGLYPH_MAP = str.maketrans({
+    "\u03f9": "C",  # Ϲ Greek Lunate Sigma
+    "\u03f2": "c",  # ϲ
+    "\u0405": "S",  # Ѕ Cyrillic Dze
+    "\u0455": "s",  # ѕ
+    "\u0443": "y",  # у Cyrillic u
+    "\u0435": "e",  # е
+    "\u0430": "a",  # а
+    "\u043e": "o",  # о
+    "\u0440": "p",  # р
+    "\u0441": "c",  # с
+    "\u0445": "x",  # х
+    "\u0456": "i",  # і
+    "\u0410": "A",  # А
+    "\u0412": "B",  # В
+    "\u0415": "E",  # Е
+    "\u041a": "K",  # К
+    "\u041c": "M",  # М
+    "\u041d": "H",  # Н
+    "\u041e": "O",  # О
+    "\u0420": "P",  # Р
+    "\u0421": "C",  # С
+    "\u0422": "T",  # Т
+    "\u0425": "X",  # Х
+})
+
+
+def normalize_lyric_homoglyphs(text: str) -> str:
+    """Sửa ký tự giả Cyrillic/Greek (Ϲ, Ѕ, у, е...) thường bị cài chống cào trong lời nhạc Việt."""
+    if not text:
+        return text
+    if not re.search(r"[\u03f2\u03f9\u0400-\u04ff]", text):
+        return text
+    # Chỉ thay thế nếu bài không thực sự là tiếng Nga/Cyrillic (tỷ lệ chữ Cyrillic < 20% chữ cái)
+    plain = re.sub(r"<[^>]+>", " ", text)
+    cyr = len(re.findall(r"[\u0400-\u04ff]", plain))
+    lat = len(re.findall(r"[A-Za-zÀ-ỹ]", plain))
+    if lat > 20 and cyr / max(1, cyr + lat) < 0.20:
+        return text.translate(_HOMOGLYPH_MAP)
+    return text
+
+
 def fetch_lyrics_with_meta(
     track_name: str,
     artist_name: str,
     duration: int,
     video_id: str = "",
 ) -> tuple[str, str, bool]:
-    """Ưu tiên tuyệt đối lời Word-by-Word sẵn (LyricsPlus -> BetterLyrics -> BiniLyrics -> lrc.red -> BetterLyrics Potato -> KuGou KRC),
-    chỉ rơi về Line-by-Line (YouTube Music -> fallback từ các nguồn trên -> KuGou LRC -> LRCLIB) khi không có Word-by-Word.
+    """Ưu tiên tuyệt đối lời Word-by-Word sẵn (LyricsPlus -> BetterLyrics -> BiniLyrics -> lrc.red -> BetterLyrics Potato),
+    chỉ rơi về Line-by-Line (YouTube Music -> fallback từ các nguồn trên -> LRCLIB) khi không có Word-by-Word.
+    Đã loại bỏ KuGou do hay làm hỏng dấu & chính tả tiếng Việt.
     Trả về (ttml_or_lrc, source, is_word).
     """
     found_lrc = ""
     source = ""
 
-    # 1) Các nguồn ưu tiên Word-by-Word chuẩn phòng thu
+    # 1) Các nguồn ưu tiên Word-by-Word chuẩn phòng thu (đã bỏ KuGou)
     for name, fn in (
         ("LyricsPlus", fetch_lyricsplus),
         ("BetterLyrics", fetch_betterlyrics),
         ("BiniLyrics", fetch_binilyrics),
         ("lrc.red", fetch_lrcred),
         ("BetterLyrics Potato", fetch_betterlyrics_potato),
-        ("KuGou", fetch_kugou),
     ):
         txt, is_w = fn(track_name, artist_name, duration)
         if txt and is_w:
-            return txt, name, True
+            return normalize_lyric_homoglyphs(txt), name, True
         if txt and not found_lrc:
             found_lrc, source = txt, name
 
     # 2) Lời Line-by-Line sẵn trực tiếp trên YouTube Music
     ytm_lrc = fetch_ytmusic_timed_lyrics(track_name, artist_name, video_id=video_id)
     if ytm_lrc:
-        return ytm_lrc, "YouTube Music", False
+        return normalize_lyric_homoglyphs(ytm_lrc), "YouTube Music", False
 
     if found_lrc:
-        return found_lrc, source, False
+        return normalize_lyric_homoglyphs(found_lrc), source, False
 
     # 3) Fallback cuối: LRCLIB
     lrc3 = fetch_lrclib_only(track_name, artist_name, duration)
     if lrc3:
-        return lrc3, "LRCLIB", False
+        return normalize_lyric_homoglyphs(lrc3), "LRCLIB", False
 
     return "", "", False
 
