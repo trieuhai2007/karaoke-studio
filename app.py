@@ -56,7 +56,7 @@ from server.cloud_sync import (
     upload_meta_batch_async,
     upload_song_async,
 )
-from server.admin_tools import clean_song_title_pro, scan_admin_library
+from server.admin_tools import clean_song_title_pro, detect_song_category, scan_admin_library
 from server.rap_detector import detect_rap_sections
 from server.auth import (
     SESSION_COOKIE_NAME,
@@ -353,6 +353,7 @@ class UpdateFavoriteRequest(BaseModel):
 class UpdateSongMetaRequest(BaseModel):
     title: str = ""
     artist: str = ""
+    category: str | None = None
 
 
 class RomanizeRequest(BaseModel):
@@ -1287,19 +1288,9 @@ _CAT_KANA_RE = re.compile(r"[\u3040-\u30FF]")
 _CAT_HANZI_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF]")
 
 
-def _detect_song_category(title: str, artist: str, lrc_sample: str = "") -> str:
-    """Phân loại nhanh bài hát theo ngôn ngữ (vi / kr / jp / cn / en) để lọc tức thì trong Thư viện."""
-    head = f"{title} {artist}"
-    sample = f"{head} {lrc_sample[:500]}"
-    if _CAT_HANGUL_RE.search(sample):
-        return "kr"
-    if _CAT_KANA_RE.search(sample):
-        return "jp"
-    if _CAT_HANZI_RE.search(sample):
-        return "cn"
-    if is_vietnamese_song(title, artist) or is_vietnamese_song(lrc_sample[:500], ""):
-        return "vi"
-    return "en"
+def _detect_song_category(title: str, artist: str, lrc_sample: str = "", saved_category: str = "") -> str:
+    """Phân loại chính xác bài hát theo ngôn ngữ (vi / kr / jp / cn / en) dùng chung logic với /admin."""
+    return detect_song_category(title, artist, lrc_sample=lrc_sample, saved_category=saved_category)
 
 
 @app.get("/api/library")
@@ -1313,7 +1304,7 @@ def list_cached_songs():
             data = json.loads(meta_file.read_text(encoding="utf-8"))
             title = data.get("title") or song_dir.name
             artist = data.get("artist") or "YouTube"
-            lrc_raw = str(data.get("lrc") or data.get("ttml") or "")
+            lrc_raw = str(data.get("ttml") or data.get("lrc") or "")
             play_cnt = int(data.get("play_count") or 0)
             is_approved = bool(data["approved"]) if "approved" in data else (play_cnt > 0)
             songs.append({
@@ -1327,7 +1318,7 @@ def list_cached_songs():
                 "approved": is_approved,
                 "pitch": int(data.get("pitch") or 0),
                 "karaoke_mode": data.get("karaoke_mode") or "",
-                "category": _detect_song_category(title, artist, lrc_raw),
+                "category": _detect_song_category(title, artist, lrc_raw, saved_category=str(data.get("category") or "")),
             })
         except Exception:
             continue
@@ -1509,6 +1500,12 @@ def update_song_meta(video_id: str, req: UpdateSongMetaRequest):
         data["title"] = req.title.strip()
     if req.artist.strip():
         data["artist"] = req.artist.strip()
+    if req.category is not None:
+        cat_clean = req.category.strip().lower()
+        if cat_clean in ("vi", "jp", "kr", "cn", "en"):
+            data["category"] = cat_clean
+        elif cat_clean == "":
+            data.pop("category", None)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     upload_song_async(vid, "meta")

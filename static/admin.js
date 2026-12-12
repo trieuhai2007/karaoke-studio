@@ -273,7 +273,11 @@ function renderTable() {
             <button type="button" class="swap-mini" onclick="swapSingleRow('${vid}')" title="Đảo Tên bài ↔ Ca sĩ">⇄</button>
           </div>
         </td>
-        <td><span class="tag cat">${CAT_LABELS[s.category] || s.category}</span></td>
+        <td>
+          <select class="select-ctrl" style="padding:3px 6px;font-size:11.5px;border-radius:8px;" onchange="changeSongCategory('${vid}', this.value)" title="Đổi thể loại / ngôn ngữ thủ công">
+            ${["vi", "kr", "jp", "cn", "en"].map((c) => `<option value="${c}" ${s.category === c ? "selected" : ""}>${CAT_LABELS[c]}</option>`).join("")}
+          </select>
+        </td>
         <td>${beatTag}${vocNote}</td>
         <td>${lyrTag}</td>
         <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${romTag}${rapTag || (!romTag ? '<span style="color:var(--muted);">—</span>' : "")}</div></td>
@@ -386,6 +390,23 @@ async function saveInlineField(vid, field, inputEl) {
     showToast(`💾 Đã lưu "${song.title}"`);
   } catch (e) {
     inputEl.value = orig;
+    showToast("❌ " + e.message);
+  }
+}
+
+async function changeSongCategory(vid, category) {
+  try {
+    const res = await fetch(`/api/library/${encodeURIComponent(vid)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ category }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Lỗi đổi thể loại.");
+    const s = allSongs.find((x) => x.video_id === vid);
+    if (s) s.category = category;
+    showToast(`🏷️ Đã chuyển sang ${CAT_LABELS[category] || category} (đồng bộ Cloud)!`);
+  } catch (e) {
     showToast("❌ " + e.message);
   }
 }

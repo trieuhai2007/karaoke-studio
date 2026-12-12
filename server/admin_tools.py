@@ -14,23 +14,83 @@ _CAT_HANGUL_RE = re.compile(r"[\uAC00-\uD7A3]")
 _CAT_KANA_RE = re.compile(r"[\u3040-\u30FF]")
 _CAT_HANZI_RE = re.compile(r"[\u3400-\u4DBF\u4E00-\u9FFF]")
 _ENHANCED_LRC_RE = re.compile(r"<\d+:\d+(?:\.\d+)?>")
+_XML_TAG_RE = re.compile(r"<[^>]+>")
+_LRC_TS_RE = re.compile(r"\[\d+:\d+(?:\.\d+)?\]")
+_VI_UNIQUE_RE = re.compile(
+    r"[ăâđêôơưĂÂĐÊÔƠƯằắẳẵặẰẮẲẴẶầấẩẫậẦẤẨẪẬềếểễệỀẾỂỄỆồốổỗộỒỐỔỖỘờớởỡợỜỚỞỠỢừứửữựỪỨỬỮỰỳỷỹỵỲỶỸỴỉĩịỈĨỊủũụỦŨỤảãạẢÃẠẻẽẹẺẼẸỏõọỎÕỌ]"
+)
+_KPOP_ARTIST_RE = re.compile(
+    r"(?i)(?:^|[\s,&/·•(\-])("
+    r"newjeans|blackpink|jennie|ros[eé]|jisoo|lisa|bts|jungkook|jimin|suga|agust\s*d|j-hope|"
+    r"twice|ive|aespa|le\s*sserafim|babymonster|itzy|bigbang|g-dragon|taeyang|enhypen|ateez|"
+    r"nct(?:\s*(?:127|dream|u|wish))?|stray\s*kids|seventeen|exo|red\s*velvet|illit|kiss\s*of\s*life|"
+    r"fromis_9|apink|aoa|rescene|kiiikiii|cortis|xg|\(g\)i-dle|gidle|i-dle|nmixx|tomorrow\s*x\s*together|"
+    r"shinee|taeyeon|psy|2ne1|girls['’]?\s*generation|snsd|mamamoo|stayc|zerobaseone|zb1|riize|tws|"
+    r"boynextdoor|treasure|monsta\s*x|got7|day6|akmu|bol4|bibi|zico|bestie|allday\s*project|lngshot|"
+    r"meovv|hearts2hearts|izna|triples|plave|oh\s*my\s*girl|gfriend|viviz|loona|artms|chuu|yena|"
+    r"chungha|sunmi|hyuna|somi|jeon\s*somi|hwasa|baekhyun|kai|d\.o\.|chanyeol|seulgi|wendy|joy|irene|"
+    r"nayeon|jihyo|tzuyu|chaeyoung|mina|sana|momo|yuqi|minnie|soyeon|miyeon|shuhua|wonyoung|yujin|"
+    r"karina|winter|ningning|giselle|chaewon|sakura|yunjin|kazuha|eunchae|heize|crush|dean|dpr\s*ian|"
+    r"jay\s*park|epik\s*high|winner|ikon|btob|vixx|infinite|super\s*junior|tvxq|"
+    r"wonder\s*girls|kara|sistar|t-ara|exid|4minute|miss\s*a|f\(x\)|momoland|everglow|dreamcatcher|"
+    r"kep1er|billlie|weeekly|purple\s*kiss|lightsum|tri\.be|fifty\s*fifty|qwer|katseye|kickflip|close\s*your\s*eyes"
+    r")(?:$|[\s,&/·•)\-])"
+)
+_VALID_CATEGORIES = {"vi", "jp", "kr", "cn", "en"}
 
 _MESSY_TITLE_RE = re.compile(
     r"(?i)(?:\bofficial\b|\bmusic\s*video\b|\bmusic\s*clip\b|\bmv\b|\byoutube\b|\blyrics?\b|\bkaraoke\b|\bvisualizer\b|\bhd\b|\b4k\b|\btopic\b|\bvevo\b|【[^】]*】|\[[^\]]*\]|［[^］]*］|『[^』]*』|\s-\s)"
 )
 
 
-def _detect_category(title: str, artist: str, lrc_sample: str = "") -> str:
-    sample = f"{title} {artist} {lrc_sample[:500]}"
-    if _CAT_HANGUL_RE.search(sample):
+def _strip_lyrics_markup(raw: str) -> str:
+    if not raw:
+        return ""
+    s = _XML_TAG_RE.sub(" ", raw)
+    s = _LRC_TS_RE.sub(" ", s)
+    return unicodedata.normalize("NFC", s)
+
+
+def detect_song_category(
+    title: str,
+    artist: str,
+    lrc_sample: str = "",
+    saved_category: str = "",
+) -> str:
+    """Phân loại ngôn ngữ/thể loại chính xác (vi / kr / jp / cn / en):
+    - Tôn trọng thể loại chủ shop đã chỉnh thủ công (saved_category) nếu có.
+    - Gỡ sạch thẻ XML TTML trước khi quét toàn bộ lời (tránh lỗi 500 ký tự đầu toàn thẻ <tt>/<head>).
+    - Chuẩn hóa Unicode NFC để bắt chuẩn tiếng Việt (kể cả font NFD trên macOS).
+    - Nhận diện nhóm/ca sĩ K-Pop hát lời tiếng Anh (NewJeans, BLACKPINK, ROSÉ, JENNIE, XG, IVE, BABYMONSTER...)."""
+    sc = (saved_category or "").strip().lower()
+    if sc in _VALID_CATEGORIES:
+        return sc
+
+    t_nfc = unicodedata.normalize("NFC", title or "")
+    a_nfc = unicodedata.normalize("NFC", artist or "")
+    plain_lyrics = _strip_lyrics_markup(lrc_sample)
+    full_sample = f"{t_nfc} {a_nfc} {plain_lyrics}"
+
+    if _CAT_HANGUL_RE.search(full_sample):
         return "kr"
-    if _CAT_KANA_RE.search(sample):
+    if _CAT_KANA_RE.search(full_sample):
         return "jp"
-    if _CAT_HANZI_RE.search(sample):
+    if _CAT_HANZI_RE.search(full_sample):
         return "cn"
-    if is_vietnamese_song(title, artist) or is_vietnamese_song(lrc_sample[:500], ""):
+
+    vi_hits_head = len(_VI_UNIQUE_RE.findall(f"{t_nfc} {a_nfc}"))
+    vi_hits_body = len(_VI_UNIQUE_RE.findall(plain_lyrics))
+    if vi_hits_head >= 1 or vi_hits_body >= 4 or is_vietnamese_song(t_nfc, a_nfc) or is_vietnamese_song(plain_lyrics[:1200], ""):
         return "vi"
+
+    if _KPOP_ARTIST_RE.search(a_nfc):
+        return "kr"
+
     return "en"
+
+
+def _detect_category(title: str, artist: str, lrc_sample: str = "", saved_category: str = "") -> str:
+    return detect_song_category(title, artist, lrc_sample=lrc_sample, saved_category=saved_category)
 
 
 def _norm_dup_key(text: str) -> str:
@@ -159,7 +219,7 @@ def scan_admin_library() -> dict:
             lyrics_type = _classify_lyrics(data)
             play_cnt = int(data.get("play_count") or 0)
             is_approved = bool(data["approved"]) if "approved" in data else (play_cnt > 0)
-            cat = _detect_category(title, artist, lrc_raw)
+            cat = _detect_category(title, artist, lrc_raw, saved_category=str(data.get("category") or ""))
             has_local_inst = (entry / "instrumental.mp3").exists()
             has_inst_url = bool(data.get("instrumental_url"))
             has_vocals = (entry / "vocals.mp3").exists() or bool(data.get("vocals_url"))
