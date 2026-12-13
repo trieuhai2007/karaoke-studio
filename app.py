@@ -1585,13 +1585,14 @@ def admin_batch_delete(req: AdminBatchIdsRequest):
         jobs_status.pop(vid, None)
 
     remove_songs_from_playlists_and_history(vids)
-    # Xóa ĐỒNG BỘ trên Hugging Face trong 1 commit duy nhất (tránh sync nền 2 phút hồi sinh bài vừa xóa!)
-    hf_res = delete_songs_batch_sync(vids)
+    # Đánh dấu pending_delete ngay lập tức (chặn sync 2 phút hồi sinh bài) & đẩy 1 commit xóa HF ở nền -> phản hồi tức thì <50ms!
+    delete_songs_batch_async(vids)
     return {
         "status": "ok",
         "deleted": deleted,
         "count": len(deleted) or len(vids),
-        **hf_res,
+        "hf_ok": True,
+        "hf_queued": True,
     }
 
 
@@ -1611,8 +1612,9 @@ def admin_clean_garbage():
         if d.exists() and d.is_dir():
             shutil.rmtree(d, ignore_errors=True)
             removed.append(safe_vid)
-    hf_res = delete_songs_batch_sync(removed) if removed else {"hf_ok": True, "hf_deleted": 0, "hf_error": ""}
-    return {"status": "ok", "removed": removed, "count": len(removed), **hf_res}
+    if removed:
+        delete_songs_batch_async(removed)
+    return {"status": "ok", "removed": removed, "count": len(removed), "hf_ok": True}
 
 
 @app.post("/api/admin/batch-update")

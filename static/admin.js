@@ -589,11 +589,27 @@ function closeDeleteModal() {
   _pendingDeleteIds = [];
 }
 
+function _recomputeLocalStats() {
+  libraryStats.total = allSongs.length;
+  libraryStats.unreviewed = allSongs.filter((s) => !s.approved).length;
+  libraryStats.approved = allSongs.length - libraryStats.unreviewed;
+  libraryStats.no_lyrics = allSongs.filter((s) => s.lyrics_type === "none").length;
+  libraryStats.line_only = allSongs.filter((s) => s.lyrics_type === "line").length;
+  libraryStats.word_lyrics = allSongs.filter((s) => s.lyrics_type === "word").length;
+  libraryStats.duplicates = allSongs.filter((s) => Boolean(s.duplicate_group)).length;
+  libraryStats.messy_titles = allSongs.filter((s) => s.messy_title).length;
+  libraryStats.jp_no_official_romaji = allSongs.filter(
+    (s) => s.category === "jp" && s.has_lyrics && s.roman_source !== "lyrical_nonsense" && s.roman_source !== "manual"
+  ).length;
+  libraryStats.total_size_mb = Number(allSongs.reduce((acc, s) => acc + (Number(s.size_mb) || 0), 0).toFixed(1));
+  renderStats();
+}
+
 async function confirmBatchDelete() {
   const vids = [..._pendingDeleteIds];
   if (!vids.length) return;
   const btn = document.getElementById("btn-confirm-batch-del");
-  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang xóa & đồng bộ HF..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang xóa..."; }
   try {
     const res = await fetch("/api/admin/batch-delete", {
       method: "POST",
@@ -607,13 +623,9 @@ async function confirmBatchDelete() {
     for (const id of vids) selectedIds.delete(id);
     if (previewSong && delSet.has(previewSong.video_id)) closePreviewDock();
     closeDeleteModal();
+    _recomputeLocalStats();
     renderTable();
-    if (d.hf_ok === false && d.hf_error) {
-      showToast(`⚠️ Đã xóa ${d.count} bài trên máy, nhưng HF báo lỗi: ${d.hf_error}`);
-    } else {
-      showToast(`🗑️ Đã xóa sạch ${d.count} bài trên máy & Hugging Face!`);
-    }
-    await loadAdminLibrary();
+    showToast(`🗑️ Đã xóa ${d.count} bài (đang đồng bộ xóa lên Hugging Face ở nền)!`);
   } catch (e) {
     showToast("❌ " + e.message);
   } finally {
@@ -791,9 +803,11 @@ async function deleteCurrentPreviewAndNext() {
       body: JSON.stringify({ video_ids: [curVid] }),
     });
     if (!res.ok) throw new Error("Xóa thất bại");
+    allSongs = allSongs.filter((s) => s.video_id !== curVid);
     selectedIds.delete(curVid);
+    _recomputeLocalStats();
+    renderTable();
     showToast(`🗑️ Đã xóa "${previewSong.title}"`);
-    await loadAdminLibrary();
     if (nextCandidate) startPreviewSong(nextCandidate);
     else closePreviewDock();
   } catch (e) {

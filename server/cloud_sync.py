@@ -655,21 +655,41 @@ def delete_songs_batch_sync(video_ids: list[str]) -> dict:
             from huggingface_hub import CommitOperationDelete
 
             api = _get_hf_api()
-            repo_files = set(api.list_repo_files(repo_id=HF_DATASET_REPO, repo_type="dataset"))
+            # Dùng cache _remote_song_files trong RAM (0ms) thay vì list_repo_files (~3s cho 4400+ file)
+            if _remote_song_files:
+                target_vids = [vid for vid in vids if vid in _remote_song_files]
+            else:
+                repo_files = set(api.list_repo_files(repo_id=HF_DATASET_REPO, repo_type="dataset"))
+                target_vids = [vid for vid in vids if any(f.startswith(f"{_REMOTE_PREFIX}/{vid}/") for f in repo_files)]
 
-            ops = []
-            for vid in vids:
-                prefix = f"{_REMOTE_PREFIX}/{vid}/"
-                if any(f.startswith(prefix) for f in repo_files):
-                    ops.append(CommitOperationDelete(path_in_repo=f"{_REMOTE_PREFIX}/{vid}", is_folder=True))
+            ops = [
+                CommitOperationDelete(path_in_repo=f"{_REMOTE_PREFIX}/{vid}", is_folder=True)
+                for vid in target_vids
+            ]
 
             if ops:
-                api.create_commit(
-                    repo_id=HF_DATASET_REPO,
-                    repo_type="dataset",
-                    operations=ops,
-                    commit_message=f"Batch delete {len(ops)} songs via Studio Admin",
-                )
+                try:
+                    api.create_commit(
+                        repo_id=HF_DATASET_REPO,
+                        repo_type="dataset",
+                        operations=ops,
+                        commit_message=f"Batch delete {len(ops)} songs via Studio Admin",
+                    )
+                except Exception:
+                    # Fallback nếu cache RAM lệch với HF -> đối chiếu lại list_repo_files 1 lần
+                    repo_files = set(api.list_repo_files(repo_id=HF_DATASET_REPO, repo_type="dataset"))
+                    ops = [
+                        CommitOperationDelete(path_in_repo=f"{_REMOTE_PREFIX}/{vid}", is_folder=True)
+                        for vid in vids
+                        if any(f.startswith(f"{_REMOTE_PREFIX}/{vid}/") for f in repo_files)
+                    ]
+                    if ops:
+                        api.create_commit(
+                            repo_id=HF_DATASET_REPO,
+                            repo_type="dataset",
+                            operations=ops,
+                            commit_message=f"Batch delete {len(ops)} songs via Studio Admin",
+                        )
 
             vid_set = set(vids)
             for vid in vids:
