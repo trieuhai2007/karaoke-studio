@@ -101,6 +101,14 @@
               <option value="tv">📺 Smart TV</option>
             </select>
           </div>
+
+          <div class="menu-ctrl-row">
+            <span class="menu-ctrl-label">🌐 Ngôn ngữ</span>
+            <select id="lang-select" class="menu-select" onchange="setLanguage(this.value)" title="Chọn ngôn ngữ giao diện / Interface language">
+              <option value="vi" selected>🇻🇳 Tiếng Việt</option>
+              <option value="en">🇬🇧 English</option>
+            </select>
+          </div>
         </div>
 
         <div class="menu-divider"></div>
@@ -191,6 +199,7 @@
             <div class="hh-desc">Nếu không biết hát bài nào, thì thử đại 1 bài ở trong thư viện nhé</div>
           </button>
         </div>
+        <p class="edu-disclaimer" style="margin-top:16px;font-size:11.5px;color:var(--muted);opacity:0.78;max-width:560px;line-height:1.45;">🎓 Dự án mã nguồn mở phục vụ mục đích học tập, nghiên cứu AI xử lý âm thanh &amp; giải trí cá nhân phi thương mại.</p>
       </div>
     </div>
 
@@ -938,6 +947,10 @@
         <div id="pin-error" style="display:none;font-size:12.5px;color:#fca5a5;text-align:center;"></div>
         <button id="btn-pin-submit" type="submit" class="primary" style="padding:10px 14px;font-size:14px;">🔓 Mở khóa vào phòng hát</button>
       </form>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
+        <span style="font-size:11px;color:var(--muted);opacity:0.8;">🎓 Dự án mã nguồn mở phục vụ mục đích học tập, nghiên cứu AI xử lý âm thanh &amp; giải trí cá nhân phi thương mại.</span>
+        <button type="button" id="pin-lang-toggle" onclick="toggleLanguage()" style="flex-shrink:0;font-size:11.5px;padding:4px 8px;">🇬🇧 English</button>
+      </div>
     </div>
   </div>
 
@@ -955,5 +968,6 @@
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261211c"></script>
   <script src="/static/app.js?v=20261213a"></script>
+  <script src="/static/i18n.js?v=20261213a"></script>
 </body>
 </html>

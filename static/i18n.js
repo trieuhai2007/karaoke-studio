@@ -1,0 +1,310 @@
+/* Karaoke Studio — Bilingual i18n (Tiếng Việt / English) */
+(function () {
+  const STORAGE_KEY = "ks_lang";
+
+  const VI_TO_EN = {
+    // Page & Brand
+    "Karaoke Studio — Karaoke nhà nấu, không lo bể beat": "Karaoke Studio — Home-Brewed AI Karaoke",
+    "Karaoke nhà nấu, không lo bể beat": "Home-Brewed AI Karaoke, Crystal-Clear Beats",
+    "Karaoke nhà nấu, không lo bể beat — chọn ngay một lối vào để bắt đầu hát nhé!":
+      "Home-brewed AI Karaoke — pick a starting point below to start singing!",
+    "Tự tách nhạc nền chuẩn nét bằng AI — đang khởi động phòng hát...":
+      "AI vocal separation & word-by-word lyrics — starting your karaoke room...",
+    "Nhấn để vào ngay": "Click to enter",
+
+    // Educational Disclaimer
+    "🎓 Dự án mã nguồn mở phục vụ mục đích học tập, nghiên cứu AI xử lý âm thanh & giải trí cá nhân phi thương mại.":
+      "🎓 Open-source project for educational, AI audio research, and non-commercial personal entertainment purposes.",
+
+    // Header & Search
+    "Nhập từ khóa tìm kiếm hoặc dán link YouTube rồi nhấn Enter...":
+      "Search songs or paste a YouTube link and press Enter...",
+    "Dán link YouTube/YT Music vào hàng chờ": "Paste YouTube/YT Music link to queue",
+    "Dán link": "Paste link",
+    "Enter: Tìm kiếm (từ khóa) hoặc Tách beat (link YouTube)":
+      "Enter: Search (keywords) or Separate vocals (YouTube link)",
+    "Tìm hoặc tách beat": "Search or separate",
+    "🧭 Khám phá": "🧭 Explore",
+    "📚 Thư viện": "📚 Library",
+    "📱 Phòng QR": "📱 QR Room",
+    "Mở phòng hát QR để điện thoại quét chọn bài & điều khiển chung":
+      "Open QR Room so guests can scan & control from their phones",
+    "Toàn màn hình (Phím F)": "Fullscreen (Key F)",
+    "Yêu cầu làm lời chạy chữ từ bản Web": "Synced-lyrics requests from Web",
+    "Thêm tùy chọn": "More options",
+    "Tắt Karaoke Studio & thoát": "Shut down Karaoke Studio & exit",
+    "Tắt ứng dụng": "Shut down app",
+
+    // More Menu
+    "🎤 Trải nghiệm hát": "🎤 Singing Experience",
+    "📝 Chỉnh / Nhập lời": "📝 Edit / Import Lyrics",
+    "⏱ Đồng bộ lời": "⏱ Lyric Sync",
+    "Sớm hơn 0.25s (Phím [)": "Earlier 0.25s (Key [)",
+    "Trễ hơn 0.25s (Phím ])": "Later 0.25s (Key ])",
+    "Độ lệch lời bài hát": "Lyric timing offset",
+    "⏩ Tốc độ bài hát": "⏩ Playback Speed",
+    "Tốc độ phát nhạc": "Playback tempo",
+    "0.85x (Chậm)": "0.85x (Slow)",
+    "1.00x (Chuẩn)": "1.00x (Normal)",
+    "1.15x (Nhanh)": "1.15x (Fast)",
+    "🔠 Cỡ chữ lời": "🔠 Lyric Font Size",
+    "Kích thước chữ lời bài hát": "Lyric text size",
+    "Nhỏ": "Small",
+    "Vừa (Mặc định)": "Medium (Default)",
+    "Lớn": "Large",
+    "Màn hình TV": "TV Screen",
+    "🖥 Giao diện": "🖥 Layout",
+    "Tự nhận diện Điện thoại / Máy tính / Smart TV hoặc chọn thủ công":
+      "Auto-detect Phone / PC / Smart TV or choose manually",
+    "Tự động": "Auto",
+    "💻 Máy tính (PC)": "💻 Desktop (PC)",
+    "📱 Điện thoại": "📱 Phone",
+    "📺 Smart TV": "📺 Smart TV",
+    "🌐 Ngôn ngữ": "🌐 Language",
+    "Chọn ngôn ngữ giao diện / Interface language": "Choose interface language",
+    "⚙️ Hệ thống": "⚙️ System",
+    "🎛️ Quản lý kho (Pro)": "🎛️ Library Manager (Pro)",
+    "Mở Trang Quản Trị Kho Nhạc toàn màn hình (xóa hàng loạt, lọc bài lỗi/trùng, sửa nhanh tên/lời)":
+      "Open full-screen Library Admin (batch delete, filter broken/duplicates, quick edit)",
+    "🚀 Nhập Playlist (Spotify/YT → Kaggle)": "🚀 Import Playlist (Spotify/YT → Kaggle)",
+    "📩 Yêu cầu làm lời chạy chữ": "📩 Lyric Requests Inbox",
+    "🪄 Thiết lập nhanh ban đầu": "🪄 Quick Setup Wizard",
+    "☁️ Bộ tách beat": "☁️ Beat Separator",
+    "Chọn Local Mac GPU hoặc MVSep": "Choose Local GPU or MVSep Cloud",
+    "🧹 Dọn bộ nhớ đệm (Clean Cache)": "🧹 Clean Cache",
+    "Xóa model cũ, tệp rác & giải phóng MP3 đã sao lưu lên Cloud để máy Mac siêu nhẹ":
+      "Remove old models, temp files & offload backed-up MP3s to Cloud",
+    "🩺 Kiểm tra hệ thống": "🩺 System Health",
+    "⌨️ Phím tắt (?)": "⌨️ Shortcuts (?)",
+    "🔒 Khóa phòng hát (PIN)": "🔒 Lock Room (PIN)",
+    "Giảm hiệu ứng blur/WebGL/60fps để chạy siêu mượt trên máy cấu hình nhẹ hoặc điện thoại":
+      "Reduce blur/WebGL/60fps for smoother playback on low-end devices or phones",
+
+    // Home Hero
+    "Khám phá": "Explore",
+    "Tìm những bài mới nếu thư viện không đáp ứng bạn":
+      "Discover new songs if they are not in your library yet",
+    "Thư viện": "Library",
+    "✨ Đề xuất • Sẵn sàng hát ngay": "✨ Recommended • Ready to Sing",
+    "Tìm kiếm những bài karaoke tủ, chất lượng cao có sẵn":
+      "Browse your ready-to-sing high-quality karaoke library",
+    "Chọn ngẫu nhiên": "Random Song",
+    "Nếu không biết hát bài nào, thì thử đại 1 bài ở trong thư viện nhé":
+      "Not sure what to sing? Pick a random track from your library",
+
+    // Side Panel & Library
+    "Danh sách": "List",
+    "Lọc theo tên bài hát hoặc ca sĩ...": "Filter by song title or artist...",
+    "🚀 Nhập Playlist": "🚀 Import Playlist",
+    "🔍 Kiểm tra file": "🔍 Audit Files",
+    "📥 Import nhạc": "📥 Import Audio",
+    "☁️ Đồng bộ": "☁️ Cloud Sync",
+    "🔧 Khôi phục": "🔧 Recover",
+    "🧹 Chuẩn hoá": "🧹 Normalize",
+    "Đóng": "Close",
+    "Hủy": "Cancel",
+    "Lưu": "Save",
+    "Xác nhận": "Confirm",
+
+    // Player Bar & Mobile Nav
+    "▶ Phát": "▶ Play",
+    "⏸ Tạm dừng": "⏸ Pause",
+    "⏭ Tiếp": "⏭ Next",
+    "Chuyển sang bài tiếp theo (Phím N)": "Next song in queue (Key N)",
+    "✨ Nhắc giọng (3s)": "✨ Guide Vocal (3s)",
+    "Bấm 1 lần (hoặc phím G) để nhắc giọng ca sĩ trong 3 giây rồi tự tắt":
+      "Click (or press G) for a 3-second guide vocal",
+    "⏭ Bỏ qua nhạc dạo": "⏭ Skip Intro",
+    "🧐 Duyệt bài": "🧐 Review",
+    "Chưa có bài hát": "No song selected",
+    "Tìm kiếm hoặc chọn bài trong thư viện để bắt đầu":
+      "Search or pick a song from the library to start",
+    "Trang chủ": "Home",
+    "Hàng chờ": "Queue",
+    "Phòng QR": "QR Room",
+
+    // Modals
+    "Chỉnh sửa / Nhập lời bài hát (TTML & LRC)": "Edit / Import Lyrics (TTML & LRC)",
+    "🥁 Chế độ Gõ nhịp nhanh (Tap-to-Sync)": "🥁 Quick Tap-to-Sync Mode",
+    "☁️ Cấu hình bộ tách beat": "☁️ Beat Separator Settings",
+    "🧭 Khám phá âm nhạc": "🧭 Explore Music",
+    "🩺 Trạng thái hệ thống": "🩺 System Health",
+    "⌨️ Phím tắt nhanh": "⌨️ Keyboard Shortcuts",
+    "Tắt Karaoke Studio?": "Shut down Karaoke Studio?",
+    "Chào mừng bạn đến với Karaoke nhà nấu!": "Welcome to Karaoke Studio!",
+    "Phong cách tách beat & Tối ưu tốc độ": "Separation Style & Speed",
+    "Giao diện trình diễn & Mẹo hát hay": "Display & Singing Tips",
+    "🙋 Nhắc chủ shop làm lời chạy chữ": "🙋 Request Synced Lyrics",
+    "📩 Hộp thư Chủ shop (Tách bài & Làm lời)": "📩 Host Inbox (Sep & Lyrics)",
+    "📂 Thêm vào Playlist": "📂 Add to Playlist",
+    "🚀 Nhập Playlist (Spotify / YouTube → Kaggle GPU)": "🚀 Import Playlist (Spotify / YouTube → Kaggle GPU)",
+    "📱 Phòng hát QR (Điều khiển chung)": "📱 QR Karaoke Room (Remote Control)",
+    "🧹 Dọn ngay": "🧹 Clean Now",
+    "🤖 Xóa model AI cũ không dùng nữa": "🤖 Remove unused old AI models",
+    "🗑 Xóa tệp tạm & bản gốc thừa": "🗑 Delete temp files & extra originals",
+    "☁️ Giải phóng MP3 cục bộ (Chế độ Mac siêu nhẹ)": "☁️ Offload local MP3s (Lightweight Mode)",
+    "Nhập mã PIN phòng hát": "Enter Room PIN",
+    "Phiên bản web riêng tư được bảo vệ bằng mã PIN. Phiên đăng nhập sẽ được ghi nhớ trong 30 ngày.":
+      "This private web instance is PIN-protected. Your session will be remembered for 30 days.",
+    "Nhập mã PIN...": "Enter PIN...",
+    "🔓 Mở khóa vào phòng hát": "🔓 Unlock & Enter Room",
+  };
+
+  const REGEX_RULES = [
+    [/^🎶 Hàng chờ \((\d+)\)$/, (_, n) => `🎶 Queue (${n})`],
+    [/^🔁 Tự phát tiếp \(Autoplay\): (Bật|Tắt)$/, (_, s) => `🔁 Autoplay: ${s === "Bật" ? "On" : "Off"}`],
+    [/^🔤 Phiên âm KR\/JP\/CN: (Bật|Tắt)$/, (_, s) => `🔤 KR/JP/CN Romanization: ${s === "Bật" ? "On" : "Off"}`],
+    [/^✨ Nền động: (Bật|Tắt)$/, (_, s) => `✨ Dynamic Background: ${s === "Bật" ? "On" : "Off"}`],
+    [/^⚡ Chế độ nhẹ: (Bật|Tắt)$/, (_, s) => `⚡ Lite Mode: ${s === "Bật" ? "On" : "Off"}`],
+    [/^🧐 Duyệt bài: (Bật|Tắt)$/, (_, s) => `🧐 Review Mode: ${s === "Bật" ? "On" : "Off"}`],
+  ];
+
+  function translateViToEn(text) {
+    if (!text || typeof text !== "string") return text;
+    const trimmed = text.trim();
+    if (!trimmed) return text;
+    if (VI_TO_EN[trimmed]) {
+      return text.replace(trimmed, VI_TO_EN[trimmed]);
+    }
+    for (const [re, fn] of REGEX_RULES) {
+      const m = trimmed.match(re);
+      if (m) {
+        return text.replace(trimmed, fn(...m));
+      }
+    }
+    return text;
+  }
+
+  let currentLang = localStorage.getItem(STORAGE_KEY) || "vi";
+  if (currentLang !== "vi" && currentLang !== "en") currentLang = "vi";
+
+  const ATTRS = ["placeholder", "title", "aria-label"];
+
+  function processTextNode(node, lang) {
+    if (!node || node.nodeType !== Node.TEXT_NODE) return;
+    const parent = node.parentElement;
+    if (!parent) return;
+    const tag = parent.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEXTAREA" || tag === "CODE") return;
+
+    const val = node.nodeValue;
+    if (lang === "en") {
+      if (node._ksLastEn === val) return;
+      const translated = translateViToEn(val);
+      if (translated !== val) {
+        node._ksLastVi = val;
+        node._ksLastEn = translated;
+        node.nodeValue = translated;
+      }
+    } else {
+      if (node._ksLastVi && val === node._ksLastEn) {
+        node.nodeValue = node._ksLastVi;
+      }
+    }
+  }
+
+  function processElementAttrs(el, lang) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return;
+    for (const attr of ATTRS) {
+      if (!el.hasAttribute(attr)) continue;
+      const val = el.getAttribute(attr);
+      el._ksAttrs = el._ksAttrs || {};
+      if (lang === "en") {
+        if (el._ksAttrs[attr]?.en === val) continue;
+        const translated = translateViToEn(val);
+        if (translated !== val) {
+          el._ksAttrs[attr] = { vi: val, en: translated };
+          el.setAttribute(attr, translated);
+        }
+      } else {
+        const saved = el._ksAttrs[attr];
+        if (saved && val === saved.en) {
+          el.setAttribute(attr, saved.vi);
+        }
+      }
+    }
+  }
+
+  function walkAndApply(root, lang) {
+    if (!root) return;
+    if (root.nodeType === Node.TEXT_NODE) {
+      processTextNode(root, lang);
+      return;
+    }
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      processElementAttrs(root, lang);
+      for (const child of root.childNodes) {
+        walkAndApply(child, lang);
+      }
+    }
+  }
+
+  function syncLangSelectors(lang) {
+    const sel = document.getElementById("lang-select");
+    if (sel && sel.value !== lang) sel.value = lang;
+    const pinBtn = document.getElementById("pin-lang-toggle");
+    if (pinBtn) {
+      pinBtn.textContent = lang === "en" ? "🇻🇳 Tiếng Việt" : "🇬🇧 English";
+    }
+  }
+
+  function applyLanguage(lang) {
+    currentLang = lang === "en" ? "en" : "vi";
+    window.KS_LANG = currentLang;
+    localStorage.setItem(STORAGE_KEY, currentLang);
+    document.documentElement.lang = currentLang;
+
+    // Title
+    if (!document._ksTitleVi) document._ksTitleVi = document.title;
+    document.title = currentLang === "en" ? translateViToEn(document._ksTitleVi) : document._ksTitleVi;
+
+    syncLangSelectors(currentLang);
+    walkAndApply(document.body, currentLang);
+  }
+
+  window.setLanguage = function (lang) {
+    applyLanguage(lang);
+  };
+
+  window.toggleLanguage = function () {
+    applyLanguage(currentLang === "en" ? "vi" : "en");
+  };
+
+  window.t = function (viText) {
+    return currentLang === "en" ? translateViToEn(viText) : viText;
+  };
+
+  const observer = new MutationObserver((mutations) => {
+    if (currentLang !== "en") return;
+    for (const m of mutations) {
+      if (m.type === "characterData") {
+        processTextNode(m.target, "en");
+      } else if (m.type === "childList") {
+        for (const n of m.addedNodes) {
+          walkAndApply(n, "en");
+        }
+      } else if (m.type === "attributes") {
+        processElementAttrs(m.target, "en");
+      }
+    }
+  });
+
+  function init() {
+    applyLanguage(currentLang);
+    if (document.body) {
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ATTRS,
+      });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

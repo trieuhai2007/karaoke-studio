@@ -8,53 +8,67 @@ app_port: 7860
 pinned: false
 ---
 
-# 🎤 Karaoke Studio — Karaoke nhà nấu, không lo bể beat
+# 🎤 Karaoke Studio — Home-Brewed AI Karaoke
 
-Ứng dụng Karaoke đa nền tảng (**Windows 10/11 • Linux • macOS • Web Cloud • Smart TV • Điện thoại**) tự động tìm bản Official Audio chất lượng cao, chuẩn hóa âm lượng `-14 LUFS`, tách nhạc nền chuẩn phòng thu bằng **Kiến trúc 3 động cơ AI** (**MVSep Cloud + Local GPU CUDA/MPS + Kaggle GPU T4 x2 miễn phí**), đồng bộ lời chạy từng chữ (**Word-by-Word** chuẩn Apple Music + **TuneStudio Singing AI v3**), phiên âm Hàn/Nhật/Trung và đổi Tone thời gian thực.
+> **🇬🇧 English** | **[🇻🇳 Tiếng Việt](README.vi.md)**
 
----
-
-## ✨ Tính năng nổi bật
-
-- **🎛️ 3 động cơ tách beat AI song song**:
-  - **MVSep Cloud** (ưu tiên #1), **Local AI GPU** (NVIDIA CUDA trên Windows/Linux & Apple Silicon MPS trên macOS — ưu tiên #2), và **Kaggle GPU T4 x2** (30 giờ/tuần miễn phí, chạy song song 2 GPU ~16–20s/bài với [Karaoke_Batch_GPU.ipynb](Karaoke_Batch_GPU.ipynb)).
-  - Tự chọn phong cách **🎤 Giữ lời bè** (`Mel-Band-Roformer Karaoke` / `UVR_MDXNET_KARA_2`) hoặc **🎹 Thuần Instrumental** (`BS-Roformer` / `Inst_HQ_5`), kèm tìm bản **Official Instrumental** có kiểm chứng sóng âm STFT 2 dải (cho nhạc quốc tế).
-- **🎵 8 nguồn lời Studio Word-by-Word + TuneStudio Singing AI v3**:
-  - Lấy lời chuẩn chạy từng chữ từ LyricsPlus → BetterLyrics → BiniLyrics → `lrc.red` → BetterLyrics Potato → KuGou KRC → YouTube Music → LRCLIB.
-  - Bài chỉ có LRC từng dòng sẽ tự căn từng chữ chuẩn từng nhịp bằng **TuneStudio Singing AI v3 + Boundary Head**.
-  - Tự động hiển thị phiên âm **Hàn (Romanization) / Nhật (Romaji) / Trung (Pinyin)**.
-- **📱 Giao diện thích ứng Điện thoại / Máy tính / Smart TV & Phòng hát QR**:
-  - Tự nhận diện thiết bị (`ui-phone`, `ui-pc`, `ui-tv` hỗ trợ D-Pad/remote TV) và tạo **Mã QR Phòng hát** để khách dùng điện thoại chọn bài, đổi tone, bỏ qua nhạc dạo, bấm **✨ Nhắc giọng (3s)**.
-- **🎚️ Đổi Tone (`-6` → `+6`) & Tốc độ (`0.85x – 1.15x`) thời gian thực**: Xử lý mượt bằng `AudioWorklet` ngay trên trình duyệt.
-- **☁️ Đồng bộ kho nhạc 2 chiều (Hugging Face Private Dataset 100 GB miễn phí)** & **🧹 Dọn bộ nhớ đệm (Clean Cache)** giúp máy tính luôn siêu nhẹ.
+A cross-platform AI Karaoke web application (**Windows 10/11 • Linux • macOS • Web Cloud • Smart TV • Mobile**) that automatically fetches high-quality Official Audio, normalizes loudness to `-14 LUFS`, separates studio-grade instrumentals using a **3-Engine AI Architecture** (**MVSep Cloud + Local GPU CUDA/MPS + Free Kaggle GPU T4 x2**), synchronizes **Word-by-Word** lyrics (**Apple Music style + TuneStudio Singing AI v3**), generates Korean/Japanese/Chinese romanization, and supports real-time pitch & tempo shifting.
 
 ---
 
-## 💻 Cài đặt & Chạy trên Máy tính
+> [!IMPORTANT]
+> ### 🎓 Educational & Research Purpose Disclaimer
+>
+> **Karaoke Studio** is a **non-commercial, open-source project** created strictly for **educational, academic research, and personal entertainment purposes** — exploring AI audio source separation (Roformer / MDX-Net), forced lyric-to-audio alignment, WebAudio DSP (`AudioWorklet` real-time pitch/tempo shifting), and responsive multi-device web interfaces.
+>
+> - This project does **not** host, distribute, or monetize copyrighted music or video files.
+> - All media processing is performed locally or on the user's own private environment/cloud instance.
+> - Users are solely responsible for complying with applicable copyright laws and the Terms of Service of any third-party services they interact with.
 
-Yêu cầu chung: **Python 3.10 – 3.12** và **FFmpeg**.
+---
+
+## ✨ Key Features
+
+- **🎛️ 3-Engine Parallel AI Vocal Separation**:
+  - **MVSep Cloud** (Priority #1), **Local AI GPU** (NVIDIA CUDA on Windows/Linux & Apple Silicon MPS on macOS — Priority #2), and **Kaggle GPU T4 x2** (30 free hours/week, dual-GPU batch processing at ~16–20s/song via [Karaoke_Batch_GPU.ipynb](Karaoke_Batch_GPU.ipynb)).
+  - Choose between **🎤 Keep Backing Vocals** (`Mel-Band-Roformer Karaoke` / `UVR_MDXNET_KARA_2`) or **🎹 Pure Instrumental** (`BS-Roformer` / `Inst_HQ_5`), with automated **Official Instrumental** lookup verified by 2-band STFT spectral analysis (for international tracks).
+- **🎵 8 Word-by-Word Lyric Sources + TuneStudio Singing AI v3**:
+  - Fetches syllable/word-level synced lyrics from LyricsPlus → BetterLyrics → BiniLyrics → `lrc.red` → BetterLyrics Potato → KuGou KRC → YouTube Music → LRCLIB.
+  - Line-by-line LRC files are automatically word-aligned using **TuneStudio Singing AI v3 + Boundary Head**.
+  - Automatic **Korean (Romanization) / Japanese (Romaji) / Chinese (Pinyin)** transliteration.
+- **📱 Responsive UI (Phone / Desktop / Smart TV) & QR Room Remote**:
+  - Auto-detects device profile (`ui-phone`, `ui-pc`, `ui-tv` with TV D-Pad/remote support) and generates a **QR Code Room** so guests can scan with their phones to queue songs, change pitch, skip intro, or trigger **✨ Guide Vocal (3s)**.
+- **🎚️ Real-time Pitch (`-6` → `+6` semitones) & Tempo (`0.85x – 1.15x`)**: Powered by WebAudio `AudioWorklet` directly in the browser.
+- **🌐 Bilingual UI (English / Tiếng Việt)**: Switch interface language anytime from the menu (`🌐 Language`) or PIN screen.
+- **☁️ 2-Way Library Sync (Free 100 GB Hugging Face Private Dataset)** & **🧹 Clean Cache** to keep local storage lightweight.
+
+---
+
+## 💻 Installation & Running Locally
+
+Prerequisites: **Python 3.10 – 3.12** and **FFmpeg**.
 
 ### 🪟 Windows 10 / 11
 
-1. Cài **Python 3.10+** từ [python.org](https://www.python.org/downloads/) *(nhớ tích chọn **"Add Python to PATH"**)*.
-2. Cài **FFmpeg** (mở PowerShell / Command Prompt và chạy):
+1. Install **Python 3.10+** from [python.org](https://www.python.org/downloads/) *(check **"Add Python to PATH"**)*.
+2. Install **FFmpeg** (run in PowerShell / Command Prompt):
    ```powershell
    winget install Gyan.FFmpeg
    ```
-   *(Sau khi cài xong, mở lại cửa sổ mới để Windows nhận `ffmpeg`.)*
-3. Tải mã nguồn về máy:
+   *(Open a new terminal window afterwards so Windows recognizes `ffmpeg`.)*
+3. Clone the repository:
    ```powershell
    git clone https://github.com/trieuhai2007/karaoke-studio.git
    cd karaoke-studio
    ```
-4. **Chạy app (1 chạm)**: Nhấp đúp **`Start_Windows.bat`** (lần đầu sẽ tự tạo `venv`, cài thư viện và tự mở trình duyệt tại `http://localhost:8000`).
-5. *(Tuỳ chọn — tách beat & căn lời AI offline trên PC)*: Nhấp đúp **`Install_Local_AI_Windows.bat`** — tự nhận diện **GPU NVIDIA CUDA** để cài bản tăng tốc GPU, hoặc bản CPU/ONNX nếu không có card rời.
+4. **1-Click Launch**: Double-click **`Start_Windows.bat`** (first run creates `venv`, installs dependencies, and opens `http://localhost:8000`).
+5. *(Optional — offline AI separation & alignment on PC)*: Double-click **`Install_Local_AI_Windows.bat`** — automatically detects **NVIDIA CUDA GPU** or falls back to CPU/ONNX.
 
 ---
 
 ### 🐧 Linux (Ubuntu / Debian / Fedora / Arch)
 
-1. Cài Python 3, `venv` và `ffmpeg`:
+1. Install Python 3, `venv`, and `ffmpeg`:
    - **Ubuntu / Debian**:
      ```bash
      sudo apt update && sudo apt install -y python3 python3-venv python3-pip ffmpeg
@@ -67,79 +81,79 @@ Yêu cầu chung: **Python 3.10 – 3.12** và **FFmpeg**.
      ```bash
      sudo pacman -S --needed python ffmpeg
      ```
-2. Tải mã nguồn và chạy:
+2. Clone and run:
    ```bash
    git clone https://github.com/trieuhai2007/karaoke-studio.git
    cd karaoke-studio
    chmod +x start_linux.sh install_ai_linux.sh
    ./start_linux.sh
    ```
-3. *(Tuỳ chọn — tách beat & căn lời AI offline)*:
+3. *(Optional — offline AI separation & alignment)*:
    ```bash
    ./install_ai_linux.sh
    ```
-   *(Tự động phát hiện GPU NVIDIA qua `nvidia-smi` để cài PyTorch CUDA + `audio-separator[gpu]`.)*
+   *(Automatically detects NVIDIA GPU via `nvidia-smi` to install PyTorch CUDA + `audio-separator[gpu]`.)*
 
 ---
 
 ### 🍎 macOS (Apple Silicon M1/M2/M3/M4 & Intel)
 
-1. Cài FFmpeg bằng Homebrew:
+1. Install FFmpeg via Homebrew:
    ```bash
    brew install ffmpeg
    ```
-2. Tải mã nguồn và chạy:
+2. Clone and run:
    ```bash
    git clone https://github.com/trieuhai2007/karaoke-studio.git
    cd karaoke-studio
    ```
-   - Nhấp đúp **`Start_Karaoke.command`** (hoặc chạy `python3 run.py`).
-3. *(Tuỳ chọn — tách beat & căn lời AI trên GPU Apple Silicon MPS)*: Nhấp đúp **`Install_Local_AI.command`**.
+   - Double-click **`Start_Karaoke.command`** (or run `python3 run.py`).
+3. *(Optional — offline AI separation & alignment on Apple Silicon MPS)*: Double-click **`Install_Local_AI.command`**.
 
 ---
 
-### 🐳 Chạy bằng Docker (mọi HĐH)
+### 🐳 Docker (All OS)
 
 ```bash
 docker build -t karaoke-studio .
 docker run -p 7860:7860 --env-file .env karaoke-studio
 ```
-Mở trình duyệt tại `http://localhost:7860`.
+Open `http://localhost:7860` in your browser.
 
 ---
 
-## ⚙️ Cấu hình tuỳ chọn (`.env`)
+## ⚙️ Optional Configuration (`.env`)
 
-Sao chép `.env.example` thành `.env` và điền các mục bạn cần (tất cả đều tuỳ chọn):
+Copy `.env.example` to `.env` and fill in the values you need (all optional):
 
 ```env
-# Tách beat MVSep Cloud (miễn phí mỗi ngày tại mvsep.com)
+# MVSep Cloud beat separation (free daily quota at mvsep.com)
 MVSEP_API_KEY=
 
-# Đồng bộ kho nhạc 2 chiều với Hugging Face Private Dataset (100 GB miễn phí)
+# 2-way library sync with Hugging Face Private Dataset (100 GB free)
 HF_TOKEN=
 HF_DATASET_REPO=username/karaoke-studio-library
 
-# Chế độ Web Cloud (Render / HF Spaces) + Khóa mã PIN
+# Web Cloud Mode (Render / HF Spaces) + PIN Lock
 CLOUD_MODE=0
 KARAOKE_PIN=
 ```
 
-*(Tuỳ chọn: đặt file `cookies.txt` xuất từ trình duyệt tại thư mục gốc để `yt-dlp` tải YouTube ổn định hơn.)*
+*(Optional: place a browser-exported `cookies.txt` file in the root directory for more reliable `yt-dlp` fetching.)*
 
 ---
 
-## ⌨️ Phím tắt
+## ⌨️ Keyboard Shortcuts
 
-| Phím | Chức năng |
+| Key | Action |
 | --- | --- |
-| `Space` | Phát / Tạm dừng |
-| `←` / `→` | Tua lùi / tới 5 giây |
-| `↑` / `↓` | Tăng / Giảm âm lượng giọng ca sĩ (±10%) |
-| `G` | ✨ Nhắc giọng ca sĩ tức thời (3 giây tự tắt) |
-| `S` | Bỏ qua nhạc dạo (Skip Intro) |
-| `[` / `]` | Chỉnh lệch lời (-0.25s / +0.25s) |
-| `F` | Toàn màn hình |
-| `N` | Chuyển bài tiếp theo trong hàng chờ |
-| `?` | Xem bảng phím tắt |
-| `Esc` | Đóng hộp thoại / bảng đang mở |
+| `Space` | Play / Pause |
+| `←` / `→` | Seek backward / forward 5 seconds |
+| `↑` / `↓` | Increase / Decrease guide vocal volume (±10%) |
+| `G` | ✨ Instant Guide Vocal (auto-mutes after 3s) |
+| `S` | Skip Intro |
+| `[` / `]` | Adjust lyric sync offset (-0.25s / +0.25s) |
+| `F` | Toggle Fullscreen |
+| `N` | Next song in queue |
+| `?` | Show Keyboard Shortcuts |
+| `Esc` | Close active modal / panel |
