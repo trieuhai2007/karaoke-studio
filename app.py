@@ -683,12 +683,22 @@ def process_song_pipeline(
 
         check_cancelled(video_id)
 
+        # Separate TTML and LRC content
+        # fetch_lyrics_with_meta returns TTML for word-level sources (Unison, LyricsPlus, BetterLyrics)
+        # and LRC for line-level sources (LRCLIB, YouTube Music, etc.)
+        ttml_content = ""
+        lrc_only = ""
+        if lrc_content and is_ttml_content(lrc_content):
+            ttml_content = lrc_content
+            lrc_only = ""
+        else:
+            lrc_only = lrc_content
+
         # Nếu bài chỉ có lời từng dòng (Line-by-Line) và bật tự căn AI -> nâng cấp lên Word-by-Word TTML ngay!
         ttml_aligned = ""
         if (
-            lrc_content
-            and not is_word_lrc
-            and not is_ttml_content(lrc_content)
+            lrc_only
+            and not is_ttml_content(lrc_only)
             and sep_cfg_now.get("auto_align_lyrics", True)
             and is_aligner_ready()
         ):
@@ -698,9 +708,12 @@ def process_song_pipeline(
                     "engine": "local",
                     "message": "✨ AI đang tự chuyển lời từng dòng → từng chữ...",
                 }
-                ttml_aligned = align_song_lyrics_sync(song_dir, video_id, lrc_content)
+                ttml_aligned = align_song_lyrics_sync(song_dir, video_id, lrc_only)
             except Exception as align_err:
                 print(f"[AutoAlign Pipeline Warning] {video_id}: {align_err}", flush=True)
+
+        # Final TTML: prefer original TTML from source, fallback to auto-aligned
+        final_ttml = ttml_content or ttml_aligned
 
         check_cancelled(video_id)
         cleanup_redundant_original(song_dir)
@@ -714,8 +727,8 @@ def process_song_pipeline(
             "instrumental_url": f"/cache/{video_id}/instrumental.mp3",
             "vocals_url": f"/cache/{video_id}/vocals.mp3" if (song_dir / "vocals.mp3").exists() else "",
             "original_url": f"/cache/{video_id}/original.mp3" if (song_dir / "original.mp3").exists() else "",
-            "lrc": lrc_content,
-            **({"ttml": ttml_aligned} if ttml_aligned else {}),
+            "lrc": lrc_only,
+            **({"ttml": final_ttml} if final_ttml else {}),
             **({"official_inst_id": official_hit["video_id"]} if official_hit else {}),
             "offset_ms": 0,
             "pitch": 0,
