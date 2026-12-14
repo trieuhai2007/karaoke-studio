@@ -2834,6 +2834,212 @@ def api_close_room(code: str, req: CloseRoomRequest):
     return {"status": "ok", "closed": ok}
 
 
+# ================= EXPORT VIDEO =================
+
+class ExportVideoRequest(BaseModel):
+    video_id: str
+    include_vocals: bool = False
+    include_guide_vocal: bool = False
+    background_image: str = ""  # custom image URL, defaults to thumbnail
+
+
+@app.post("/api/export/video")
+async def export_video(req: ExportVideoRequest, background_tasks: BackgroundTasks):
+    """Xuất video karaoke (MP4): nền ảnh + nhạc nền + lời chạy chữ (burned-in subtitles)."""
+    vid = _require_safe_id(req.video_id)
+    song_dir = CACHE_DIR / vid
+    meta_file = song_dir / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+
+    # Chọn file audio
+    audio_file = song_dir / "instrumental.mp3"
+    if req.include_vocals and (song_dir / "vocals.mp3").exists():
+        audio_file = song_dir / "vocals.mp3"
+    elif req.include_guide_vocal and (song_dir / "vocals.mp3").exists():
+        # Mix instrumental + vocals at guide level
+        pass  # Sẽ xử lý bên dưới
+
+    if not audio_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file nhạc nền.")
+
+    # Background image
+    bg_image = song_dir / "thumbnail.jpg"
+    if req.background_image:
+        # Download custom image
+        import tempfile
+        try:
+            resp = requests.get(req.background_image, timeout=10)
+            if resp.ok:
+                bg_image = song_dir / "custom_bg.jpg"
+                bg_image.write_bytes(resp.content)
+        except Exception:
+            pass
+
+    if not bg_image.exists():
+        # Tạo ảnh nền đơn giản nếu không có thumbnail
+        bg_image = None
+
+    # Lời bài hát - ưu tiên TTML, fallback LRC
+    ttml_content = meta.get("ttml") or meta.get("lrc") or ""
+    if not ttml_content:
+        raise HTTPException(status_code=400, detail="Bài hát không có lời để xuất video.")
+
+    # Tạo file subtitle SRT từ TTML/LRC
+    srt_path = song_dir / "export.srt"
+    srt_content = _ttml_or_lrc_to_srt(ttml_content, meta.get("offset_ms", 0))
+    srt_path.write_text(srt_content, encoding="utf-8")
+
+    # Output video path
+    output_path = song_dir / f"{vid}_karaoke.mp4"
+
+    # Build ffmpeg command
+    # Nếu có vocals + instrumental -> mix 2 track
+    # Nếu chỉ instrumental -> dùng trực tiếp
+    # Burn subtitles vào video
+
+    cmd = ["ffmpeg", "-y"]
+
+    if bg_image:
+        cmd += ["-loop", "1", "-framerate", "30", "-i", str(bg_image)]
+    else:
+        # Tạo màu nền đen
+        cmd += ["-f", "lavfi", "-i", "color=c=black:size=1280x720:rate=30"]
+
+    cmd += ["-i", str(audio_file)]
+
+    if req.include_vocals and (song_dir / "vocals.mp3").exists() and not req.include_guide_vocal:
+        # Mix instrumental + vocals (full volume)
+        cmd += ["-i", str(song_dir / "vocals.mp3")]
+        filter_complex = "[1:a][2:a]amix=inputs=2:duration=first:dropout_transition=3[aout]"
+    elif req.include_guide_vocal and (song_dir / "vocals.mp3").exists():
+        # Mix instrumental + vocals at guide level (30%)
+        cmd += ["-i", str(song_dir / "vocals.mp3")]
+        filter_complex = "[1:a][2:a]volume=0.3[voc];[1:a][voc]amix=inputs=2:duration=first:dropout_transition=3[aout]"
+    else:
+        filter_complex = ""
+
+    # Video filter: scale + subtitles
+    vf = "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2"
+    if filter_complex:
+        cmd += ["-filter_complex", f"{filter_complex};[0:v]{vf},subtitles={srt_path}:force_style='FontSize=28,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,BorderStyle=3,Outline=2,Shadow=1,MarginV=40'[vout]"]
+        cmd += ["-map", "[vout]", "-map", "[aout]"]
+    else:
+        cmd += ["-vf", f"{vf},subtitles={srt_path}:force_style='FontSize=28,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,BorderStyle=3,Outline=2,Shadow=1,MarginV=40'"]
+        cmd += ["-map", "0:v", "-map", "1:a"]
+
+    cmd += [
+        "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+        "-c:a", "aac", "-b:a", "192k",
+        "-shortest",
+        str(output_path)
+    ]
+
+    # Chạy ffmpeg trong background
+    import subprocess
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    stdout, stderr = proc.communicate(timeout=300)
+
+    if proc.returncode != 0:
+        raise HTTPException(status_code=500, detail=f"Lỗi ffmpeg: {stderr.decode('utf-8', errors='ignore')[:500]}")
+
+    if not output_path.exists():
+        raise HTTPException(status_code=500, detail="Không tạo được file video.")
+
+    return FileResponse(
+        str(output_path),
+        media_type="video/mp4",
+        filename=f"{meta.get('title', vid)}_karaoke.mp4",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _ttml_or_lrc_to_srt(text: str, offset_ms: int = 0) -> str:
+    """Chuyển TTML hoặc LRC sang SRT."""
+    if not text:
+        return ""
+    s = text.lstrip("﻿").strip()
+
+    # Nếu là TTML/XML
+    if s.startswith("<?xml") or "<tt" in s.lower() or "<p " in s.lower():
+        try:
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(s)
+            ns = {"tt": "http://www.w3.org/ns/ttml"}
+            lines = []
+            idx = 1
+            for p in root.findall(".//tt:p", ns) or root.findall(".//p"):
+                begin = p.get("begin") or p.get("{http://www.w3.org/ns/ttml}begin")
+                end = p.get("end") or p.get("{http://www.w3.org/ns/ttml}end")
+                if not begin:
+                    continue
+                # Lấy text từ span hoặc trực tiếp
+                text_parts = []
+                for span in p.findall(".//tt:span", ns) or p.findall(".//span"):
+                    t = (span.text or "").strip()
+                    if t:
+                        text_parts.append(t)
+                if not text_parts:
+                    t = (p.text or "").strip()
+                    if t:
+                        text_parts.append(t)
+                line_text = " ".join(text_parts).strip()
+                if not line_text:
+                    continue
+
+                def parse_ttml_time(ts):
+                    if not ts:
+                        return 0
+                    ts = ts.strip()
+                    if ts.endswith("ms"):
+                        return float(ts[:-2])
+                    if ts.endswith("s"):
+                        return float(ts[:-1]) * 1000
+                    parts = ts.split(":")
+                    if len(parts) == 3:
+                        return (int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])) * 1000
+                    if len(parts) == 2:
+                        return (int(parts[0]) * 60 + float(parts[1])) * 1000
+                    return float(ts) * 1000
+
+                start_ms = parse_ttml_time(begin) + offset_ms
+                end_ms = parse_ttml_time(end) + offset_ms if end else start_ms + 3000
+
+                def fmt_srt(ms):
+                    ms = max(0, int(ms))
+                    h = ms // 3600000
+                    m = (ms % 3600000) // 60000
+                    s = (ms % 60000) // 1000
+                    ms_rem = ms % 1000
+                    return f"{h:02d}:{m:02d}:{s:02d},{ms_rem:03d}"
+
+                lines.append(f"{idx}\n{fmt_srt(start_ms)} --> {fmt_srt(end_ms)}\n{line_text}\n")
+                idx += 1
+            return "\n".join(lines)
+        except Exception:
+            pass
+
+    # Fallback: parse LRC format [mm:ss.xx] text
+    lines = []
+    idx = 1
+    for raw in s.splitlines():
+        m = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\](.*)", raw.strip())
+        if not m:
+            continue
+        minutes = int(m.group(1))
+        seconds = float(m.group(2))
+        line_text = m.group(3).strip()
+        if not line_text:
+            continue
+        start_ms = (minutes * 60 + seconds) * 1000 + offset_ms
+        end_ms = start_ms + 3000
+        lines.append(f"{idx}\n{fmt_srt(start_ms)} --> {fmt_srt(end_ms)}\n{line_text}\n")
+        idx += 1
+    return "\n".join(lines)
+
+
 @app.post("/api/shutdown")
 def shutdown_server():
     """Tắt an toàn tiến trình Uvicorn khi người dùng bấm nút trên máy Local (khóa khi chạy Cloud)."""

@@ -109,6 +109,15 @@
               <option value="en">🇬🇧 English</option>
             </select>
           </div>
+
+          <div class="menu-ctrl-row">
+            <span class="menu-ctrl-label">🔤 Ưu tiên hiển thị</span>
+            <label class="menu-toggle" style="cursor:pointer;" title="Chuyển đổi giữa hiển thị lời gốc to / phiên âm to">
+              <input type="checkbox" id="menu-show-roman" onchange="toggleShowRomanization(this.checked)" />
+              <span class="menu-toggle-slider"></span>
+            </label>
+            <span id="menu-roman-status" style="font-size:11px;color:var(--muted);min-width:80px;">Gốc to</span>
+          </div>
         </div>
 
         <div class="menu-divider"></div>
@@ -366,7 +375,8 @@
         </div>
       </details>
       <textarea id="lyrics-textarea" placeholder="Dán nội dung file .ttml hoặc .lrc tại đây..."></textarea>
-      <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+        <button id="btn-export-video" onclick="exportCurrentVideo()" style="background:linear-gradient(135deg,#a855f7,#ec4899);border:none;color:#fff;">🎬 Xuất Video Karaoke</button>
         <button onclick="closeLyricsModal()">Hủy</button>
         <button class="primary" onclick="saveLyrics()">💾 Lưu & Áp dụng</button>
       </div>

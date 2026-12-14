@@ -28,6 +28,7 @@ let lyricPlayer = null;
 let bgRender = null;
 let webglEnabled = true;
 let romanEnabled = true;
+let showRomanization = false; // Toggle: show romanized lyrics instead of original
 let liteMode = false;
 let currentExploreCategory = "trending";
 
@@ -334,6 +335,30 @@ function setLyricFontSize(sizeKey) {
           _applyTv5LineFocusClasses(true);
         } catch (_) {}
       });
+    }
+  } catch (_) {}
+}
+
+function toggleShowRomanization(enabled) {
+  showRomanization = Boolean(enabled);
+  try { localStorage.setItem("karaoke_show_romanization", showRomanization ? "1" : "0"); } catch (_) {}
+  const statusEl = document.getElementById("menu-roman-status");
+  if (statusEl) statusEl.textContent = showRomanization ? "Phiên âm to" : "Gốc to";
+  // Re-apply lyrics with new setting if a song is playing
+  if (currentSong && lyricPlayer) {
+    applyLyricsToPlayer(currentSong);
+  }
+}
+
+function initShowRomanizationFromStorage() {
+  try {
+    const saved = localStorage.getItem("karaoke_show_romanization");
+    if (saved !== null) {
+      showRomanization = saved === "1";
+      const chk = document.getElementById("menu-show-roman");
+      if (chk) chk.checked = showRomanization;
+      const statusEl = document.getElementById("menu-roman-status");
+      if (statusEl) statusEl.textContent = showRomanization ? "Phiên âm to" : "Gốc to";
     }
   } catch (_) {}
 }
@@ -780,6 +805,31 @@ function stopGuideVocal() {
   }
 }
 
+let guideVocalMuted = false;
+
+function toggleGuideVocalMute() {
+  if (!currentSong) {
+    showToast("ℹ️ Hãy chọn 1 bài hát trước.");
+    return;
+  }
+  if (!guideVocalActive) {
+    // Nếu chưa bật guide vocal, bật nó lên (mặc định không mute)
+    guideVocalMuted = false;
+    triggerGuideVocal3s();
+    return;
+  }
+  // Đang bật guide vocal -> toggle mute
+  guideVocalMuted = !guideVocalMuted;
+  const target = guideVocalMuted ? 0 : (hasSeparateVocals ? Math.max(vocalLevel, GUIDE_TARGET_LEVEL) : 1.0);
+  _animateVocalMixTo(target, 140);
+  const btn = document.getElementById("btn-guide-vocal");
+  if (btn) {
+    btn.textContent = guideVocalMuted ? "🔇 Đã tắt nhắc" : `🎤 Đang nhắc...`;
+    btn.classList.toggle("muted", guideVocalMuted);
+  }
+  showToast(guideVocalMuted ? "🔇 Đã tắt tiếng nhắc giọng" : "🔊 Đã bật tiếng nhắc giọng");
+}
+
 function toggleVocalPopover(e) {
   if (e) e.stopPropagation();
   const wrap = document.getElementById("vocal-popover-wrap");
@@ -981,14 +1031,85 @@ function _findTTMLInJson(obj) {
   return "";
 }
 
+function _isZingLyricsJson(obj) {
+  return obj && obj.data && Array.isArray(obj.data.sentences) && obj.data.sentences.length > 0;
+}
+
+function _zingJsonToTTML(zingData) {
+  const sentences = zingData.data?.sentences || [];
+  if (!sentences.length) return "";
+
+  let pNodes = [];
+  let maxEndMs = 0;
+  let lineIdx = 0;
+
+  for (const sentence of sentences) {
+    const words = sentence.words || [];
+    if (!words.length) continue;
+
+    // Filter out empty words
+    const validWords = words.filter(w => w.data && w.data.trim());
+    if (!validWords.length) continue;
+
+    lineIdx++;
+    const lineStartMs = validWords[0].startTime;
+    const lineEndMs = validWords[validWords.length - 1].endTime;
+    maxEndMs = Math.max(maxEndMs, lineEndMs);
+
+    let spans = [];
+    for (let wi = 0; wi < validWords.length; wi++) {
+      const w = validWords[wi];
+      const wText = w.data.trim();
+      if (!wText) continue;
+
+      // Add trailing space for all but last word
+      const displayText = wi < validWords.length - 1 ? wText + " " : wText;
+
+      const wb = w.startTime;
+      const we = w.endTime > wb ? w.endTime : wb + 60;
+
+      spans.push(
+        `<span begin="${_fmt_ttml_time(wb / 1000)}" end="${_fmt_ttml_time(we / 1000)}">${escapeHtml(displayText)}</span>`
+      );
+    }
+
+    if (spans.length) {
+      pNodes.push(
+        `      <p begin="${_fmt_ttml_time(lineStartMs / 1000)}" end="${_fmt_ttml_time(lineEndMs / 1000)}" ` +
+        `ttm:agent="v1" itunes:key="L${lineIdx}">${spans.join("")}</p>`
+      );
+    }
+  }
+
+  if (!pNodes.length) return "";
+
+  const durSec = maxEndMs / 1000;
+  const durMs = _fmt_ttml_time(durSec);
+
+  return (
+    '<?xml version="1.0" encoding="utf-8"?>\n' +
+    '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" ' +
+    'xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word">\n' +
+    '  <head><metadata><ttm:agent type="person" xml:id="v1"/></metadata></head>\n' +
+    `  <body dur="${durMs}"><div>\n` +
+    pNodes.join("\n") +
+    "\n  </div></body>\n</tt>\n"
+  );
+}
+
 function extractAndNormalizeTTML(rawText) {
   if (!rawText || typeof rawText !== "string") return "";
   let s = rawText.replace(/^\uFEFF/, "").trim();
   if (!s) return "";
 
+  // Check for Zing MP3 JSON format first
   if (s.startsWith("{") || s.startsWith("[")) {
     try {
-      const found = _findTTMLInJson(JSON.parse(s));
+      const parsed = JSON.parse(s);
+      if (_isZingLyricsJson(parsed)) {
+        return _zingJsonToTTML(parsed);
+      }
+      const found = _findTTMLInJson(parsed);
       if (found) s = found.replace(/^\uFEFF/, "").trim();
     } catch (_) {}
   }
@@ -1362,6 +1483,78 @@ async function applyLyricsToPlayer(songData) {
       (l.words || []).forEach(w => { w.romanWord = ""; });
     });
   }
+
+  // Bilingual display: use AMLL's romanizations for secondary line (ruby/sub-text)
+  // When toggle OFF: main=original, secondary=romanization (small ruby)
+  // When toggle ON: main=romanization, secondary=original (small ruby)
+  parsedLines.forEach((l) => {
+    if (l.isBG) return;
+    const words = l.words || [];
+    if (!words.length) return;
+
+    const hasWordRoman = words.some(w => w.romanWord && w.romanWord.trim());
+    const hasLineRoman = l.romanLyric && l.romanLyric.trim();
+
+    if (showRomanization) {
+      // ON: Show romanization as PRIMARY (big), original as SECONDARY (small ruby)
+      if (hasWordRoman) {
+        words.forEach((w) => {
+          if (w.romanWord && w.romanWord.trim()) {
+            const origWord = w.word;
+            const romanWord = w.romanWord.trim();
+            // Preserve trailing space from original
+            const trailingSpace = origWord.endsWith(" ") ? " " : "";
+            // Set romanization as main word (with preserved trailing space)
+            w.word = romanWord + trailingSpace;
+            // Store original as romanization for secondary ruby display
+            // Omit language to let AMLL use first entry (fallback: l.romanizations[0])
+            w.romanizations = [{ text: origWord.trimEnd() + trailingSpace }];
+            w.romanWord = ""; // Clear to avoid duplication
+          }
+        });
+      } else if (hasLineRoman) {
+        // Line-level: distribute romanization to words, original goes to romanizations
+        const romanWords = l.romanLyric.trim().split(/\s+/);
+        if (romanWords.length === words.length) {
+          words.forEach((w, i) => {
+            const origWord = w.word;
+            const romanWord = romanWords[i] || w.word;
+            const trailingSpace = origWord.endsWith(" ") ? " " : "";
+            w.word = romanWord + trailingSpace;
+            w.romanizations = [{ text: origWord.trimEnd() + trailingSpace }];
+          });
+        } else if (romanWords.length > 0) {
+          words.forEach((w, i) => {
+            const origWord = w.word;
+            const trailingSpace = origWord.endsWith(" ") ? " " : "";
+            w.word = (i === 0 ? l.romanLyric.trim() : "") + trailingSpace;
+            w.romanizations = [{ text: origWord.trimEnd() + trailingSpace }];
+          });
+        }
+        // Also set line-level romanizations for AMLL
+        l.romanizations = [{ text: words.map(w => (w.romanizations?.[0]?.text || w.word).trimEnd()).join(" ") }];
+      }
+      // Clear line-level romanLyric since we've moved it to word-level
+      l.romanLyric = "";
+    } else {
+      // OFF: Show original as PRIMARY (big), romanization as SECONDARY (small ruby)
+      // Keep word as-is, ensure romanWord/romanizations are set for AMLL secondary display
+      if (hasWordRoman) {
+        // Per-word romanization already in w.romanWord - AMLL will use it as ruby
+        words.forEach((w) => {
+          // Ensure romanizations array is set for proper ruby display
+          if (w.romanWord && w.romanWord.trim() && !w.romanizations) {
+            w.romanizations = [{ text: w.romanWord.trim() }];
+          }
+          delete w.translations; // Clean up any stale translations
+        });
+      } else if (hasLineRoman) {
+        // Move line-level romanization to romanizations array for AMLL ruby display
+        l.romanizations = [{ text: l.romanLyric }];
+        l.romanLyric = "";
+      }
+    }
+  });
 
   if (!currentSong || currentSong.video_id !== songData.video_id) return;
 
@@ -2080,8 +2273,30 @@ function openQueuePanel(toggleIfOpen = false) {
 function renderQueueList(animate = false) {
   const list = document.getElementById("panel-list");
   list.innerHTML = "";
+
+  // Queue summary header with total remaining time
+  if (playQueue.length) {
+    const totalSec = playQueue.reduce((sum, item) => sum + (item.data?.duration || item.duration || 0), 0);
+    const readySec = playQueue.filter(i => i.status === "ready").reduce((sum, item) => sum + (item.data?.duration || item.duration || 0), 0);
+    const pendingSec = totalSec - readySec;
+    const fmtTotal = fmtTime(totalSec);
+    const fmtReady = fmtTime(readySec);
+    const fmtPending = fmtTime(pendingSec);
+
+    const summary = document.createElement("div");
+    summary.className = "queue-summary";
+    summary.style.cssText = "padding:8px 12px;margin-bottom:4px;background:rgba(255,255,255,0.04);border-radius:10px;border:1px solid var(--glass-border);display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12.5px;color:var(--muted)";
+    summary.innerHTML = `
+      <span>🎵 <strong>${playQueue.length}</strong> bài</span>
+      <span>⏱ Tổng: <strong>${fmtTotal}</strong></span>
+      <span style="color:#86efac">✅ Sẵn sàng: <strong>${fmtReady}</strong></span>
+      <span style="color:#fcd34d">⏳ Đang xử lý: <strong>${fmtPending}</strong></span>
+    `;
+    list.appendChild(summary);
+  }
+
   if (!playQueue.length) {
-    list.innerHTML = "<div style='padding:12px;color:var(--muted)'>Hàng chờ trống. Tìm bài hát hoặc chọn từ Thư viện để thêm vào!</div>";
+    list.innerHTML += "<div style='padding:12px;color:var(--muted)'>Hàng chờ trống. Tìm bài hát hoặc chọn từ Thư viện để thêm vào!</div>";
     return;
   }
   playQueue.forEach((item, idx) => {
@@ -2092,10 +2307,12 @@ function renderQueueList(animate = false) {
       : "🕒 Chờ tách";
     const div = document.createElement("div");
     div.className = animate ? "song-item stagger-in" : "song-item";
+    div.draggable = true;
+    div.dataset.queueIdx = idx;
     if (animate) div.style.animationDelay = `${Math.min(idx, 8) * 24}ms`;
     div.innerHTML = `
       ${item.thumbnail ? `<img src="${escapeHtml(item.thumbnail)}" alt="" onerror="this.style.display='none'" />` : ""}
-      <div class="song-meta">
+      <div class="song-meta" style="flex:1;min-width:0;cursor:grab;">
         <div class="song-title">${idx + 1}. ${escapeHtml(item.title)}</div>
         <div class="song-sub">${escapeHtml(badge)}</div>
       </div>
@@ -2105,7 +2322,45 @@ function renderQueueList(animate = false) {
         ${idx > 0 ? `<button class="icon-btn" title="Đưa lên đầu" onclick="moveQueueTop(${idx})">⬆</button>` : ""}
         <button class="icon-btn danger" title="Xóa khỏi hàng chờ" onclick="removeQueueIndex(${idx})">✕</button>
       </div>
+      <div class="drag-handle" title="Kéo thả để sắp xếp" style="width:28px;height:28px;display:flex;align-items:center;justify-content:center;color:var(--muted);cursor:grab;flex-shrink:0;">⋮⋮</div>
     `;
+    // Drag & drop handlers
+    div.addEventListener("dragstart", (e) => {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", idx);
+      div.classList.add("dragging");
+    });
+    div.addEventListener("dragend", () => {
+      div.classList.remove("dragging");
+      document.querySelectorAll("#panel-list .song-item.drag-over").forEach(el => el.classList.remove("drag-over"));
+    });
+    div.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const targetIdx = Number(e.currentTarget.dataset.queueIdx);
+      const dragIdx = Number(e.dataTransfer.getData("text/plain"));
+      if (dragIdx !== targetIdx) {
+        e.currentTarget.classList.add("drag-over");
+      }
+    });
+    div.addEventListener("dragleave", (e) => {
+      if (!e.currentTarget.contains(e.relatedTarget)) {
+        e.currentTarget.classList.remove("drag-over");
+      }
+    });
+    div.addEventListener("drop", (e) => {
+      e.preventDefault();
+      e.currentTarget.classList.remove("drag-over");
+      const targetIdx = Number(e.currentTarget.dataset.queueIdx);
+      const dragIdx = Number(e.dataTransfer.getData("text/plain"));
+      if (dragIdx !== targetIdx) {
+        const [item] = playQueue.splice(dragIdx, 1);
+        playQueue.splice(targetIdx, 0, item);
+        renderQueueList(false);
+        updateQueueBadge();
+        showToast(`🔀 Đã di chuyển "${item.title}" đến vị trí ${targetIdx + 1}`);
+      }
+    });
     list.appendChild(div);
   });
 }
@@ -3368,6 +3623,65 @@ function exportCurrentTTML() {
   showToast(`⬇️ Đã xuất ${safeName}.ttml`);
 }
 
+async function exportCurrentVideo() {
+  if (!currentSong) {
+    showToast("ℹ️ Hãy chọn 1 bài hát trước.");
+    return;
+  }
+  if (!currentSong.ttml && !currentSong.lrc) {
+    showToast("⚠️ Bài này chưa có lời để xuất video.");
+    return;
+  }
+  if (!currentSong.instrumental_url) {
+    showToast("⚠️ Bài này chưa có nhạc nền (instrumental.mp3).");
+    return;
+  }
+
+  const btn = document.getElementById("btn-export-video");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Đang tạo video...";
+  }
+
+  try {
+    const formData = new FormData();
+    formData.append("video_id", currentSong.video_id);
+    formData.append("include_vocals", "false");
+    formData.append("include_guide_vocal", "false");
+
+    const res = await fetch("/api/export/video", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "Lỗi không rõ" }));
+      throw new Error(err.detail || `Lỗi HTTP ${res.status}`);
+    }
+
+    const blob = await res.blob();
+    const safeName = (currentSong.title || currentSong.video_id || "karaoke")
+      .replace(/[\\/:*?"<>|]/g, "_")
+      .trim();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${safeName}_karaoke.mp4`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`⬇️ Đã xuất video ${safeName}_karaoke.mp4`);
+  } catch (e) {
+    showToast("❌ " + e.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🎬 Xuất Video Karaoke";
+    }
+  }
+}
+
 async function refetchLyricsOnline() {
   if (!currentSong) return;
   const btn = document.getElementById("btn-refetch");
@@ -3972,6 +4286,11 @@ document.addEventListener("keydown", (e) => {
     case "?":
       openShortcutsModal();
       break;
+    case "m":
+    case "M":
+      e.preventDefault();
+      toggleGuideVocalMute();
+      break;
   }
 });
 
@@ -4409,11 +4728,13 @@ async function bootstrapApp() {
     applyLiteMode(localStorage.getItem("karaoke_lite_mode") === "1", false);
     applyAutoplayUI(localStorage.getItem("karaoke_autoplay_v1") === "1");
     initDeviceProfileUI();
+    initShowRomanizationFromStorage();
   } catch (_) {
     setLyricFontSize("md");
     applyLiteMode(false, false);
     applyAutoplayUI(false);
     initDeviceProfileUI();
+    initShowRomanizationFromStorage();
   }
 
   let authInfo = { cloud_mode: false, pin_required: false, authenticated: true };

@@ -93,6 +93,10 @@ class JobCancelledError(Exception):
     """Raised when a user cancels an in-progress separation/download job."""
 
 
+class MVSepQuotaError(Exception):
+    """Raised when MVSep API returns quota/limit exceeded error."""
+
+
 def check_cancelled(video_id: str) -> None:
     if video_id in cancelled_jobs:
         raise JobCancelledError("Tác vụ đã bị người dùng hủy.")

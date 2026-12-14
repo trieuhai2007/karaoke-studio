@@ -123,21 +123,12 @@ def yaml_lyrics_to_ttml(text: str) -> str:
         line_start = _yaml_ms(ln, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
         if line_start is None:
             continue
-        line_end = _yaml_ms(ln, ("end_ms", "endTimeMs", "end_time_ms", "endTime", "end"))
-        if line_end is None:
-            # Suy ra từ dòng kế tiếp hoặc +3s
-            next_start = None
-            for nxt in raw_lines[idx + 1 :]:
-                ns = _yaml_ms(nxt, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
-                if ns is not None and ns > line_start:
-                    next_start = ns
-                    break
-            line_end = min(next_start, line_start + 8000.0) if next_start else (line_start + 3500.0)
-        if line_end <= line_start:
-            line_end = line_start + 400.0
 
         words = ln.get("words")
         word_spans: list[str] = []
+        word_ends: list[float] = []
+        line_end = _yaml_ms(ln, ("end_ms", "endTimeMs", "end_time_ms", "endTime", "end"))
+
         if isinstance(words, list) and words:
             valid_words = [w for w in words if isinstance(w, dict) and w.get("text") is not None]
             for wi, w in enumerate(valid_words):
@@ -151,15 +142,36 @@ def yaml_lyrics_to_ttml(text: str) -> str:
                 if we is None:
                     if wi + 1 < len(valid_words):
                         nwb = _yaml_ms(valid_words[wi + 1], ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
-                        we = nwb if (nwb is not None and nwb > wb) else line_end
+                        we = nwb if (nwb is not None and nwb > wb) else (line_end if line_end is not None else wb + 3500.0)
                     else:
-                        we = line_end
+                        we = line_end if line_end is not None else wb + 3500.0
                 if we <= wb:
                     we = wb + 60.0
+                word_ends.append(we)
                 max_end_ms = max(max_end_ms, we)
                 word_spans.append(
                     f'<span begin="{_fmt_ttml_time(wb / 1000.0)}" end="{_fmt_ttml_time(we / 1000.0)}">{xml_escape(w_text)}</span>'
                 )
+
+        # Determine line_end: prefer explicit line end, else max of word ends, else infer from next line, else default
+        if line_end is None:
+            if word_ends:
+                line_end = max(word_ends)
+            else:
+                next_start = None
+                for nxt in raw_lines[idx + 1 :]:
+                    ns = _yaml_ms(nxt, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
+                    if ns is not None and ns > line_start:
+                        next_start = ns
+                        break
+                line_end = min(next_start, line_start + 8000.0) if next_start else (line_start + 3500.0)
+        else:
+            # If explicit line_end exists but words extend beyond it, extend line_end to cover all words
+            if word_ends:
+                line_end = max(line_end, max(word_ends))
+
+        if line_end <= line_start:
+            line_end = line_start + 400.0
 
         max_end_ms = max(max_end_ms, line_end)
         agent = str(ln.get("agent") or ln.get("singer") or "v1").strip() or "v1"
@@ -757,8 +769,8 @@ def fetch_ytmusic_timed_lyrics(track_name: str, artist_name: str, video_id: str 
     return ""
 
 
-def fetch_lrclib_only(track_name: str, artist_name: str, duration: int) -> str:
-    """Tìm lời đồng bộ theo dòng từ LRCLIB API."""
+def fetch_lrclib_only(track_name: str, artist_name: str, duration: int) -> tuple[str, bool]:
+    """Tìm lời đồng bộ theo dòng từ LRCLIB API. Trả về (lyrics, is_word_synced)."""
     try:
         clean_a = _clean_artist_variants(artist_name)[0]
         query = f"{track_name} {clean_a}".strip()
@@ -769,24 +781,24 @@ def fetch_lrclib_only(track_name: str, artist_name: str, duration: int) -> str:
             timeout=10,
         )
         if resp.status_code != 200:
-            return ""
+            return "", False
 
         results = resp.json()
         if not results:
-            return ""
+            return "", False
 
         synced_candidates = [r for r in results if r.get("syncedLyrics")]
         if not synced_candidates:
-            return ""
+            return "", False
 
         if duration > 0:
             synced_candidates.sort(key=lambda x: abs((x.get("duration") or 0) - duration))
 
         print("[Lyrics] Tìm thấy từ LRCLIB | word_sync=False")
-        return synced_candidates[0].get("syncedLyrics", "")
+        return synced_candidates[0].get("syncedLyrics", ""), False
     except Exception as e:
         print(f"[LRCLIB Error] {e}")
-        return ""
+        return "", False
 
 
 _HOMOGLYPH_MAP = str.maketrans({
@@ -837,8 +849,8 @@ def fetch_lyrics_with_meta(
     duration: int,
     video_id: str = "",
 ) -> tuple[str, str, bool]:
-    """Ưu tiên tuyệt đối lời Word-by-Word sẵn (LyricsPlus -> BetterLyrics -> BiniLyrics -> lrc.red -> BetterLyrics Potato),
-    chỉ rơi về Line-by-Line (YouTube Music -> fallback từ các nguồn trên -> LRCLIB) khi không có Word-by-Word.
+    """Ưu tiên tuyệt đối lời Word-by-Word sẵn (LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> LRCLIB -> lrc.red -> BiniLyrics),
+    chỉ rơi về Line-by-Line (YouTube Music -> fallback từ các nguồn trên) khi không có Word-by-Word.
     Đã loại bỏ KuGou do hay làm hỏng dấu & chính tả tiếng Việt.
     Trả về (ttml_or_lrc, source, is_word).
     """
@@ -846,12 +858,14 @@ def fetch_lyrics_with_meta(
     source = ""
 
     # 1) Các nguồn ưu tiên Word-by-Word chuẩn phòng thu (đã bỏ KuGou)
+    # Thứ tự mới: LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> LRCLIB -> lrc.red -> BiniLyrics
     for name, fn in (
         ("LyricsPlus", fetch_lyricsplus),
         ("BetterLyrics", fetch_betterlyrics),
-        ("BiniLyrics", fetch_binilyrics),
-        ("lrc.red", fetch_lrcred),
         ("BetterLyrics Potato", fetch_betterlyrics_potato),
+        ("LRCLIB", fetch_lrclib_only),  # LRCLIB moved up
+        ("lrc.red", fetch_lrcred),
+        ("BiniLyrics", fetch_binilyrics),
     ):
         txt, is_w = fn(track_name, artist_name, duration)
         if txt and is_w:
@@ -866,11 +880,6 @@ def fetch_lyrics_with_meta(
 
     if found_lrc:
         return normalize_lyric_homoglyphs(found_lrc), source, False
-
-    # 3) Fallback cuối: LRCLIB
-    lrc3 = fetch_lrclib_only(track_name, artist_name, duration)
-    if lrc3:
-        return normalize_lyric_homoglyphs(lrc3), "LRCLIB", False
 
     return "", "", False
 

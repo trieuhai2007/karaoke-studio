@@ -18,6 +18,7 @@ from pathlib import Path
 import requests
 
 from server.config import BASE_DIR, CLOUD_MODE, JobCancelledError, MVSEP_API_KEY, SEP_CFG_FILE, check_cancelled, jobs_status, local_lock, mvsep_lock
+from server.config import MVSepQuotaError
 
 MODELS_DIR = Path(os.getenv("KARAOKE_MODELS_DIR", str(BASE_DIR / "models_cache"))).resolve()
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -597,6 +598,10 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
 
         print(f"[MVSep Create Response (sep_type={sep_type})]: {create_data}", flush=True)
         if not create_data.get("success"):
+            # Kiểm tra lỗi quota/hết hạn mức
+            err_msg = str(create_data).lower()
+            if any(kw in err_msg for kw in ("quota", "limit", "exceeded", "daily", "vượt", "hết hạn", "hết quota", "out of quota")):
+                raise MVSepQuotaError(f"MVSep quota exceeded: {create_data}")
             raise Exception(f"MVSep từ chối yêu cầu: {create_data}")
 
         task_hash = create_data["data"]["hash"]
@@ -702,6 +707,9 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
             break
         elif mv_status in ("failed", "error"):
             task_file.unlink(missing_ok=True)
+            err_msg = str(status_data).lower()
+            if any(kw in err_msg for kw in ("quota", "limit", "exceeded", "daily", "vượt", "hết hạn", "hết quota", "out of quota")):
+                raise MVSepQuotaError(f"MVSep quota exceeded: {status_data}")
             raise Exception(f"MVSep xử lý thất bại: {status_data}")
 
     if not instrumental_url:
@@ -917,6 +925,18 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
                 _run_mvsep_locked(song_dir, video_id, karaoke_mode)
             except JobCancelledError:
                 raise
+            except MVSepQuotaError as quota_err:
+                print(f"[Hybrid MVSep Quota -> Local AI]: {quota_err}", flush=True)
+                if can_local:
+                    used_engine = "local"
+                    jobs_status[video_id] = {
+                        "status": "separating",
+                        "engine": "local",
+                        "message": "☁️ MVSep hết hạn mức (quota) — tự động chuyển sang Local Mac GPU...",
+                    }
+                    _run_local_locked(song_dir, video_id, model_name)
+                else:
+                    raise
             except Exception as mvsep_err:
                 print(f"[Hybrid MVSep Fallback -> Local AI]: {mvsep_err}", flush=True)
                 if can_local:
@@ -965,11 +985,37 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
                     "engine": "mvsep",
                     "message": f"Colab chưa sẵn sàng ({colab_err}) — tự chuyển sang tách bằng MVSep...",
                 }
-                separate_via_mvsep(song_dir, video_id, karaoke_mode=karaoke_mode)
+                try:
+                    separate_via_mvsep(song_dir, video_id, karaoke_mode=karaoke_mode)
+                except MVSepQuotaError as quota_err:
+                    print(f"[Colab->MVSep Quota -> Local AI]: {quota_err}", flush=True)
+                    if _local_ai_ready():
+                        used_engine = "local"
+                        jobs_status[video_id] = {
+                            "status": "separating",
+                            "engine": "local",
+                            "message": "☁️ MVSep hết hạn mức (quota) — tự động chuyển sang Local Mac GPU...",
+                        }
+                        _run_local_locked(song_dir, video_id, model_name)
+                    else:
+                        raise
 
     else:
-        used_engine = "mvsep"
-        _run_mvsep_locked(song_dir, video_id, karaoke_mode)
+        try:
+            used_engine = "mvsep"
+            _run_mvsep_locked(song_dir, video_id, karaoke_mode)
+        except MVSepQuotaError as quota_err:
+            print(f"[MVSep-only Quota -> Local AI]: {quota_err}", flush=True)
+            if _local_ai_ready():
+                used_engine = "local"
+                jobs_status[video_id] = {
+                    "status": "separating",
+                    "engine": "local",
+                    "message": "☁️ MVSep hết hạn mức (quota) — tự động chuyển sang Local Mac GPU...",
+                }
+                _run_local_locked(song_dir, video_id, model_name)
+            else:
+                raise
 
     if not (song_dir / "instrumental.mp3").exists():
         raise Exception("Tách beat hoàn tất nhưng không tìm thấy instrumental.mp3.")
