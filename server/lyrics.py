@@ -326,6 +326,44 @@ def _lyricsplus_to_ttml(lines: list[dict], duration: int = 0) -> str:
     )
 
 
+def fetch_unison(track_name: str, artist_name: str, duration: int, video_id: str = "", album: str = "") -> tuple[str, bool]:
+    """Lấy lời Word-by-Word TTML từ Unison (BetterLyrics public DB).
+    Cần video_id (YouTube ID) để tra cứu. Trả về (ttml, is_word_synced)."""
+    if not video_id or len(video_id) != 11:
+        return "", False
+    try:
+        params = {
+            "v": video_id,
+            "song": track_name,
+            "artist": artist_name,
+            "duration": str(duration),
+        }
+        if album:
+            params["album"] = album
+        resp = requests.get(
+            "https://unison.betterlyrics.org/lyrics",
+            params=params,
+            headers={"User-Agent": "PersonalKaraokeLocal/1.0", "Accept": "application/json"},
+            timeout=8,
+        )
+        if resp.status_code != 200:
+            return "", False
+        data = resp.json()
+        if not data.get("success"):
+            return "", False
+        ttml = data.get("data", {}).get("lyrics") or ""
+        if not ttml:
+            return "", False
+        # Unison luôn trả về word-level TTML
+        if _ttml_has_word_spans(ttml):
+            print(f"[Lyrics] Tìm thấy Word-by-Word TTML từ Unison (videoId={video_id})")
+            return ttml, True
+        return ttml, False
+    except Exception as e:
+        print(f"[Unison Error] {e}")
+        return "", False
+
+
 def fetch_lyricsplus(track_name: str, artist_name: str, duration: int) -> tuple[str, bool]:
     """Lấy lời từ LyricsPlus (Apple Music / Musixmatch Word / Spotify). Trả về (ttml_or_lrc, is_word_synced)."""
     mirrors = (
@@ -384,12 +422,35 @@ def fetch_lyricsplus(track_name: str, artist_name: str, duration: int) -> tuple[
     return "", False
 
 
+# BetterLyrics mirrors (boidu.dev primary + dacubeking fallback)
+_BETTERLYRICS_MIRRORS = {
+    "getLyrics": [
+        "https://lyrics-api.boidu.dev/getLyrics",
+        "https://lyrics.api.dacubeking.com/lyrics",
+    ],
+    "qq/getLyrics": [
+        "https://lyrics-api.boidu.dev/qq/getLyrics",
+        "https://lyrics.api.dacubeking.com/lyrics",
+    ],
+}
+
+
 def _query_betterlyrics_endpoint(endpoint_url: str, track_name: str, artist_name: str, duration: int, label: str) -> tuple[str, bool]:
-    """Gọi BetterLyrics (lyrics-api.boidu.dev/getLyrics) hoặc BetterLyrics Portato/Potato (/qq/getLyrics)."""
+    """Gọi BetterLyrics (lyrics-api.boidu.dev/getLyrics) hoặc BetterLyrics Portato/Potato (/qq/getLyrics).
+    Thử mirror boidu.dev trước, failover sang dacubeking."""
     headers = {"User-Agent": "PersonalKaraokeLocal/1.0"}
     api_key = os.getenv("BETTERLYRICS_API_KEY", "").strip()
     if api_key:
         headers["X-API-Key"] = api_key
+
+    # Determine mirror list based on endpoint
+    mirrors = []
+    for key, urls in _BETTERLYRICS_MIRRORS.items():
+        if key in endpoint_url:
+            mirrors = urls
+            break
+    if not mirrors:
+        mirrors = [endpoint_url]  # fallback to original
 
     for a_var in _clean_artist_variants(artist_name)[:2]:
         if not a_var:
@@ -397,37 +458,39 @@ def _query_betterlyrics_endpoint(endpoint_url: str, track_name: str, artist_name
         params: dict[str, str] = {"s": track_name, "a": a_var}
         if duration > 0:
             params["d"] = str(duration)
-        try:
-            resp = requests.get(endpoint_url, params=params, headers=headers, timeout=5)
-            if resp.status_code != 200:
-                continue
-            body_txt = resp.text.strip()
-            if not body_txt:
-                continue
-            ttml_str = ""
-            lrc_str = ""
-            if body_txt.startswith("{"):
-                data = resp.json()
-                ttml_str = extract_ttml_from_input(data.get("ttml") or data.get("lyrics") or "")
-                if not ttml_str:
-                    cand = data.get("lrc") or data.get("lyrics") or data.get("syncedLyrics") or ""
-                    if isinstance(cand, str) and cand.strip():
-                        lrc_str = cand.strip()
-            else:
-                ttml_str = extract_ttml_from_input(body_txt)
-                if not ttml_str:
-                    lrc_str = body_txt
 
-            if ttml_str:
-                is_w = _ttml_has_word_spans(ttml_str)
-                print(f"[Lyrics] Tìm thấy TTML từ {label} | word_sync={is_w}")
-                return ttml_str, is_w
-            if lrc_str:
-                is_w = bool(re.search(r"<\d{1,2}:\d{2}(?:\.\d{1,3})?>", lrc_str))
-                print(f"[Lyrics] Tìm thấy LRC từ {label} | word_sync={is_w}")
-                return lrc_str, is_w
-        except Exception as e:
-            print(f"[{label} Error]: {e}")
+        for mirror_url in mirrors:
+            try:
+                resp = requests.get(mirror_url, params=params, headers=headers, timeout=5)
+                if resp.status_code != 200:
+                    continue
+                body_txt = resp.text.strip()
+                if not body_txt:
+                    continue
+                ttml_str = ""
+                lrc_str = ""
+                if body_txt.startswith("{"):
+                    data = resp.json()
+                    ttml_str = extract_ttml_from_input(data.get("ttml") or data.get("lyrics") or "")
+                    if not ttml_str:
+                        cand = data.get("lrc") or data.get("lyrics") or data.get("syncedLyrics") or ""
+                        if isinstance(cand, str) and cand.strip():
+                            lrc_str = cand.strip()
+                else:
+                    ttml_str = extract_ttml_from_input(body_txt)
+                    if not ttml_str:
+                        lrc_str = body_txt
+
+                if ttml_str:
+                    is_w = _ttml_has_word_spans(ttml_str)
+                    print(f"[Lyrics] Tìm thấy TTML từ {label} | word_sync={is_w}")
+                    return ttml_str, is_w
+                if lrc_str:
+                    is_w = bool(re.search(r"<\d{1,2}:\d{2}(?:\.\d{1,3})?>", lrc_str))
+                    print(f"[Lyrics] Tìm thấy LRC từ {label} | word_sync={is_w}")
+                    return lrc_str, is_w
+            except Exception as e:
+                print(f"[{label} Error ({mirror_url})]: {e}")
     return "", False
 
 
@@ -848,8 +911,9 @@ def fetch_lyrics_with_meta(
     artist_name: str,
     duration: int,
     video_id: str = "",
+    album: str = "",
 ) -> tuple[str, str, bool]:
-    """Ưu tiên tuyệt đối lời Word-by-Word sẵn (LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> LRCLIB -> lrc.red -> BiniLyrics),
+    """Ưu tiên tuyệt đối lời Word-by-Word sẵn (Unison -> LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> LRCLIB -> lrc.red -> BiniLyrics),
     chỉ rơi về Line-by-Line (YouTube Music -> fallback từ các nguồn trên) khi không có Word-by-Word.
     Đã loại bỏ KuGou do hay làm hỏng dấu & chính tả tiếng Việt.
     Trả về (ttml_or_lrc, source, is_word).
@@ -857,13 +921,21 @@ def fetch_lyrics_with_meta(
     found_lrc = ""
     source = ""
 
-    # 1) Các nguồn ưu tiên Word-by-Word chuẩn phòng thu (đã bỏ KuGou)
-    # Thứ tự mới: LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> LRCLIB -> lrc.red -> BiniLyrics
+    # 1) Unison - ưu tiên #1 (cần video_id)
+    if video_id and len(video_id) == 11:
+        txt, is_w = fetch_unison(track_name, artist_name, duration, video_id, album)
+        if txt and is_w:
+            return normalize_lyric_homoglyphs(txt), "Unison", True
+        if txt and not found_lrc:
+            found_lrc, source = txt, "Unison"
+
+    # 2) Các nguồn ưu tiên Word-by-Word chuẩn phòng thu (đã bỏ KuGou)
+    # Thứ tự: LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> LRCLIB -> lrc.red -> BiniLyrics
     for name, fn in (
         ("LyricsPlus", fetch_lyricsplus),
         ("BetterLyrics", fetch_betterlyrics),
         ("BetterLyrics Potato", fetch_betterlyrics_potato),
-        ("LRCLIB", fetch_lrclib_only),  # LRCLIB moved up
+        ("LRCLIB", fetch_lrclib_only),
         ("lrc.red", fetch_lrcred),
         ("BiniLyrics", fetch_binilyrics),
     ):
@@ -873,7 +945,7 @@ def fetch_lyrics_with_meta(
         if txt and not found_lrc:
             found_lrc, source = txt, name
 
-    # 2) Lời Line-by-Line sẵn trực tiếp trên YouTube Music
+    # 3) Lời Line-by-Line sẵn trực tiếp trên YouTube Music
     ytm_lrc = fetch_ytmusic_timed_lyrics(track_name, artist_name, video_id=video_id)
     if ytm_lrc:
         return normalize_lyric_homoglyphs(ytm_lrc), "YouTube Music", False
