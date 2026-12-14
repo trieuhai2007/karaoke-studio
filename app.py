@@ -2037,10 +2037,11 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
             detail=f"Không tìm thấy lời cho '{title}' - '{artist}' trên LyricsPlus, BetterLyrics, BiniLyrics, lrc.red, Potato, KuGou, YouTube Music và LRCLIB.",
         )
 
-    data["lrc"] = found_lrc
     if is_ttml_content(found_lrc):
+        data["lrc"] = ""
         data["ttml"] = found_lrc
     else:
+        data["lrc"] = found_lrc
         data.pop("ttml", None)
     _attach_jp_romanization_safe(data, force=False, try_online=True)
     data["updated_at"] = round(time.time(), 3)

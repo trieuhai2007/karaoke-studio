@@ -3692,7 +3692,7 @@ async function refetchLyricsOnline() {
   btn.disabled = true;
   st.style.display = "block";
   st.style.color = "var(--muted)";
-  st.textContent = "⏳ Đang tìm trên LyricsPlus, lrc.red và LRCLIB...";
+  st.textContent = "⏳ Đang tìm TTML trên Unison và các nguồn lời khác...";
   try {
     const res = await fetch(`/api/lyrics/${encodeURIComponent(currentSong.video_id)}/refetch`, {
       method: "POST",

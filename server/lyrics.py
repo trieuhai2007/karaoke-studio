@@ -266,7 +266,11 @@ def _ttml_has_word_spans(ttml_text: str) -> bool:
         for p in root.iter():
             if not (p.tag.endswith("}p") or p.tag == "p"):
                 continue
-            for el in p:
+            # TTML may wrap timed word spans in another inline element; inspect
+            # all descendants instead of only the paragraph's direct children.
+            for el in p.iter():
+                if el is p:
+                    continue
                 if (el.tag.endswith("}span") or el.tag == "span") and el.attrib.get("begin"):
                     return True
     except Exception:
