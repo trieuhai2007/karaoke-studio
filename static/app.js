@@ -2776,6 +2776,11 @@ function _sortTitleKey(title) {
 }
 
 let activeLibraryCategory = "all";
+const _LIBRARY_CHUNK_SIZE = 80;
+const _libTitleCollator = new Intl.Collator("vi", { sensitivity: "base", numeric: true });
+const _libSearchCache = new WeakMap();
+let _libraryFilterTimer = null;
+let _libraryRenderState = { token: 0, items: [], nextIndex: 0, animate: false, list: null };
 const _LIB_CAT_META = [
   { id: "all", label: "🌐 Tất cả" },
   { id: "vi", label: "🇻🇳 Việt" },
@@ -2819,10 +2824,132 @@ function _normSearchVi(str) {
     .trim();
 }
 
+function _getLibrarySearchInfo(song) {
+  const title = String(song.title || "");
+  const artist = String(song.artist || "");
+  let info = _libSearchCache.get(song);
+  if (!info || info.title !== title || info.artist !== artist) {
+    info = {
+      title,
+      artist,
+      normTitle: _normSearchVi(title),
+      normArtist: _normSearchVi(artist),
+      sortKey: _sortTitleKey(title),
+    };
+    _libSearchCache.set(song, info);
+  }
+  return info;
+}
+
+function onLibraryFilterInput() {
+  clearTimeout(_libraryFilterTimer);
+  _libraryFilterTimer = setTimeout(() => {
+    _libraryFilterTimer = null;
+    renderLibraryList(false);
+  }, 120);
+}
+
+function _ensureLibraryScrollHandler() {
+  const list = document.getElementById("panel-list");
+  if (!list || list.dataset.libScrollBound === "1") return;
+  list.dataset.libScrollBound = "1";
+  list.addEventListener("scroll", () => {
+    if (currentPanelMode !== "library") return;
+    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 260) {
+      appendLibraryChunk();
+    }
+  }, { passive: true });
+}
+
+function _renderLibraryRow(s, idx, animate) {
+  const div = document.createElement("div");
+  div.className = (animate && idx < 12) ? "song-item stagger-in" : "song-item";
+  if (animate && idx < 12) div.style.animationDelay = `${idx * 20}ms`;
+  const vid = escapeHtml(s.video_id);
+  const modeTag = s.karaoke_mode === "official_inst"
+    ? `<span class="mode-tag official">💿 Official Inst</span>`
+    : s.karaoke_mode === "instrumental"
+      ? `<span class="mode-tag inst">🎹 Thuần Inst</span>`
+      : s.karaoke_mode === "backing"
+        ? `<span class="mode-tag back">🎤 Có bè</span>`
+        : `<span class="mode-tag legacy">🏷️ Chưa gắn</span>`;
+  const unrevTag = (!cloudModeActive && !s.approved)
+    ? `<span class="mode-tag unreviewed">🆕 Chưa duyệt</span>`
+    : "";
+  const plays = Number(s.play_count) || 0;
+  const hotTag = plays > 0
+    ? `<span class="mode-tag hot-plays">🔥 ${plays} lượt</span>`
+    : "";
+  const vocalTag = s.has_vocals ? " • Stems" : "";
+  const pitchTag = s.pitch ? ` • Tone ${s.pitch > 0 ? "+" + s.pitch : s.pitch}` : "";
+  const missingTag = s.missing && s.missing.length ? ` • ⚠️ Thiếu: ${escapeHtml(s.missing.join(", "))}` : "";
+  const pcAdminBtns = cloudModeActive
+    ? ""
+    : `
+      <button class="icon-btn" title="Tách beat lại" data-act="resep">🔄</button>
+      <button class="icon-btn" title="Sửa tên/ca sĩ" data-act="edit">✏️</button>
+      <button class="icon-btn danger" title="Xóa bài khỏi máy" data-act="del">🗑️</button>
+    `;
+  div.innerHTML = `
+    <img src="/api/thumb/${vid}" alt="" loading="lazy" decoding="async" width="52" height="39" onerror="this.style.display='none'" />
+    <div class="song-meta">
+      <div class="song-title">${escapeHtml(s.title)}</div>
+      <div class="song-sub">${unrevTag}${hotTag}${modeTag}${escapeHtml(s.artist || "YouTube")} • ${s.has_lyrics ? "Có lời" : "Chưa có lời"}${vocalTag}${pitchTag}${missingTag}</div>
+    </div>
+    <div class="song-actions">
+      <button class="icon-btn primary" title="Hát ngay" data-act="play">▶</button>
+      <button class="icon-btn" title="Thêm vào hàng chờ" data-act="queue">+</button>
+      <button class="icon-btn" title="Thêm vào Playlist" data-act="pl">📂</button>
+      ${pcAdminBtns}
+    </div>
+  `;
+  div.querySelector('[data-act="play"]').onclick = () => playLibrarySong(s.video_id);
+  div.querySelector('[data-act="queue"]').onclick = () => queueLibrarySong(s.video_id);
+  div.querySelector('[data-act="pl"]').onclick = () => openPlaylistPicker(s.video_id, s.title);
+  const resepBtn = div.querySelector('[data-act="resep"]');
+  if (resepBtn) resepBtn.onclick = () => reseparateLibrarySong(s.video_id, s.title);
+  const editBtn = div.querySelector('[data-act="edit"]');
+  if (editBtn) editBtn.onclick = () => editLibrarySong(s.video_id);
+  const delBtn = div.querySelector('[data-act="del"]');
+  if (delBtn) delBtn.onclick = () => deleteLibrarySong(s.video_id);
+  return div;
+}
+
+function appendLibraryChunk() {
+  const st = _libraryRenderState;
+  const list = st.list;
+  if (!list || st.nextIndex >= st.items.length) return;
+  if (currentPanelMode !== "library") return;
+  const end = Math.min(st.nextIndex + _LIBRARY_CHUNK_SIZE, st.items.length);
+  const frag = document.createDocumentFragment();
+  const firstChunk = st.nextIndex === 0;
+  const animate = st.animate && firstChunk;
+  for (let i = st.nextIndex; i < end; i++) {
+    frag.appendChild(_renderLibraryRow(st.items[i], i, animate));
+  }
+  st.nextIndex = end;
+  if (st.nextIndex < st.items.length) {
+    const more = document.createElement("div");
+    more.className = "library-load-more";
+    more.textContent = `Đang hiển thị ${st.nextIndex}/${st.items.length} bài — cuộn để xem thêm`;
+    frag.appendChild(more);
+  }
+  const oldMore = list.querySelector(".library-load-more");
+  if (oldMore) oldMore.remove();
+  list.appendChild(frag);
+}
+
 function renderLibraryList(animate = false) {
+  if (_libraryFilterTimer) {
+    clearTimeout(_libraryFilterTimer);
+    _libraryFilterTimer = null;
+  }
   const q = _normSearchVi(document.getElementById("library-filter-input").value || "");
   const list = document.getElementById("panel-list");
+  _libraryRenderState.token++;
+  _libraryRenderState = { token: _libraryRenderState.token, items: [], nextIndex: 0, animate: false, list };
   list.innerHTML = "";
+  list.scrollTop = 0;
 
   let baseSongs = libraryCache;
   let preserveOrder = false;
@@ -2849,11 +2976,14 @@ function renderLibraryList(animate = false) {
   }
 
   let filtered = q
-    ? baseSongs.filter(s => _normSearchVi(s.title).includes(q) || _normSearchVi(s.artist).includes(q))
+    ? baseSongs.filter(s => {
+      const info = _getLibrarySearchInfo(s);
+      return info.normTitle.includes(q) || info.normArtist.includes(q);
+    })
     : baseSongs.slice();
   if (!preserveOrder) {
     filtered = filtered.sort((a, b) =>
-      _sortTitleKey(a.title).localeCompare(_sortTitleKey(b.title), "vi", { sensitivity: "base", numeric: true })
+      _libTitleCollator.compare(_getLibrarySearchInfo(a).sortKey, _getLibrarySearchInfo(b).sortKey)
     );
   }
   if (!filtered.length) {
@@ -2869,59 +2999,10 @@ function renderLibraryList(animate = false) {
     list.innerHTML = `<div style='padding:12px;color:var(--muted)'>${emptyMsg}</div>`;
     return;
   }
-  filtered.forEach((s, idx) => {
-    const div = document.createElement("div");
-    div.className = animate ? "song-item stagger-in" : "song-item";
-    if (animate) div.style.animationDelay = `${Math.min(idx, 10) * 20}ms`;
-    const vid = escapeHtml(s.video_id);
-    const modeTag = s.karaoke_mode === "official_inst"
-      ? `<span class="mode-tag official">💿 Official Inst</span>`
-      : s.karaoke_mode === "instrumental"
-        ? `<span class="mode-tag inst">🎹 Thuần Inst</span>`
-        : s.karaoke_mode === "backing"
-          ? `<span class="mode-tag back">🎤 Có bè</span>`
-          : `<span class="mode-tag legacy">🏷️ Chưa gắn</span>`;
-    const unrevTag = (!cloudModeActive && !s.approved)
-      ? `<span class="mode-tag unreviewed">🆕 Chưa duyệt</span>`
-      : "";
-    const plays = Number(s.play_count) || 0;
-    const hotTag = plays > 0
-      ? `<span class="mode-tag hot-plays">🔥 ${plays} lượt</span>`
-      : "";
-    const vocalTag = s.has_vocals ? " • Stems" : "";
-    const pitchTag = s.pitch ? ` • Tone ${s.pitch > 0 ? "+" + s.pitch : s.pitch}` : "";
-    const missingTag = s.missing && s.missing.length ? ` • ⚠️ Thiếu: ${escapeHtml(s.missing.join(", "))}` : "";
-    const pcAdminBtns = cloudModeActive
-      ? ""
-      : `
-        <button class="icon-btn" title="Tách beat lại" data-act="resep">🔄</button>
-        <button class="icon-btn" title="Sửa tên/ca sĩ" data-act="edit">✏️</button>
-        <button class="icon-btn danger" title="Xóa bài khỏi máy" data-act="del">🗑️</button>
-      `;
-    div.innerHTML = `
-      <img src="/api/thumb/${vid}" alt="" onerror="this.style.display='none'" />
-      <div class="song-meta">
-        <div class="song-title">${escapeHtml(s.title)}</div>
-        <div class="song-sub">${unrevTag}${hotTag}${modeTag}${escapeHtml(s.artist || "YouTube")} • ${s.has_lyrics ? "Có lời" : "Chưa có lời"}${vocalTag}${pitchTag}${missingTag}</div>
-      </div>
-      <div class="song-actions">
-        <button class="icon-btn primary" title="Hát ngay" data-act="play">▶</button>
-        <button class="icon-btn" title="Thêm vào hàng chờ" data-act="queue">+</button>
-        <button class="icon-btn" title="Thêm vào Playlist" data-act="pl">📂</button>
-        ${pcAdminBtns}
-      </div>
-    `;
-    div.querySelector('[data-act="play"]').onclick = () => playLibrarySong(s.video_id);
-    div.querySelector('[data-act="queue"]').onclick = () => queueLibrarySong(s.video_id);
-    div.querySelector('[data-act="pl"]').onclick = () => openPlaylistPicker(s.video_id, s.title);
-    const resepBtn = div.querySelector('[data-act="resep"]');
-    if (resepBtn) resepBtn.onclick = () => reseparateLibrarySong(s.video_id, s.title);
-    const editBtn = div.querySelector('[data-act="edit"]');
-    if (editBtn) editBtn.onclick = () => editLibrarySong(s.video_id);
-    const delBtn = div.querySelector('[data-act="del"]');
-    if (delBtn) delBtn.onclick = () => deleteLibrarySong(s.video_id);
-    list.appendChild(div);
-  });
+  _libraryRenderState.items = filtered;
+  _libraryRenderState.animate = animate;
+  _ensureLibraryScrollHandler();
+  appendLibraryChunk();
 }
 
 async function playLibrarySong(vid) {
