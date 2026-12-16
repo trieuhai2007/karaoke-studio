@@ -100,6 +100,7 @@ from server.library import (
     save_imported_audio,
     search_local_library,
 )
+from server.library_index import get_library_payload, warm_library_index_async
 from server.lyrics import (
     clean_song_title,
     extract_ttml_from_input,
@@ -239,6 +240,7 @@ def _on_startup_cloud_sync():
     """Khởi động đồng bộ 2 chiều từ HF Private Dataset (lúc mở app + định kỳ mỗi 2 phút) & vòng lặp Mac Autopilot."""
     register_song_processor(process_song_pipeline)
     sync_metadata_async()
+    warm_library_index_async()
     start_periodic_cloud_sync_loop(interval_sec=120)
     start_shop_autopilot_loop()
 
@@ -1311,35 +1313,7 @@ def _detect_song_category(title: str, artist: str, lrc_sample: str = "", saved_c
 
 @app.get("/api/library")
 def list_cached_songs():
-    songs = []
-    for song_dir in iter_song_dirs():
-        meta_file = song_dir / "meta.json"
-        if not meta_file.exists():
-            continue
-        try:
-            data = json.loads(meta_file.read_text(encoding="utf-8"))
-            title = data.get("title") or song_dir.name
-            artist = data.get("artist") or "YouTube"
-            lrc_raw = str(data.get("ttml") or data.get("lrc") or "")
-            play_cnt = int(data.get("play_count") or 0)
-            is_approved = bool(data["approved"]) if "approved" in data else (play_cnt > 0)
-            songs.append({
-                "video_id": data.get("video_id") or song_dir.name,
-                "title": title,
-                "artist": artist,
-                "duration": int(data.get("duration") or 0),
-                "has_lyrics": bool(data.get("lrc") or data.get("ttml")),
-                "has_vocals": (song_dir / "vocals.mp3").exists(),
-                "play_count": play_cnt,
-                "approved": is_approved,
-                "pitch": int(data.get("pitch") or 0),
-                "karaoke_mode": data.get("karaoke_mode") or "",
-                "category": _detect_song_category(title, artist, lrc_raw, saved_category=str(data.get("category") or "")),
-            })
-        except Exception:
-            continue
-    total_mb = round(get_cache_size_bytes() / (1024 * 1024), 1)
-    return {"songs": songs, "total_size_mb": total_mb}
+    return get_library_payload()
 
 
 class ReviewSongRequest(BaseModel):
