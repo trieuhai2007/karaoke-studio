@@ -152,10 +152,17 @@ def _build_index() -> dict:
         new_entries[song_dir.name] = {"mtime_ns": mtime_ns, "size": size, "entry": entry}
         songs.append(entry)
 
-    if len(new_entries) != len(old_entries):
+    list_changed = set(new_entries.keys()) != set(old_entries.keys())
+    if len(new_entries) != len(old_entries) or list_changed:
         changed = True
     _state["entries"] = new_entries
     _state["built_at"] = time.monotonic()
+    if list_changed:
+        try:
+            _state["size_mb"] = round(get_cache_size_bytes() / (1024 * 1024), 1)
+            _state["size_at"] = time.time()
+        except Exception:
+            _state["size_at"] = 0.0
     payload = {"songs": songs, "total_size_mb": _state["size_mb"]}
     _state["payload"] = payload
     if changed:
@@ -170,9 +177,8 @@ def get_library_payload(force: bool = False) -> dict:
             _load_disk_state()
             _state["disk_loaded"] = True
 
-        first_size_build = _state["size_at"] == 0.0
         payload = _build_index()
-        if first_size_build:
+        if _state["size_at"] == 0.0:
             # Have a real number on the first request; later refreshes run in the background.
             try:
                 _state["size_mb"] = round(get_cache_size_bytes() / (1024 * 1024), 1)
