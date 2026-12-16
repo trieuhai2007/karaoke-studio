@@ -88,6 +88,7 @@ from server.config import (
     validate_video_id,
 )
 from server.library import (
+    _normalize_search_text,
     cleanup_redundant_original,
     enrich_meta_urls,
     ensure_song_thumbnail,
@@ -100,7 +101,11 @@ from server.library import (
     save_imported_audio,
     search_local_library,
 )
-from server.library_index import get_library_payload, warm_library_index_async
+from server.library_index import (
+    get_library_payload,
+    get_library_search_entries,
+    warm_library_index_async,
+)
 from server.lyrics import (
     clean_song_title,
     extract_ttml_from_input,
@@ -837,23 +842,145 @@ def _load_library_lookup() -> tuple[set[str], dict[str, str], dict[str, set[str]
     return existing_ids, title_to_vid, build_existing_title_map(songs_meta)
 
 
+_LIB_SEARCH_SNAPSHOT_LOCK = threading.Lock()
+_LIB_SEARCH_SNAPSHOT: dict = {"version": None}
+
+
+def _get_library_search_snapshot() -> dict:
+    """Build searchable library data once per index version, reusing cached metadata."""
+    global _LIB_SEARCH_SNAPSHOT
+    from server.playlist_import import _norm_match
+
+    version, entries = get_library_search_entries()
+    with _LIB_SEARCH_SNAPSHOT_LOCK:
+        snap = _LIB_SEARCH_SNAPSHOT
+        if snap.get("version") == version:
+            return snap
+
+    songs: list[dict] = []
+    existing_ids: set[str] = set()
+    title_to_vid: dict[str, str] = {}
+    songs_meta: list[dict] = []
+    for dir_name, entry, raw_title, raw_artist in entries:
+        existing_ids.add(dir_name)
+        vid = entry.get("video_id") or dir_name
+        title = raw_title or vid
+        artist = raw_artist or "Thư viện"
+        norm_title = _normalize_search_text(title)
+        norm_artist = _normalize_search_text(artist)
+        songs.append({
+            "dir_name": dir_name,
+            "video_id": vid,
+            "title": title,
+            "artist": artist,
+            "duration_sec": int(entry.get("duration") or 0),
+            "norm_title": norm_title,
+            "norm_artist": norm_artist,
+            "haystack": f"{norm_title} {norm_artist}".strip(),
+        })
+        nt = _norm_match(raw_title)
+        if nt and nt not in title_to_vid:
+            title_to_vid[nt] = dir_name
+        songs_meta.append({"title": raw_title, "artist": raw_artist})
+
+    new_snap = {
+        "version": version,
+        "songs": songs,
+        "existing_ids": existing_ids,
+        "title_to_vid": title_to_vid,
+        "title_map": build_existing_title_map(songs_meta),
+    }
+    with _LIB_SEARCH_SNAPSHOT_LOCK:
+        # Another request may have built the same version while this one ran.
+        if _LIB_SEARCH_SNAPSHOT.get("version") != version:
+            _LIB_SEARCH_SNAPSHOT = new_snap
+        return _LIB_SEARCH_SNAPSHOT
+
+
+def _search_local_from_snapshot(snapshot: dict, query: str, limit: int) -> list[dict]:
+    norm_q = _normalize_search_text(query)
+    if not norm_q:
+        return []
+    tokens = norm_q.split()
+    scored: list[tuple[int, dict]] = []
+
+    for song in snapshot["songs"]:
+        norm_title = song["norm_title"]
+        norm_artist = song["norm_artist"]
+        haystack = song["haystack"]
+        if not all(tok in haystack for tok in tokens):
+            continue
+
+        score = 50
+        if norm_q == norm_title:
+            score += 100
+        elif norm_q in norm_title:
+            score += 60
+        elif norm_q in haystack:
+            score += 30
+        if (CACHE_DIR / song["dir_name"] / "vocals.mp3").exists():
+            score += 10
+
+        dur_sec = song["duration_sec"]
+        dur_str = ""
+        if dur_sec > 0:
+            m, s = divmod(dur_sec, 60)
+            dur_str = f"{m}:{s:02d}"
+
+        vid = song["video_id"]
+        artist = song["artist"]
+        scored.append((
+            score,
+            {
+                "video_id": vid,
+                "title": song["title"],
+                "channel": artist,
+                "artist": artist,
+                "duration": dur_str,
+                "duration_sec": dur_sec,
+                "thumbnail": f"/api/thumb/{vid}",
+                "url": f"https://www.youtube.com/watch?v={vid}",
+                "is_cached": True,
+                "source": "library",
+                "badge": "Có sẵn",
+            },
+        ))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in scored[:limit]]
+
+
 @app.get("/api/search")
 def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1, le=20)):
     from server.playlist_import import _norm_match
 
-    local_hits = search_local_library(q, limit=min(12, max(limit, 8)))
+    online_box: dict = {"hits": [], "error": None}
+
+    def _run_online_search() -> None:
+        try:
+            online_box["hits"] = search_songs_audio_first(q, limit=limit)
+        except Exception as exc:
+            online_box["error"] = exc
+
+    online_thread = threading.Thread(target=_run_online_search, daemon=True, name="online-search")
+    online_thread.start()
+
+    snapshot = _get_library_search_snapshot()
+    local_hits = _search_local_from_snapshot(snapshot, q, limit=min(12, max(limit, 8)))
     seen_ids = {item["video_id"] for item in local_hits}
     local_tmap = build_existing_title_map(local_hits)
 
-    online_hits = []
-    try:
-        online_hits = search_songs_audio_first(q, limit=limit)
-    except Exception as e:
+    online_thread.join()
+    online_hits = online_box["hits"]
+    if online_box["error"] is not None:
+        e = online_box["error"]
         if not local_hits:
             raise HTTPException(status_code=500, detail=f"Lỗi tìm kiếm: {e}")
         print(f"[Online Search Warning]: {e}")
 
-    existing_ids, title_to_vid, all_lib_tmap = _load_library_lookup()
+    existing_ids = snapshot["existing_ids"]
+    title_to_vid = snapshot["title_to_vid"]
+    all_lib_tmap = snapshot["title_map"]
     cached_group = list(local_hits)
     online_group: list[dict] = []
 

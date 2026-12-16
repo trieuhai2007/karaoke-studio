@@ -25,17 +25,19 @@ _state: dict = {
 }
 
 
-def _build_entry(song_dir: Path, meta_file: Path) -> dict | None:
+def _build_entry(song_dir: Path, meta_file: Path) -> tuple[dict, str, str] | None:
     try:
         data = json.loads(meta_file.read_text(encoding="utf-8"))
     except Exception:
         return None
-    title = data.get("title") or song_dir.name
-    artist = data.get("artist") or "YouTube"
+    raw_title = str(data.get("title") or "")
+    raw_artist = str(data.get("artist") or "")
+    title = raw_title or song_dir.name
+    artist = raw_artist or "YouTube"
     lrc_raw = str(data.get("ttml") or data.get("lrc") or "")
     play_cnt = int(data.get("play_count") or 0)
     is_approved = bool(data["approved"]) if "approved" in data else (play_cnt > 0)
-    return {
+    entry = {
         "video_id": data.get("video_id") or song_dir.name,
         "title": title,
         "artist": artist,
@@ -50,6 +52,7 @@ def _build_entry(song_dir: Path, meta_file: Path) -> dict | None:
             title, artist, lrc_sample=lrc_raw, saved_category=str(data.get("category") or "")
         ),
     }
+    return entry, raw_title, raw_artist
 
 
 def _load_disk_state() -> None:
@@ -137,25 +140,40 @@ def _build_index() -> dict:
         mtime_ns = st.st_mtime_ns
         size = st.st_size
         prev = old_entries.get(song_dir.name)
+        raw_title = ""
+        raw_artist = ""
         if (
             isinstance(prev, dict)
             and prev.get("mtime_ns") == mtime_ns
             and prev.get("size") == size
             and isinstance(prev.get("entry"), dict)
+            and "raw_title" in prev
+            and "raw_artist" in prev
         ):
             entry = prev["entry"]
+            raw_title = str(prev.get("raw_title") if "raw_title" in prev else (entry.get("title") or ""))
+            raw_artist = str(prev.get("raw_artist") if "raw_artist" in prev else (entry.get("artist") or ""))
         else:
-            entry = _build_entry(song_dir, meta_file)
-            if entry is None:
+            built = _build_entry(song_dir, meta_file)
+            if built is None:
                 continue
+            entry, raw_title, raw_artist = built
             changed = True
-        new_entries[song_dir.name] = {"mtime_ns": mtime_ns, "size": size, "entry": entry}
+        new_entries[song_dir.name] = {
+            "mtime_ns": mtime_ns,
+            "size": size,
+            "entry": entry,
+            "raw_title": raw_title,
+            "raw_artist": raw_artist,
+        }
         songs.append(entry)
 
     list_changed = set(new_entries.keys()) != set(old_entries.keys())
     if len(new_entries) != len(old_entries) or list_changed:
         changed = True
     _state["entries"] = new_entries
+    if changed:
+        _state["version"] = int(_state.get("version") or 0) + 1
     _state["built_at"] = time.monotonic()
     if list_changed:
         try:
@@ -168,6 +186,24 @@ def _build_index() -> dict:
     if changed:
         _save_disk_state(new_entries, _state["size_mb"], _state["size_at"])
     return payload
+
+
+def get_library_search_entries() -> tuple[int, list[tuple[str, dict, str, str]]]:
+    """Validate the index, then return (version, entries) for search without re-reading meta.json."""
+    get_library_payload()
+    with _lock:
+        version = int(_state.get("version") or 0)
+        entries: list[tuple[str, dict, str, str]] = []
+        for name, rec in _state["entries"].items():
+            if not isinstance(rec, dict):
+                continue
+            entry = rec.get("entry")
+            if not isinstance(entry, dict):
+                continue
+            raw_title = str(rec.get("raw_title") if "raw_title" in rec else (entry.get("title") or ""))
+            raw_artist = str(rec.get("raw_artist") if "raw_artist" in rec else (entry.get("artist") or ""))
+            entries.append((name, entry, raw_title, raw_artist))
+        return version, entries
 
 
 def get_library_payload(force: bool = False) -> dict:
