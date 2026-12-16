@@ -13,6 +13,7 @@ from pathlib import Path
 
 from server.cloud_sync import upload_song_async
 from server.config import BASE_DIR, CACHE_DIR
+from server.lyrics import preserve_original_lyrics
 
 MODELS_CACHE_DIR = BASE_DIR / "models_cache"
 MODELS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -160,6 +161,7 @@ def run_auto_align_job(video_id: str, lyrics_override: str = "") -> None:
             raise Exception("Chưa có nội dung lời bài hát để căn từng chữ.")
 
         ttml = align_song_lyrics_sync(song_dir, video_id, src_lyrics)
+        preserve_original_lyrics(data)
         data["ttml"] = ttml
         data["updated_at"] = round(time.time(), 3)
         meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

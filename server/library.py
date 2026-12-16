@@ -513,6 +513,8 @@ def normalize_single_dir(song_dir: Path) -> dict:
         "original_url": f"/cache/{vid}/original.mp3" if orig_mp3.exists() else "",
         "lrc": meta.get("lrc") or "",
         **({"ttml": meta["ttml"]} if meta.get("ttml") else {}),
+        **({"original_lrc": meta["original_lrc"]} if meta.get("original_lrc") else {}),
+        **({"original_ttml": meta["original_ttml"]} if meta.get("original_ttml") else {}),
         "offset_ms": int(meta.get("offset_ms") or 0),
         "pitch": int(meta.get("pitch") or 0),
         "favorite": bool(meta.get("favorite", False)),
@@ -559,6 +561,7 @@ def recover_single_song_dir(song_dir: Path, prefer_engine: str = "", sync_cloud:
         jobs_status[vid] = {"status": "fetching_lyrics", "message": f"🔍 Đang tìm lời cho '{title}'..."}
         lrc_content, _, is_word_lrc = fetch_lyrics_with_meta(title, artist, duration)
 
+    aligned_now = False
     if (
         lrc_content
         and not ttml_content
@@ -569,8 +572,11 @@ def recover_single_song_dir(song_dir: Path, prefer_engine: str = "", sync_cloud:
         try:
             jobs_status[vid] = {"status": "separating", "message": f"✨ Đang căn lời từng chữ AI cho '{title}'..."}
             ttml_content = align_song_lyrics_sync(song_dir, vid, lrc_content)
+            aligned_now = True
         except Exception as align_err:
             print(f"[Recover AutoAlign Warning] {vid}: {align_err}", flush=True)
+    if aligned_now and lrc_content and not meta.get("original_lrc") and not meta.get("original_ttml"):
+        meta["original_lrc"] = lrc_content
 
     from server.audio_utils import compress_song_dir_audio
 
@@ -587,6 +593,8 @@ def recover_single_song_dir(song_dir: Path, prefer_engine: str = "", sync_cloud:
         "original_url": f"/cache/{vid}/original.mp3" if orig_mp3.exists() else "",
         "lrc": lrc_content,
         **({"ttml": ttml_content} if ttml_content else {}),
+        **({"original_lrc": meta["original_lrc"]} if meta.get("original_lrc") else {}),
+        **({"original_ttml": meta["original_ttml"]} if meta.get("original_ttml") else {}),
         "offset_ms": int(meta.get("offset_ms") or 0),
         "pitch": int(meta.get("pitch") or 0),
         "favorite": bool(meta.get("favorite", False)),

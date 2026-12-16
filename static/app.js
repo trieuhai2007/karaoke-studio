@@ -3382,7 +3382,7 @@ function _syncLyricsModalAlignUI() {
   const st = document.getElementById("refetch-status");
   const btnRestore = document.getElementById("btn-restore-lrc");
   if (btnRestore) {
-    const canRestore = Boolean(currentSong.ttml && (currentSong.lrc || currentSong.original_lrc));
+    const canRestore = Boolean(currentSong.original_ttml || currentSong.original_lrc);
     btnRestore.style.display = canRestore ? "inline-flex" : "none";
   }
   const activeJob = activeAlignJobs.get(currentSong.video_id);
@@ -3584,7 +3584,7 @@ async function restoreOriginalLyrics() {
     if (!res.ok) throw new Error(data.detail || "Không thể khôi phục lời gốc.");
     currentSong = data.data;
     const ta = document.getElementById("lyrics-textarea");
-    if (ta) ta.value = currentSong.lrc || "";
+    if (ta) ta.value = currentSong.ttml || currentSong.lrc || "";
     await applyLyricsToPlayer(currentSong);
     _syncLyricsModalAlignUI();
     renderRomanEditorBox();
@@ -3592,7 +3592,7 @@ async function restoreOriginalLyrics() {
     if (st) {
       st.style.display = "block";
       st.style.color = "#86efac";
-      st.textContent = "↩️ Đã khôi phục về bản lời LRC gốc!";
+      st.textContent = "↩️ Đã khôi phục về bản lời gốc!";
     }
     showToast("↩️ Đã khôi phục về bản lời gốc!");
   } catch (e) {
@@ -3682,7 +3682,7 @@ async function exportCurrentVideo() {
   }
 }
 
-async function refetchLyricsOnline() {
+async function refetchLyricsOnline(force = false) {
   if (!currentSong) return;
   const btn = document.getElementById("btn-refetch");
   const st = document.getElementById("refetch-status");
@@ -3697,12 +3697,19 @@ async function refetchLyricsOnline() {
     const res = await fetch(`/api/lyrics/${encodeURIComponent(currentSong.video_id)}/refetch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, artist }),
+      body: JSON.stringify({ title, artist, force }),
     });
     const data = await res.json();
+    if (res.status === 409) {
+      if (confirm(data.message)) return await refetchLyricsOnline(true);
+      st.style.color = "#fcd34d";
+      st.textContent = "⏸️ Đã giữ bản lời Word-by-Word hiện tại.";
+      return;
+    }
     if (!res.ok) throw new Error(data.detail || "Không tìm thấy lời.");
     currentSong = data.data;
     document.getElementById("lyrics-textarea").value = currentSong.ttml || currentSong.lrc || "";
+    _syncLyricsModalAlignUI();
     renderRomanEditorBox();
     applyLyricsToPlayer(currentSong);
     st.style.color = "#86efac";

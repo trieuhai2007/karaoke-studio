@@ -105,7 +105,9 @@ from server.lyrics import (
     extract_ttml_from_input,
     fetch_lyrics_with_meta,
     is_ttml_content,
+    preserve_original_lyrics,
     romanize_lines_list,
+    ttml_has_word_spans,
 )
 from server.separator import (
     cleanup_unused_models,
@@ -332,6 +334,7 @@ class UpdateLyricsRequest(BaseModel):
 class RefetchLyricsRequest(BaseModel):
     title: str = ""
     artist: str = ""
+    force: bool = False
 
 
 class AutoAlignRequest(BaseModel):
@@ -1718,6 +1721,20 @@ def admin_batch_refetch_lyrics(req: AdminBatchIdsRequest):
         if not lrc_found:
             results.append({"video_id": vid, "ok": False, "title": title})
             continue
+        new_is_word = bool(is_word) or (
+            is_ttml_content(lrc_found) and ttml_has_word_spans(lrc_found)
+        )
+        # Do not silently downgrade a Word-by-Word song in a batch.
+        if ttml_has_word_spans(data.get("ttml") or "") and not new_is_word:
+            results.append({
+                "video_id": vid,
+                "ok": False,
+                "skipped": True,
+                "source": src,
+                "title": title,
+            })
+            continue
+        preserve_original_lyrics(data)
         data["lrc"] = lrc_found
         if is_ttml_content(lrc_found):
             data["ttml"] = lrc_found
@@ -1727,7 +1744,7 @@ def admin_batch_refetch_lyrics(req: AdminBatchIdsRequest):
         data["updated_at"] = now
         mf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         found_vids.append(vid)
-        results.append({"video_id": vid, "ok": True, "source": src, "is_word": is_word, "title": title})
+        results.append({"video_id": vid, "ok": True, "source": src, "is_word": new_is_word, "title": title})
 
     if found_vids:
         upload_meta_batch_async(found_vids, "admin-batch-lyrics")
@@ -1979,9 +1996,8 @@ def update_lyrics(video_id: str, req: UpdateLyricsRequest):
     data = json.loads(meta_file.read_text(encoding="utf-8"))
 
     raw_ttml = extract_ttml_from_input(req.ttml) or extract_ttml_from_input(req.lrc)
+    preserve_original_lyrics(data)
     if raw_ttml:
-        if data.get("lrc") and not data.get("original_lrc"):
-            data["original_lrc"] = data["lrc"]
         data["ttml"] = raw_ttml
         data["lrc"] = ""
     else:
@@ -1999,17 +2015,22 @@ def update_lyrics(video_id: str, req: UpdateLyricsRequest):
 
 @app.post("/api/lyrics/{video_id}/restore-original")
 def restore_original_lyrics(video_id: str):
-    """Khôi phục bản lời LRC gốc trước khi căn chỉnh TTML bằng AI."""
+    """Khôi phục bản lời đầu tiên của bài (TTML hoặc LRC) trước khi bị sửa."""
     vid = _require_safe_id(video_id)
     meta_file = CACHE_DIR / vid / "meta.json"
     if not meta_file.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
     data = json.loads(meta_file.read_text(encoding="utf-8"))
-    orig_lrc = (data.get("lrc") or data.get("original_lrc") or "").strip()
-    if not orig_lrc:
-        raise HTTPException(status_code=400, detail="Bài này không có bản lời LRC gốc dự phòng để khôi phục.")
-    data["lrc"] = orig_lrc
-    data.pop("ttml", None)
+    orig_ttml = (data.get("original_ttml") or "").strip()
+    orig_lrc = (data.get("original_lrc") or "").strip()
+    if orig_ttml:
+        data["ttml"] = orig_ttml
+        data["lrc"] = ""
+    elif orig_lrc:
+        data["lrc"] = orig_lrc
+        data.pop("ttml", None)
+    else:
+        raise HTTPException(status_code=400, detail="Bài này không có bản lời gốc dự phòng để khôi phục.")
     _attach_jp_romanization_safe(data, force=False, try_online=True)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2030,13 +2051,35 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
     artist = req.artist.strip() or data.get("artist", "")
     duration = int(data.get("duration") or 0)
 
-    found_lrc, source, is_word = fetch_lyrics_with_meta(title, artist, duration, video_id=vid)
+    found_lrc, source, is_word = fetch_lyrics_with_meta(
+        title, artist, duration, video_id=vid, album=str(data.get("album") or "")
+    )
+
     if not found_lrc:
         raise HTTPException(
             status_code=404,
-            detail=f"Không tìm thấy lời cho '{title}' - '{artist}' trên LyricsPlus, BetterLyrics, BiniLyrics, lrc.red, Potato, KuGou, YouTube Music và LRCLIB.",
+            detail=f"Không tìm thấy lời cho '{title}' - '{artist}' trên Unison, KuGou (bài tiếng Trung), LyricsPlus, BetterLyrics, BiniLyrics, lrc.red, Potato, YouTube Music và LRCLIB.",
         )
 
+    current_is_word = ttml_has_word_spans(data.get("ttml") or "")
+    new_is_word = bool(is_word) or (
+        is_ttml_content(found_lrc) and ttml_has_word_spans(found_lrc)
+    )
+    if current_is_word and not new_is_word and not req.force:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "status": "confirm_replace",
+                "message": (
+                    f"Bản lời hiện tại là Word-by-Word.\n"
+                    f"Bản mới từ {source} là Line-by-Line.\n"
+                    f"Bạn có muốn thay bằng bản kém hơn không?"
+                ),
+                "source": source,
+            },
+        )
+
+    preserve_original_lyrics(data)
     if is_ttml_content(found_lrc):
         data["lrc"] = ""
         data["ttml"] = found_lrc
@@ -2048,7 +2091,7 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     enrich_meta_urls(CACHE_DIR / vid, data)
     upload_song_async(vid, "refetch-lyrics")
-    return {"status": "ok", "source": source, "is_word": is_word, "data": data}
+    return {"status": "ok", "source": source, "is_word": new_is_word, "data": data}
 
 
 @app.post("/api/lyrics/{video_id}/auto-align")

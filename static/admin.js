@@ -872,7 +872,7 @@ function inspectOpenInPlayer() {
   window.open(`/?play=${encodeURIComponent(inspectSongData.video_id)}`, "_blank");
 }
 
-async function inspectRefetchLyrics() {
+async function inspectRefetchLyrics(force = false) {
   if (!inspectSongData) return;
   const btn = document.getElementById("btn-ins-refetch");
   if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang tìm..."; }
@@ -880,9 +880,14 @@ async function inspectRefetchLyrics() {
     const res = await fetch(`/api/lyrics/${encodeURIComponent(inspectSongData.video_id)}/refetch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: inspectSongData.title || "", artist: inspectSongData.artist || "" }),
+      body: JSON.stringify({ title: inspectSongData.title || "", artist: inspectSongData.artist || "", force }),
     });
     const d = await res.json();
+    if (res.status === 409) {
+      if (confirm(d.message)) return await inspectRefetchLyrics(true);
+      document.getElementById("ins-status").textContent = "⏸️ Đã giữ bản lời Word-by-Word hiện tại.";
+      return;
+    }
     if (!res.ok) throw new Error(d.detail || "Không tìm thấy lời online.");
     inspectSongData = d.data;
     document.getElementById("ins-lyrics").value = d.data.ttml || d.data.lrc || "";

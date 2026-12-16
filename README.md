@@ -33,7 +33,7 @@ A cross-platform AI Karaoke web application (**Windows 10/11 • Linux • macOS
   - **MVSep Cloud** (Priority #1), **Local AI GPU** (NVIDIA CUDA on Windows/Linux & Apple Silicon MPS on macOS — Priority #2), and **Kaggle GPU T4 x2** (30 free hours/week, dual-GPU batch processing at ~16–20s/song via [Karaoke_Batch_GPU.ipynb](Karaoke_Batch_GPU.ipynb)).
   - Choose between **🎤 Keep Backing Vocals** (`Mel-Band-Roformer Karaoke` / `UVR_MDXNET_KARA_2`) or **🎹 Pure Instrumental** (`BS-Roformer` / `Inst_HQ_5`), with automated **Official Instrumental** lookup verified by 2-band STFT spectral analysis (for international tracks).
 - **🎵 8 Word-by-Word Lyric Sources + TuneStudio Singing AI v3**:
-  - Fetches syllable/word-level synced lyrics from LyricsPlus → BetterLyrics → BiniLyrics → `lrc.red` → BetterLyrics Potato → KuGou KRC → YouTube Music → LRCLIB.
+  - Fetches syllable/word-level synced lyrics from Unison → KuGou KRC (Chinese songs only) → LyricsPlus → BetterLyrics → BetterLyrics Potato → BiniLyrics → `lrc.red` → YouTube Music → LRCLIB.
   - Line-by-line LRC files are automatically word-aligned using **TuneStudio Singing AI v3 + Boundary Head**.
   - Automatic **Korean (Romanization) / Japanese (Romaji) / Chinese (Pinyin)** transliteration.
 - **📱 Responsive UI (Phone / Desktop / Smart TV) & QR Room Remote**:
@@ -129,6 +129,9 @@ Copy `.env.example` to `.env` and fill in the values you need (all optional):
 ```env
 # MVSep Cloud beat separation (free daily quota at mvsep.com)
 MVSEP_API_KEY=
+
+# Optional: BetterLyrics API key for songs not in the BetterLyrics cache (cached songs need no key)
+BETTERLYRICS_API_KEY=
 
 # 2-way library sync with Hugging Face Private Dataset (100 GB free)
 HF_TOKEN=

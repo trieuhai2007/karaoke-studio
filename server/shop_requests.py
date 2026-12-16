@@ -17,6 +17,7 @@ from server.cloud_sync import (
     upload_song_sync,
 )
 from server.config import CACHE_DIR, CLOUD_MODE, DISCORD_WEBHOOK_URL, jobs_status
+from server.lyrics import preserve_original_lyrics
 from server.separator import load_sep_config
 
 _REMOTE_REQUESTS_PATH = "requests/align_requests.json"
@@ -392,6 +393,7 @@ def _process_requests_worker(target_video_id: str = "") -> None:
                     if not ttml_out:
                         raise RuntimeError("AI MMS_FA không thể căn khớp lời bài hát này.")
 
+                    preserve_original_lyrics(meta)
                     meta["ttml"] = ttml_out
                     meta["updated_at"] = round(time.time(), 3)
                     meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
