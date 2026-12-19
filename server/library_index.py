@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from server.admin_tools import detect_song_category
 from server.config import CACHE_DIR
 from server.library import get_cache_size_bytes
+
+logger = logging.getLogger(__name__)
 
 _INDEX_FILE = CACHE_DIR / ".library_index.json"
 _SIZE_TTL_SECONDS = 300.0
@@ -28,7 +32,8 @@ _state: dict = {
 def _build_entry(song_dir: Path, meta_file: Path) -> tuple[dict, str, str] | None:
     try:
         data = json.loads(meta_file.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        logger.debug("skip unreadable meta %s: %s", meta_file, exc)
         return None
     raw_title = str(data.get("title") or "")
     raw_artist = str(data.get("artist") or "")
@@ -65,8 +70,8 @@ def _load_disk_state() -> None:
             if raw.get("size_at"):
                 _state["size_mb"] = float(raw.get("size_mb") or 0.0)
                 _state["size_at"] = float(raw.get("size_at") or 0.0)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("cannot load library index file: %s", exc)
 
 
 def _save_disk_state(entries: dict, size_mb: float, size_at: float) -> None:
@@ -81,8 +86,8 @@ def _save_disk_state(entries: dict, size_mb: float, size_at: float) -> None:
             encoding="utf-8",
         )
         tmp.replace(_INDEX_FILE)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("cannot save library index file: %s", exc)
 
 
 def _start_size_refresh() -> None:
@@ -105,6 +110,8 @@ def _start_size_refresh() -> None:
                         "total_size_mb": mb,
                     }
                 _save_disk_state(_state["entries"], mb, _state["size_at"])
+        except Exception as exc:
+            logger.warning("library size refresh failed: %s", exc)
         finally:
             with _lock:
                 _state["size_refreshing"] = False
@@ -179,7 +186,8 @@ def _build_index() -> dict:
         try:
             _state["size_mb"] = round(get_cache_size_bytes() / (1024 * 1024), 1)
             _state["size_at"] = time.time()
-        except Exception:
+        except Exception as exc:
+            logger.debug("library initial size calculation failed: %s", exc)
             _state["size_at"] = 0.0
     payload = {"songs": songs, "total_size_mb": _state["size_mb"]}
     _state["payload"] = payload
@@ -213,7 +221,11 @@ def get_library_payload(force: bool = False) -> dict:
             _load_disk_state()
             _state["disk_loaded"] = True
 
+        started = time.monotonic()
         payload = _build_index()
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        if elapsed_ms >= 250:
+            logger.info("library index validated in %d ms (%d songs)", elapsed_ms, len(payload["songs"]))
         if _state["size_at"] == 0.0:
             # Have a real number on the first request; later refreshes run in the background.
             try:
@@ -222,11 +234,49 @@ def get_library_payload(force: bool = False) -> dict:
                 payload = {"songs": payload["songs"], "total_size_mb": _state["size_mb"]}
                 _state["payload"] = payload
                 _save_disk_state(_state["entries"], _state["size_mb"], _state["size_at"])
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("library initial payload size failed: %s", exc)
         else:
             _start_size_refresh()
         return payload
+
+
+def _normalize_query_text(text: str) -> str:
+    value = str(text or "").replace("đ", "d").replace("Đ", "D")
+    value = unicodedata.normalize("NFD", value)
+    value = "".join(ch for ch in value if unicodedata.category(ch) != "Mn")
+    return " ".join(value.lower().split())
+
+
+def query_library_payload(offset: int = 0, limit: int = 200, q: str = "", category: str = "") -> dict:
+    """Return a paged/filtered slice of the cached library payload."""
+    payload = get_library_payload()
+    songs = payload["songs"]
+    q_tokens = _normalize_query_text(q).split()
+    cat = (category or "").strip().lower()
+    if q_tokens or cat:
+        filtered = []
+        for song in songs:
+            if cat and str(song.get("category") or "en").lower() != cat:
+                continue
+            if q_tokens:
+                hay = _normalize_query_text(f"{song.get('title', '')} {song.get('artist', '')}")
+                if not all(tok in hay for tok in q_tokens):
+                    continue
+            filtered.append(song)
+        songs = filtered
+    total = len(songs)
+    start = max(0, int(offset or 0))
+    page_size = max(1, int(limit or 200))
+    page = songs[start:start + page_size]
+    return {
+        "songs": page,
+        "total": total,
+        "offset": start,
+        "limit": page_size,
+        "has_more": start + len(page) < total,
+        "total_size_mb": payload.get("total_size_mb", 0.0),
+    }
 
 
 def warm_library_index_async() -> None:
@@ -235,6 +285,6 @@ def warm_library_index_async() -> None:
         try:
             get_library_payload(force=True)
         except Exception:
-            pass
+            logger.exception("library index warm-up failed")
 
     threading.Thread(target=_warm, daemon=True, name="library-index-warm").start()

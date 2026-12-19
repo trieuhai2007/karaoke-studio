@@ -2,12 +2,14 @@
 Hoạt động mượt trên cả bản Cloud HTTPS (Render) lẫn mạng LAN nội bộ trên máy Mac."""
 from __future__ import annotations
 
+import logging
 import secrets
 import socket
 import threading
 import time
 
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+logger = logging.getLogger(__name__)
 _ROOM_TTL_SEC = 6 * 3600
 _GUEST_ACTIVE_SEC = 45.0
 _MAX_ROOMS = 50
@@ -39,8 +41,8 @@ def get_lan_ip() -> str:
         ip = s.getsockname()[0]
         if ip and not ip.startswith("127."):
             return ip
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("cannot detect LAN IP: %s", exc)
     finally:
         s.close()
     return ""
@@ -165,6 +167,7 @@ _ALLOWED_ACTIONS = {
     "replay",
     "seek",
     "rap_assist",
+    "react",
 }
 
 
@@ -173,6 +176,11 @@ def push_guest_command(code: str, action: str, payload: dict | None = None, send
     act = (action or "").strip().lower()
     if act not in _ALLOWED_ACTIONS:
         raise ValueError(f"Hành động không hợp lệ: {act}")
+    clean_payload = payload if isinstance(payload, dict) else {}
+    if act == "react":
+        emoji = str(clean_payload.get("emoji") or "❤️").strip()[:8] or "❤️"
+        text = str(clean_payload.get("text") or "").strip()[:48]
+        clean_payload = {"emoji": emoji, "text": text}
     now = time.time()
     with _rooms_lock:
         r = _rooms.get(c)
@@ -183,7 +191,7 @@ def push_guest_command(code: str, action: str, payload: dict | None = None, send
         cmd = {
             "id": r["cmd_seq"],
             "action": act,
-            "payload": payload if isinstance(payload, dict) else {},
+            "payload": clean_payload,
             "sender": (sender or "Khách").strip()[:24] or "Khách",
             "ts": round(now, 3),
         }

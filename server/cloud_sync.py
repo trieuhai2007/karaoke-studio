@@ -3,6 +3,7 @@ from __future__ import annotations
 import concurrent.futures
 import importlib.util
 import json
+import logging
 import shutil
 import sys
 import threading
@@ -17,6 +18,8 @@ from server.config import (
     SEP_CFG_FILE,
     apply_runtime_cookies,
 )
+
+logger = logging.getLogger(__name__)
 
 _SYNC_ALLOWED_FILES = ("meta.json", "thumb.jpg", "instrumental.mp3", "vocals.mp3", "original.mp3")
 _REMOTE_PREFIX = "songs_cache"
@@ -145,7 +148,7 @@ def upload_remote_bytes(remote_path: str, data: bytes, commit_message: str) -> b
             )
             return True
         except Exception as exc:
-            print(f"[CloudSync UploadFile Error] {remote_path}: {exc}", flush=True)
+            logger.warning(f"[CloudSync UploadFile Error] {remote_path}: {exc}")
             return False
 
 
@@ -171,7 +174,8 @@ def download_remote_bytes(remote_path: str) -> bytes | None:
             token=HF_TOKEN,
         )
         return Path(cached).read_bytes()
-    except Exception:
+    except Exception as exc:
+        logger.debug("cannot download remote file %s: %s", remote_path, exc)
         return None
 
 
@@ -192,7 +196,7 @@ def _download_single_remote_file(remote_path: str, dest_path: Path) -> bool:
             tmp_path.replace(dest_path)
             return True
     except Exception as exc:
-        print(f"[CloudSync Download Warning] {remote_path}: {exc}", flush=True)
+        logger.warning("[CloudSync Download Warning] %s: %s", remote_path, exc)
     finally:
         tmp_path.unlink(missing_ok=True)
     return False
@@ -300,9 +304,9 @@ def _pull_runtime_cookies() -> None:
         txt = raw.decode("utf-8", errors="ignore")
         if txt.strip():
             apply_runtime_cookies(txt)
-            print("[CloudSync] Restored YouTube cookies from HF Private Dataset.", flush=True)
-    except Exception:
-        pass
+            logger.info("[CloudSync] Restored YouTube cookies from HF Private Dataset.")
+    except Exception as exc:
+        logger.debug("cannot restore cookies: %s", exc)
 
 
 def _pull_playlists() -> None:
@@ -313,7 +317,8 @@ def _pull_playlists() -> None:
         remote_data = json.loads(raw.decode("utf-8"))
         if not isinstance(remote_data, dict):
             return
-    except Exception:
+    except Exception as exc:
+        logger.warning("cannot parse remote playlists: %s", exc)
         return
 
     if _LOCAL_PLAYLISTS_FILE.exists():
@@ -321,14 +326,14 @@ def _pull_playlists() -> None:
             local_data = json.loads(_LOCAL_PLAYLISTS_FILE.read_text(encoding="utf-8"))
             if float(local_data.get("updated_at") or 0.0) > float(remote_data.get("updated_at") or 0.0) + 1.0:
                 return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("cannot compare local playlists: %s", exc)
     try:
         tmp = _LOCAL_PLAYLISTS_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(remote_data, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(_LOCAL_PLAYLISTS_FILE)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("cannot write remote playlists: %s", exc)
 
 
 def sync_metadata_from_cloud() -> dict:
@@ -452,10 +457,12 @@ def sync_metadata_from_cloud() -> dict:
             _sync_state["last_sync_ok"] = True
             _sync_state["synced_songs"] = len(by_song)
             _sync_state["last_error"] = ""
-        print(
-            f"[CloudSync 2-Way OK] {len(by_song)} songs indexed, "
-            f"{updated_meta_count} meta updated, {len(thumb_to_sync)} thumbs, {removed_count} deleted.",
-            flush=True,
+        logger.info(
+            "[CloudSync 2-Way OK] %d songs indexed, %d meta updated, %d thumbs, %d deleted.",
+            len(by_song),
+            updated_meta_count,
+            len(thumb_to_sync),
+            removed_count,
         )
         return {
             "ok": True,
@@ -465,7 +472,7 @@ def sync_metadata_from_cloud() -> dict:
             "removed": removed_count,
         }
     except Exception as exc:
-        print(f"[CloudSync Startup Error]: {exc}", flush=True)
+        logger.warning(f"[CloudSync Startup Error]: {exc}")
         with _state_lock:
             _sync_state["last_sync_ok"] = False
             _sync_state["last_error"] = str(exc)
@@ -497,7 +504,7 @@ def start_periodic_cloud_sync_loop(interval_sec: int = 120) -> None:
             try:
                 sync_metadata_from_cloud()
             except Exception as exc:
-                print(f"[CloudSync Periodic Warning]: {exc}", flush=True)
+                logger.warning(f"[CloudSync Periodic Warning]: {exc}")
 
     threading.Thread(target=_loop, daemon=True, name="cloud-sync-periodic").start()
 
@@ -596,10 +603,10 @@ def upload_song_sync(video_id: str, reason: str = "update") -> bool:
             with _state_lock:
                 _sync_state["synced_songs"] = max(_sync_state["synced_songs"], len(_remote_song_files))
                 _sync_state["last_sync_ok"] = True
-            print(f"[CloudSync Upload OK] {video_id} ({reason})", flush=True)
+            logger.info(f"[CloudSync Upload OK] {video_id} ({reason})")
             return True
         except Exception as exc:
-            print(f"[CloudSync Upload Error] {video_id}: {exc}", flush=True)
+            logger.warning(f"[CloudSync Upload Error] {video_id}: {exc}")
             with _state_lock:
                 _sync_state["last_error"] = str(exc)
             return False
@@ -633,9 +640,9 @@ def delete_song_async(video_id: str) -> None:
                 manifest["songs"] = [s for s in (manifest.get("songs") or []) if s != video_id]
                 _save_manifest(manifest)
                 _clear_vids_pending_delete([video_id])
-                print(f"[CloudSync Delete OK] {video_id}", flush=True)
+                logger.info(f"[CloudSync Delete OK] {video_id}")
             except Exception as exc:
-                print(f"[CloudSync Delete Warning] {video_id}: {exc}", flush=True)
+                logger.warning(f"[CloudSync Delete Warning] {video_id}: {exc}")
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -704,10 +711,10 @@ def delete_songs_batch_sync(video_ids: list[str]) -> dict:
                         blobs.pop(k, None)
             _save_manifest(manifest)
             _clear_vids_pending_delete(vids)
-            print(f"[CloudSync Batch Delete OK] {len(ops)}/{len(vids)} folders removed", flush=True)
+            logger.info(f"[CloudSync Batch Delete OK] {len(ops)}/{len(vids)} folders removed")
             return {"hf_ok": True, "hf_deleted": len(ops), "hf_error": ""}
         except Exception as exc:
-            print(f"[CloudSync Batch Delete Warning]: {exc}", flush=True)
+            logger.warning(f"[CloudSync Batch Delete Warning]: {exc}")
             return {"hf_ok": False, "hf_deleted": 0, "hf_error": str(exc)}
 
 
@@ -750,9 +757,9 @@ def upload_meta_batch_async(video_ids: list[str], reason: str = "admin-batch") -
                     operations=ops,
                     commit_message=f"Batch update {len(ops)} songs ({reason})",
                 )
-                print(f"[CloudSync Batch Meta OK] {len(ops)} songs ({reason})", flush=True)
+                logger.info(f"[CloudSync Batch Meta OK] {len(ops)} songs ({reason})")
             except Exception as exc:
-                print(f"[CloudSync Batch Meta Warning] ({reason}): {exc}", flush=True)
+                logger.warning(f"[CloudSync Batch Meta Warning] ({reason}): {exc}")
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -779,9 +786,9 @@ def push_all_local_songs() -> dict:
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "push-all":
         res = push_all_local_songs()
-        print("PUSH_ALL_OK:", res)
+        logger.info("PUSH_ALL_OK: %s", res)
     elif len(sys.argv) >= 2 and sys.argv[1] == "pull-meta":
         res = sync_metadata_from_cloud()
-        print("PULL_META_OK:", res)
+        logger.info("PULL_META_OK: %s", res)
     else:
-        print("Usage: python -m server.cloud_sync [push-all | pull-meta]")
+        logger.info("Usage: python -m server.cloud_sync [push-all | pull-meta]")

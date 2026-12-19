@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import hashlib
 import importlib.util
 import io
@@ -19,6 +21,7 @@ import requests
 
 from server.config import BASE_DIR, CLOUD_MODE, JobCancelledError, MVSEP_API_KEY, SEP_CFG_FILE, check_cancelled, jobs_status, local_lock, mvsep_lock
 from server.config import MVSepQuotaError
+logger = logging.getLogger(__name__)
 
 MODELS_DIR = Path(os.getenv("KARAOKE_MODELS_DIR", str(BASE_DIR / "models_cache"))).resolve()
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -325,7 +328,7 @@ def pick_karaoke_track(files: list, karaoke_mode: str = DEFAULT_KARAOKE_MODE) ->
         return None
 
     mode = _normalize_karaoke_mode(karaoke_mode)
-    print(f"[MVSep Files Returned ({mode})]: {json.dumps(files, ensure_ascii=False)}")
+    logger.info(f"[MVSep Files Returned ({mode})]: {json.dumps(files, ensure_ascii=False)}")
 
     if mode == "backing":
         for item in files:
@@ -405,14 +408,14 @@ def separate_via_colab(song_dir: Path, colab_url: str, video_id: str) -> None:
     jobs_status[video_id] = {"status": "separating", "message": "Đang gửi audio sang Google Colab (GPU)..."}
     endpoint = f"{base_url}/separate"
     payload_bytes = src_file.read_bytes()
-    print(f"[Colab Out] POST {endpoint} | file={src_file.name} ({len(payload_bytes)} bytes)", flush=True)
+    logger.info(f"[Colab Out] POST {endpoint} | file={src_file.name} ({len(payload_bytes)} bytes)")
     resp = requests.post(
         endpoint,
         headers=headers,
         files={"file": ("original.mp3", payload_bytes, "audio/mpeg")},
         timeout=60,
     )
-    print(f"[Colab In] HTTP {resp.status_code} | body={resp.text[:200]}", flush=True)
+    logger.info(f"[Colab In] HTTP {resp.status_code} | body={resp.text[:200]}")
     if not resp.ok:
         raise Exception(f"Colab trả lỗi ({resp.status_code}): {resp.text[:200]}")
 
@@ -436,7 +439,7 @@ def separate_via_colab(song_dir: Path, colab_url: str, video_id: str) -> None:
         st_resp = requests.get(f"{base_url}/status/{job_id}", headers=headers, timeout=poll_timeout)
         check_cancelled(video_id)
         if not st_resp.ok:
-            print(f"[Colab Poll] Cảnh báo HTTP {st_resp.status_code} khi kiểm tra job {job_id}", flush=True)
+            logger.info(f"[Colab Poll] Cảnh báo HTTP {st_resp.status_code} khi kiểm tra job {job_id}")
             deadline = min(max_deadline, deadline + 15.0)
             time.sleep(2.5)
             continue
@@ -453,7 +456,7 @@ def separate_via_colab(song_dir: Path, colab_url: str, video_id: str) -> None:
             new_dl = min(max_deadline, time.time() + eta_sec + 30.0)
             if new_dl > deadline:
                 deadline = new_dl
-                print(f"[Colab ETA] Gia hạn deadline thêm (ETA={eta_sec:.1f}s)", flush=True)
+                logger.info(f"[Colab ETA] Gia hạn deadline thêm (ETA={eta_sec:.1f}s)")
             poll_timeout = min(60.0, max(20.0, eta_sec * 0.5 + 10.0))
 
         jobs_status[video_id] = {
@@ -508,7 +511,7 @@ def _download_file_with_retry(url: str, dest_path: Path, video_id: str, label: s
         except Exception as exc:
             last_err = exc
             tmp_path.unlink(missing_ok=True)
-            print(f"[Download Retry {attempt}/{attempts}] {label}: {exc}", flush=True)
+            logger.warning(f"[Download Retry {attempt}/{attempts}] {label}: {exc}")
             if attempt < attempts:
                 for _ in range(min(10, attempt * 3)):
                     time.sleep(1)
@@ -546,14 +549,14 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
                     pstat = str(pdata.get("status", "")).lower()
                     if pstat in ("waiting", "queued", "distributing", "processing", "merging", "done"):
                         task_hash = saved_hash
-                        print(f"[MVSep Resume] Nối tiếp task cũ {task_hash} (sep_type={sep_type}, status={pstat})", flush=True)
+                        logger.info(f"[MVSep Resume] Nối tiếp task cũ {task_hash} (sep_type={sep_type}, status={pstat})")
                         jobs_status[video_id] = {
                             "status": "separating",
                             "engine": "mvsep",
                             "message": f"♻️ Đã nối tiếp tiến trình MVSep cũ ({mode_label} • {pstat})...",
                         }
         except Exception as _re:
-            print(f"[MVSep Resume Skip]: {_re}", flush=True)
+            logger.warning(f"[MVSep Resume Skip]: {_re}")
 
     if not task_hash:
         src_file = _resolve_source_audio(song_dir)
@@ -583,7 +586,7 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
                 break
             except Exception as exc:
                 last_create_err = exc
-                print(f"[MVSep Create Retry {attempt}/2]: {exc}", flush=True)
+                logger.warning(f"[MVSep Create Retry {attempt}/2]: {exc}")
                 if attempt < 2:
                     for _ in range(3):
                         time.sleep(1)
@@ -596,7 +599,7 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
         except Exception:
             raise Exception(f"MVSep trả về phản hồi không hợp lệ ({create_resp.status_code}): {create_resp.text[:200]}")
 
-        print(f"[MVSep Create Response (sep_type={sep_type})]: {create_data}", flush=True)
+        logger.info(f"[MVSep Create Response (sep_type={sep_type})]: {create_data}")
         if not create_data.get("success"):
             # Kiểm tra lỗi quota/hết hạn mức
             err_msg = str(create_data).lower()
@@ -646,7 +649,7 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
             raise
         except Exception as poll_err:
             consecutive_errors += 1
-            print(f"[MVSep Poll Warning {consecutive_errors}/12]: {poll_err}", flush=True)
+            logger.warning(f"[MVSep Poll Warning {consecutive_errors}/12]: {poll_err}")
             if consecutive_errors >= 12:
                 raise Exception(f"Mất kết nối liên tục với MVSep khi kiểm tra tiến độ: {poll_err}")
             deadline = min(max_deadline, max(deadline, time.time() + 120.0))
@@ -726,7 +729,7 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
         except JobCancelledError:
             raise
         except Exception as _ve:
-            print(f"[MVSep Vocals Warning]: {_ve}", flush=True)
+            logger.warning(f"[MVSep Vocals Warning]: {_ve}")
 
     # Nén gọn 320k của MVSep về 160k (beat) & 96k (vocals) để tiết kiệm ~55% dung lượng & stream cực nhanh
     try:
@@ -734,7 +737,7 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
         compress_audio_mp3(song_dir / "instrumental.mp3", target_kbps=160, threshold_kbps=178)
         compress_audio_mp3(song_dir / "vocals.mp3", target_kbps=96, threshold_kbps=112)
     except Exception as _ce:
-        print(f"[MVSep Compress Warning]: {_ce}", flush=True)
+        logger.warning(f"[MVSep Compress Warning]: {_ce}")
 
 
 def separate_via_local(song_dir: Path, video_id: str, model_name: str) -> None:
@@ -908,7 +911,7 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
             except JobCancelledError:
                 raise
             except Exception as local_err:
-                print(f"[Hybrid Local Fallback -> MVSep]: {local_err}", flush=True)
+                logger.info(f"[Hybrid Local Fallback -> MVSep]: {local_err}")
                 if can_mvsep:
                     used_engine = "mvsep"
                     jobs_status[video_id] = {
@@ -926,7 +929,7 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
             except JobCancelledError:
                 raise
             except MVSepQuotaError as quota_err:
-                print(f"[Hybrid MVSep Quota -> Local AI]: {quota_err}", flush=True)
+                logger.info(f"[Hybrid MVSep Quota -> Local AI]: {quota_err}")
                 if can_local:
                     used_engine = "local"
                     jobs_status[video_id] = {
@@ -938,7 +941,7 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
                 else:
                     raise
             except Exception as mvsep_err:
-                print(f"[Hybrid MVSep Fallback -> Local AI]: {mvsep_err}", flush=True)
+                logger.info(f"[Hybrid MVSep Fallback -> Local AI]: {mvsep_err}")
                 if can_local:
                     used_engine = "local"
                     jobs_status[video_id] = {
@@ -957,7 +960,7 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
         except JobCancelledError:
             raise
         except Exception as local_err:
-            print(f"[Local AI Fallback -> MVSep]: {local_err}", flush=True)
+            logger.info(f"[Local AI Fallback -> MVSep]: {local_err}")
             if _mvsep_ready():
                 used_engine = "mvsep"
                 jobs_status[video_id] = {
@@ -978,7 +981,7 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
             except JobCancelledError:
                 raise
             except Exception as colab_err:
-                print(f"[Colab Fallback -> MVSep]: {colab_err}", flush=True)
+                logger.info(f"[Colab Fallback -> MVSep]: {colab_err}")
                 used_engine = "mvsep"
                 jobs_status[video_id] = {
                     "status": "separating",
@@ -988,7 +991,7 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
                 try:
                     separate_via_mvsep(song_dir, video_id, karaoke_mode=karaoke_mode)
                 except MVSepQuotaError as quota_err:
-                    print(f"[Colab->MVSep Quota -> Local AI]: {quota_err}", flush=True)
+                    logger.info(f"[Colab->MVSep Quota -> Local AI]: {quota_err}")
                     if _local_ai_ready():
                         used_engine = "local"
                         jobs_status[video_id] = {
@@ -1005,7 +1008,7 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
             used_engine = "mvsep"
             _run_mvsep_locked(song_dir, video_id, karaoke_mode)
         except MVSepQuotaError as quota_err:
-            print(f"[MVSep-only Quota -> Local AI]: {quota_err}", flush=True)
+            logger.info(f"[MVSep-only Quota -> Local AI]: {quota_err}")
             if _local_ai_ready():
                 used_engine = "local"
                 jobs_status[video_id] = {
@@ -1088,7 +1091,7 @@ def _lookup_mdx_params_for_file(model_id: str, model_path: Path) -> dict:
                 "primary_stem": str(entry.get("primary_stem") or "Instrumental"),
             }
     except Exception as exc:
-        print(f"[ClientONNX Params Lookup Warning] {model_id}: {exc}", flush=True)
+        logger.warning(f"[ClientONNX Params Lookup Warning] {model_id}: {exc}")
     return fallback
 
 
@@ -1129,7 +1132,7 @@ def ensure_client_onnx_model_file(model_id: str) -> tuple[Path, dict]:
         if not (model_path.exists() and model_path.stat().st_size > 1_000_000):
             url = f"{_UVR_PUBLIC_MODEL_BASE}/{clean_id}"
             tmp_path = MODELS_DIR / f".{clean_id}.downloading"
-            print(f"[ClientONNX] Downloading {clean_id} from {url}...", flush=True)
+            logger.info(f"[ClientONNX] Downloading {clean_id} from {url}...")
             try:
                 with requests.get(url, stream=True, timeout=(15, 180)) as resp:
                     resp.raise_for_status()
@@ -1140,7 +1143,7 @@ def ensure_client_onnx_model_file(model_id: str) -> tuple[Path, dict]:
                 if tmp_path.stat().st_size < 1_000_000:
                     raise RuntimeError("File model tải về bị lỗi hoặc quá nhỏ.")
                 tmp_path.replace(model_path)
-                print(f"[ClientONNX] Downloaded {clean_id} ({model_path.stat().st_size / (1024 * 1024):.1f} MB)", flush=True)
+                logger.info(f"[ClientONNX] Downloaded {clean_id} ({model_path.stat().st_size / (1024 * 1024):.1f} MB)")
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise

@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import logging
+
 import base64
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as futures_wait
 import json
 import os
 import re
+import time
+import unicodedata
 import xml.etree.ElementTree as ET
 import zlib
 from xml.sax.saxutils import escape as xml_escape
 
 import requests
+logger = logging.getLogger(__name__)
 
 try:
     import pykakasi as _pykakasi
@@ -374,11 +380,11 @@ def fetch_unison(track_name: str, artist_name: str, duration: int, video_id: str
             return "", False
         # Unison luôn trả về word-level TTML
         if ttml_has_word_spans(ttml):
-            print(f"[Lyrics] Tìm thấy Word-by-Word TTML từ Unison (videoId={video_id})")
+            logger.info(f"[Lyrics] Tìm thấy Word-by-Word TTML từ Unison (videoId={video_id})")
             return ttml, True
         return ttml, False
     except Exception as e:
-        print(f"[Unison Error] {e}")
+        logger.warning(f"[Unison Error] {e}")
         return "", False
 
 
@@ -418,7 +424,7 @@ def fetch_lyricsplus(track_name: str, artist_name: str, duration: int) -> tuple[
                 if has_word:
                     ttml = _lyricsplus_to_ttml(lines, duration)
                     if ttml:
-                        print(f"[Lyrics] Tìm thấy Word-by-Word TTML từ LyricsPlus ({base})")
+                        logger.info(f"[Lyrics] Tìm thấy Word-by-Word TTML từ LyricsPlus ({base})")
                         return ttml, True
 
                 out_lines = []
@@ -433,9 +439,9 @@ def fetch_lyricsplus(track_name: str, artist_name: str, duration: int) -> tuple[
                     fallback_line = "\n".join(out_lines)
                 break
             except Exception as e:
-                print(f"[LyricsPlus Error] {base}: {e}")
+                logger.warning(f"[LyricsPlus Error] {base}: {e}")
     if fallback_line:
-        print("[Lyrics] Tìm thấy Line-by-Line từ LyricsPlus")
+        logger.info("[Lyrics] Tìm thấy Line-by-Line từ LyricsPlus")
         return fallback_line, False
     return "", False
 
@@ -511,14 +517,14 @@ def _query_betterlyrics_endpoint(
 
                 if ttml_str:
                     is_w = ttml_has_word_spans(ttml_str)
-                    print(f"[Lyrics] Tìm thấy TTML từ {label} | word_sync={is_w}")
+                    logger.info(f"[Lyrics] Tìm thấy TTML từ {label} | word_sync={is_w}")
                     return ttml_str, is_w
                 if lrc_str:
                     is_w = bool(re.search(r"<\d{1,2}:\d{2}(?:\.\d{1,3})?>", lrc_str))
-                    print(f"[Lyrics] Tìm thấy LRC từ {label} | word_sync={is_w}")
+                    logger.info(f"[Lyrics] Tìm thấy LRC từ {label} | word_sync={is_w}")
                     return lrc_str, is_w
             except Exception as e:
-                print(f"[{label} Error ({mirror_url})]: {e}")
+                logger.warning(f"[{label} Error ({mirror_url})]: {e}")
     return "", False
 
 
@@ -585,16 +591,16 @@ def fetch_binilyrics(track_name: str, artist_name: str, duration: int) -> tuple[
             if ttml:
                 is_w = ttml_has_word_spans(ttml)
                 if is_w:
-                    print("[Lyrics] Tìm thấy Word-by-Word TTML từ BiniLyrics")
+                    logger.info("[Lyrics] Tìm thấy Word-by-Word TTML từ BiniLyrics")
                     return ttml, True
                 if not fallback_line:
                     fallback_line = ttml
             elif not fallback_line:
                 fallback_line = raw
     except Exception as e:
-        print(f"[BiniLyrics Error] {e}")
+        logger.warning(f"[BiniLyrics Error] {e}")
     if fallback_line:
-        print("[Lyrics] Tìm thấy Line-by-Line từ BiniLyrics")
+        logger.info("[Lyrics] Tìm thấy Line-by-Line từ BiniLyrics")
         return fallback_line, False
     return "", False
 
@@ -631,7 +637,7 @@ def fetch_lrcred(track_name: str, artist_name: str, duration: int) -> tuple[str,
             if ttml_resp.status_code == 200 and ttml_resp.text.strip():
                 raw_ttml = ttml_resp.text.strip()
                 if ttml_has_word_spans(raw_ttml):
-                    print("[Lyrics] Tìm thấy Word-by-Word TTML gốc từ lrc.red")
+                    logger.info("[Lyrics] Tìm thấy Word-by-Word TTML gốc từ lrc.red")
                     return raw_ttml, True
                 if not fallback_lrc:
                     fallback_lrc = raw_ttml
@@ -640,10 +646,10 @@ def fetch_lrcred(track_name: str, artist_name: str, duration: int) -> tuple[str,
                 if lrc_resp.status_code == 200 and lrc_resp.text.strip():
                     fallback_lrc = lrc_resp.text.strip()
         if fallback_lrc:
-            print("[Lyrics] Tìm thấy Line-by-Line từ lrc.red")
+            logger.info("[Lyrics] Tìm thấy Line-by-Line từ lrc.red")
             return fallback_lrc, False
     except Exception as e:
-        print(f"[lrc.red Error] {e}")
+        logger.warning(f"[lrc.red Error] {e}")
     return "", False
 
 
@@ -761,7 +767,7 @@ def fetch_kugou(track_name: str, artist_name: str, duration: int) -> tuple[str, 
                     krc_txt = zlib.decompress(dec).decode("utf-8", errors="replace")
                     ttml, ok_w = _krc_to_ttml(krc_txt, duration)
                     if ok_w and ttml:
-                        print("[Lyrics] Tìm thấy Word-by-Word KRC -> TTML từ KuGou")
+                        logger.info("[Lyrics] Tìm thấy Word-by-Word KRC -> TTML từ KuGou")
                         return ttml, True
 
         # Fallback LRC line-by-line trên KuGou
@@ -776,10 +782,10 @@ def fetch_kugou(track_name: str, artist_name: str, duration: int) -> tuple[str, 
             if b64:
                 lrc_txt = base64.b64decode(b64).decode("utf-8", errors="replace").strip()
                 if lrc_txt and re.search(r"\[\d{2}:\d{2}", lrc_txt):
-                    print("[Lyrics] Tìm thấy Line-by-Line LRC từ KuGou")
+                    logger.info("[Lyrics] Tìm thấy Line-by-Line LRC từ KuGou")
                     return lrc_txt, False
     except Exception as e:
-        print(f"[KuGou Error] {e}")
+        logger.warning(f"[KuGou Error] {e}")
     return "", False
 
 
@@ -865,11 +871,272 @@ def fetch_ytmusic_timed_lyrics(track_name: str, artist_name: str, video_id: str 
             if txt and st_ms is not None:
                 out_lines.append(f"[{_fmt_lrc_time(int(st_ms) / 1000.0)}] {txt}")
         if out_lines:
-            print(f"[Lyrics] Tìm thấy Line-by-Line sẵn trên YouTube Music ({len(out_lines)} dòng)")
+            logger.info(f"[Lyrics] Tìm thấy Line-by-Line sẵn trên YouTube Music ({len(out_lines)} dòng)")
             return "\n".join(out_lines)
     except Exception as e:
-        print(f"[YTM Timed Lyrics Error] {e}")
+        logger.warning(f"[YTM Timed Lyrics Error] {e}")
     return ""
+
+
+_NETEASE_BASE = "https://music.163.com"
+_NETEASE_YRC_LINE_RE = re.compile(r"^\[(\d+),(\d+)\](.*)$")
+_NETEASE_YRC_WORD_RE = re.compile(r"\((\d+),(\d+),\d+\)([^\(]*)")
+_NETEASE_CREDIT_PREFIXES = (
+    "作词", "作曲", "编曲", "制作人", "混音", "母带", "录音", "监制",
+    "词：", "曲：", "词:", "曲:", "OP:", "SP:", "出品", "发行",
+)
+
+
+def _netease_norm(text: str) -> str:
+    s = unicodedata.normalize("NFKC", text or "").lower()
+    s = re.sub(r"[\s\-_~·•.,!?;:'\"()\[\]{}<>《》【】「」『』/\\|&+]+", "", s)
+    return s.strip()
+
+
+def _netease_names(obj: dict) -> list[str]:
+    out: list[str] = []
+    for key in ("name", "alia", "alias", "tns", "transNames"):
+        val = obj.get(key)
+        if isinstance(val, str):
+            n = _netease_norm(val)
+            if n:
+                out.append(n)
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, str):
+                    n = _netease_norm(item)
+                    if n:
+                        out.append(n)
+    return out
+
+
+def _netease_is_notice_or_credit(line_text: str) -> bool:
+    t = (line_text or "").strip()
+    if not t:
+        return True
+    if "纯音乐，请欣赏" in t or "纯音乐,请欣赏" in t or "版权" in t:
+        return True
+    for pref in _NETEASE_CREDIT_PREFIXES:
+        if t.startswith(pref):
+            return True
+    return False
+
+
+def _clean_netease_title(title: str) -> str:
+    s = (title or "").strip()
+    s = re.sub(r"\s*[\(\[【](?:official\s*(?:music\s*)?video|mv|audio|lyrics?|visualizer|feat\.?[^)\]】]*|ft\.?[^)\]】]*)[\)\]】]", "", s, flags=re.IGNORECASE)
+    return s.strip()
+
+
+def _netease_match_ids(songs: list[dict], title: str, artist: str, duration_ms: int) -> list[int]:
+    """Khớp bài hát trên NetEase theo tên/tên phụ, ca sĩ và độ dài (tránh nhầm bản cover).
+    Trả về tối đa 3 song ID của cùng bản thu (single + album) để tìm bản có lời từng chữ YRC."""
+    if not isinstance(songs, list) or not songs:
+        return []
+    clean_title = _clean_netease_title(title)
+    titles = {_netease_norm(title), _netease_norm(clean_title)}
+    titles.discard("")
+    # Nếu tiêu đề có dạng "Gốc - Bản dịch", thêm phần trước dấu " - "
+    if " - " in title:
+        pre = _netease_norm(title.split(" - ", 1)[0])
+        if pre:
+            titles.add(pre)
+    target_artist = _netease_norm(artist.split(",")[0].split("&")[0].split("feat")[0])
+    if not titles:
+        return []
+
+    named_hits: list[tuple[int, int, int]] = []  # (aliased, delta_ms, id)
+    fallback_hits: list[tuple[int, int, int]] = []
+
+    for song in songs:
+        if not isinstance(song, dict):
+            continue
+        sid = song.get("id")
+        length = song.get("dt") or song.get("duration") or 0
+        if not isinstance(sid, int):
+            continue
+        delta = abs(int(length) - duration_ms) if duration_ms > 0 and length else 0
+        if duration_ms > 0 and length and delta > 4500:
+            continue
+
+        names = _netease_names(song)
+        if not any(n in titles for n in names):
+            continue
+
+        primary_name = _netease_norm(song.get("name") or "")
+        aliased = 0 if primary_name in titles else 1
+        artists = song.get("ar") or song.get("artists") or []
+        artist_matched = False
+        if target_artist:
+            for ar in artists:
+                if isinstance(ar, dict):
+                    ar_names = _netease_names(ar)
+                    if any(target_artist == an or target_artist in an or an in target_artist for an in ar_names):
+                        artist_matched = True
+                        break
+        if artist_matched:
+            named_hits.append((aliased, delta, sid))
+        elif duration_ms > 0 and delta <= 1200:
+            # Khớp đa ngôn ngữ (ví dụ ca sĩ ghi tiếng Anh nhưng NetEase ghi tiếng Nhật/Trung) nếu độ dài khớp sát ±1.2s
+            fallback_hits.append((aliased, delta, sid))
+
+    picks = named_hits if named_hits else fallback_hits
+    picks.sort(key=lambda x: (x[0], x[1], x[2]))
+    seen: list[int] = []
+    for _, _, sid in picks:
+        if sid not in seen:
+            seen.append(sid)
+        if len(seen) >= 3:
+            break
+    return seen
+
+
+def parse_netease_yrc_to_ttml(yrc_text: str) -> str:
+    """Chuyển định dạng NetEase YRC `[line_ms,dur](word_ms,dur,0)word...` sang AMLL TTML Word-by-Word."""
+    if not yrc_text or "(" not in yrc_text:
+        return ""
+    from xml.sax.saxutils import escape as xml_escape
+
+    p_nodes: list[str] = []
+    max_end_ms = 0
+
+    for raw in yrc_text.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("{"):
+            continue
+        m = _NETEASE_YRC_LINE_RE.match(s)
+        if not m:
+            continue
+        line_start = int(m.group(1))
+        line_dur = int(m.group(2))
+        body = m.group(3)
+
+        spans: list[str] = []
+        full_text_parts: list[str] = []
+        line_end = line_start + max(line_dur, 100)
+
+        for wm in _NETEASE_YRC_WORD_RE.finditer(body):
+            ws = int(wm.group(1))
+            wd = int(wm.group(2))
+            wt = wm.group(3)
+            if not wt:
+                continue
+            we = ws + max(wd, 40)
+            if we > line_end:
+                line_end = we
+            full_text_parts.append(wt)
+            spans.append(
+                f'<span begin="{_fmt_ttml_time(ws / 1000.0)}" end="{_fmt_ttml_time(we / 1000.0)}">{xml_escape(wt)}</span>'
+            )
+
+        line_text = "".join(full_text_parts).strip()
+        if not spans or _netease_is_notice_or_credit(line_text):
+            continue
+        max_end_ms = max(max_end_ms, line_end)
+        p_nodes.append(
+            f'      <p begin="{_fmt_ttml_time(line_start / 1000.0)}" end="{_fmt_ttml_time(line_end / 1000.0)}">{"".join(spans)}</p>'
+        )
+
+    if len(p_nodes) < 3:
+        return ""
+    total_dur = _fmt_ttml_time(max(max_end_ms / 1000.0, 1.0))
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">\n'
+        f'  <body dur="{total_dur}">\n'
+        '    <div>\n'
+        + "\n".join(p_nodes)
+        + "\n    </div>\n  </body>\n</tt>"
+    )
+
+
+def _clean_netease_lrc(lrc_text: str) -> str:
+    if not lrc_text:
+        return ""
+    kept: list[str] = []
+    timestamps: set[str] = set()
+    for raw in lrc_text.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("{"):
+            continue
+        m = re.match(r"^(\[\d{1,2}:\d{2}(?:\.\d{1,3})?\])(.*)$", s)
+        if not m:
+            continue
+        ts, txt = m.group(1), m.group(2).strip()
+        if _netease_is_notice_or_credit(txt):
+            continue
+        timestamps.add(ts)
+        kept.append(f"{ts}{txt}")
+    if len(kept) < 3 or len(timestamps) < 2:
+        return ""
+    return "\n".join(kept)
+
+
+def fetch_netease(track_name: str, artist_name: str, duration: int) -> tuple[str, bool]:
+    """Lấy lời từ NetEase Cloud Music (ưu tiên YRC chạy từng chữ, dự phòng LRC từng dòng).
+    Học theo kỹ thuật của ytm-rs: nếu bản Single chỉ có LRC thì kiểm tra thêm tối đa 2 bản phát hành khác để tìm YRC."""
+    if not track_name:
+        return "", False
+    clean_title = _clean_netease_title(track_name)
+    if " - " in clean_title:
+        clean_title = clean_title.split(" - ", 1)[0].strip()
+    main_artist = (artist_name or "").split(",")[0].split("&")[0].strip()
+    query = f"{clean_title} {main_artist}".strip()
+    if not query:
+        return "", False
+
+    headers = {
+        "Referer": _NETEASE_BASE,
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+    }
+    try:
+        res = requests.get(
+            f"{_NETEASE_BASE}/api/cloudsearch/pc",
+            params={"s": query, "type": "1", "limit": "10"},
+            headers=headers,
+            timeout=5,
+        )
+        if res.status_code != 200:
+            return "", False
+        songs = ((res.json() or {}).get("result") or {}).get("songs") or []
+    except Exception:
+        return "", False
+
+    dur_ms = int(duration * 1000) if duration and duration > 0 else 0
+    candidate_ids = _netease_match_ids(songs, track_name, artist_name, dur_ms)
+    if not candidate_ids:
+        return "", False
+
+    fallback_lrc = ""
+    for sid in candidate_ids:
+        try:
+            lres = requests.get(
+                f"{_NETEASE_BASE}/api/song/lyric/v1",
+                params={"id": str(sid), "lv": "-1", "tv": "-1", "rv": "-1", "yv": "-1"},
+                headers=headers,
+                timeout=5,
+            )
+            if lres.status_code != 200:
+                continue
+            payload = lres.json() or {}
+            yrc_raw = ((payload.get("yrc") or {}).get("lyric") or "").strip()
+            if yrc_raw:
+                ttml = parse_netease_yrc_to_ttml(yrc_raw)
+                if ttml:
+                    logger.info("[NetEase] Word-by-Word YRC found for '%s' (id=%s)", track_name, sid)
+                    return ttml, True
+            if not fallback_lrc:
+                lrc_raw = ((payload.get("lrc") or {}).get("lyric") or "").strip()
+                cleaned = _clean_netease_lrc(lrc_raw)
+                if cleaned:
+                    fallback_lrc = cleaned
+        except Exception:
+            continue
+
+    if fallback_lrc:
+        logger.info("[NetEase] Line-synced LRC found for '%s'", track_name)
+        return fallback_lrc, False
+    return "", False
 
 
 def fetch_lrclib_only(track_name: str, artist_name: str, duration: int) -> tuple[str, bool]:
@@ -897,10 +1164,10 @@ def fetch_lrclib_only(track_name: str, artist_name: str, duration: int) -> tuple
         if duration > 0:
             synced_candidates.sort(key=lambda x: abs((x.get("duration") or 0) - duration))
 
-        print("[Lyrics] Tìm thấy từ LRCLIB | word_sync=False")
+        logger.info("[Lyrics] Tìm thấy từ LRCLIB | word_sync=False")
         return synced_candidates[0].get("syncedLyrics", ""), False
     except Exception as e:
-        print(f"[LRCLIB Error] {e}")
+        logger.warning(f"[LRCLIB Error] {e}")
         return "", False
 
 
@@ -953,6 +1220,40 @@ def is_chinese_song(track_name: str = "", artist_name: str = "", album: str = ""
     return bool(_HANZI_RE.search(name_text)) and not bool(_KANA_RE.search(all_text))
 
 
+_TITLE_JUNK_BRACKET_RE = re.compile(
+    r"\s*[\(\[【](?:official\s*(?:music\s*|lyric\s*|hd\s*)?(?:video|audio|mv|visualizer|clip|performance)"
+    r"|m/?v|lyrics?(?:\s*video)?|audio|hd|4k|hq|full\s*audio|lyric\s*video|color\s*coded[^)\]】]*)"
+    r"[\)\]】]",
+    re.IGNORECASE,
+)
+_TITLE_JUNK_TAIL_RE = re.compile(
+    r"\s*(?:\||//)\s*(?:official\s*(?:music\s*)?(?:video|audio|mv)|lyrics?|mv|visualizer).*$",
+    re.IGNORECASE,
+)
+_ARTIST_TOPIC_RE = re.compile(r"\s*-\s*topic\s*$", re.IGNORECASE)
+
+
+def sanitize_lyric_query(track_name: str, artist_name: str) -> tuple[str, str]:
+    """Chuẩn hóa tên bài & ca sĩ trước khi hỏi các API lời (loại bỏ rác YouTube như Official MV, Lyrics, - Topic)."""
+    t = (track_name or "").strip()
+    a = (artist_name or "").strip()
+
+    # Loại bỏ hậu tố "- Topic" thường gặp trên YouTube Music auto-generated channels
+    a = _ARTIST_TOPIC_RE.sub("", a).strip()
+
+    # Nếu tên bài có dạng "Artist - Song Title" và trùng tên ca sĩ ở đầu, bóc riêng phần tên bài
+    if " - " in t and a:
+        left, right = t.split(" - ", 1)
+        if _netease_norm(left) == _netease_norm(a) and right.strip():
+            t = right.strip()
+
+    t = _TITLE_JUNK_BRACKET_RE.sub("", t)
+    t = _TITLE_JUNK_TAIL_RE.sub("", t)
+    t = re.sub(r"\s+", " ", t).strip(" -|")
+    a = re.sub(r"\s+", " ", a).strip()
+    return (t or (track_name or "").strip()), a
+
+
 def fetch_lyrics_with_meta(
     track_name: str,
     artist_name: str,
@@ -960,49 +1261,97 @@ def fetch_lyrics_with_meta(
     video_id: str = "",
     album: str = "",
 ) -> tuple[str, str, bool]:
-    """Ưu tiên tuyệt đối lời Word-by-Word sẵn (Unison -> [KuGou cho bài tiếng Trung] -> LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> LRCLIB -> lrc.red -> BiniLyrics),
-    chỉ rơi về Line-by-Line (YouTube Music -> fallback từ các nguồn trên) khi không có Word-by-Word.
+    """Gọi SONG SONG tất cả nguồn Word-by-Word theo thứ tự ưu tiên:
+    Unison -> [KuGou cho bài tiếng Trung] -> LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> NetEase -> LRCLIB -> lrc.red -> BiniLyrics.
+    Trả về ngay khi nguồn ưu tiên cao nhất có Word-by-Word (không chờ các nguồn chậm hơn).
+    Chỉ rơi về Line-by-Line (YouTube Music -> LRC dự phòng) khi không có Word-by-Word.
     KuGou chỉ bật cho bài tiếng Trung để tránh làm hỏng dấu & chính tả tiếng Việt.
     Trả về (ttml_or_lrc, source, is_word).
     """
-    found_lrc = ""
-    source = ""
+    clean_track, clean_artist = sanitize_lyric_query(track_name, artist_name)
+    raw_track = (track_name or "").strip() or clean_track
+    raw_artist = (artist_name or "").strip() or clean_artist
 
-    # 1) Unison - ưu tiên #1 (cần video_id)
+    tasks: list[tuple[str, object]] = []
     if video_id and len(video_id) == 11:
-        txt, is_w = fetch_unison(track_name, artist_name, duration, video_id, album)
-        if txt and is_w:
-            return normalize_lyric_homoglyphs(txt), "Unison", True
-        if txt and not found_lrc:
-            found_lrc, source = txt, "Unison"
-
-    # 2) Các nguồn ưu tiên Word-by-Word chuẩn phòng thu
-    # Thứ tự: [KuGou] -> LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> LRCLIB -> lrc.red -> BiniLyrics
-    sources: list[tuple[str, object]] = []
-    if is_chinese_song(track_name, artist_name, album):
-        sources.append(("KuGou", fetch_kugou))
-    sources.extend([
-        ("LyricsPlus", fetch_lyricsplus),
-        ("BetterLyrics", lambda t, a, d: fetch_betterlyrics(t, a, d, album=album, video_id=video_id)),
-        ("BetterLyrics Potato", fetch_betterlyrics_potato),
-        ("LRCLIB", fetch_lrclib_only),
-        ("lrc.red", fetch_lrcred),
-        ("BiniLyrics", fetch_binilyrics),
+        tasks.append(("Unison", lambda: fetch_unison(clean_track, clean_artist, duration, video_id, album)))
+    if is_chinese_song(raw_track, raw_artist, album):
+        tasks.append(("KuGou", lambda: fetch_kugou(clean_track, clean_artist, duration)))
+    tasks.extend([
+        ("LyricsPlus", lambda: fetch_lyricsplus(clean_track, clean_artist, duration)),
+        ("BetterLyrics", lambda: fetch_betterlyrics(clean_track, clean_artist, duration, album=album, video_id=video_id)),
+        ("BetterLyrics Potato", lambda: fetch_betterlyrics_potato(clean_track, clean_artist, duration)),
+        ("NetEase", lambda: fetch_netease(clean_track, clean_artist, duration)),
+        ("LRCLIB", lambda: fetch_lrclib_only(clean_track, clean_artist, duration)),
+        ("lrc.red", lambda: fetch_lrcred(clean_track, clean_artist, duration)),
+        ("BiniLyrics", lambda: fetch_binilyrics(clean_track, clean_artist, duration)),
     ])
-    for name, fn in sources:
-        txt, is_w = fn(track_name, artist_name, duration)
+
+    def _safe_call(idx: int, name: str, fn) -> tuple[int, str, str, bool]:
+        try:
+            txt, is_w = fn()
+            return idx, name, (txt or ""), bool(is_w)
+        except Exception as exc:
+            logger.debug("[Lyrics:%s] fetch failed: %s", name, exc)
+            return idx, name, "", False
+
+    results: dict[int, tuple[str, str, bool]] = {}
+    first_word_at: float | None = None
+    deadline = time.monotonic() + 8.5
+    grace_sec = 2.0
+
+    executor = ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="lyrics")
+    try:
+        future_to_idx = {
+            executor.submit(_safe_call, idx, name, fn): idx
+            for idx, (name, fn) in enumerate(tasks)
+        }
+        pending = set(future_to_idx.keys())
+
+        while pending:
+            now = time.monotonic()
+            remaining = deadline - now
+            if first_word_at is not None:
+                remaining = min(remaining, (first_word_at + grace_sec) - now)
+            if remaining <= 0:
+                break
+
+            done, pending = futures_wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+            if not done:
+                break
+            for fut in done:
+                idx, name, txt, is_w = fut.result()
+                results[idx] = (name, txt, is_w)
+                if txt and is_w and first_word_at is None:
+                    first_word_at = time.monotonic()
+
+            # Nếu đã có bản Word-by-Word và mọi nguồn ưu tiên cao hơn nó đều đã xong -> trả về ngay!
+            best_word_idx = next(
+                (i for i in sorted(results) if results[i][1] and results[i][2]),
+                None,
+            )
+            if best_word_idx is not None and all(i in results for i in range(best_word_idx)):
+                name, txt, _ = results[best_word_idx]
+                return normalize_lyric_homoglyphs(txt), name, True
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    # Chọn bản Word-by-Word ưu tiên cao nhất trong các nguồn đã kịp trả về
+    for idx in sorted(results):
+        name, txt, is_w = results[idx]
         if txt and is_w:
             return normalize_lyric_homoglyphs(txt), name, True
-        if txt and not found_lrc:
-            found_lrc, source = txt, name
 
-    # 3) Lời Line-by-Line sẵn trực tiếp trên YouTube Music
-    ytm_lrc = fetch_ytmusic_timed_lyrics(track_name, artist_name, video_id=video_id)
+    # Lời Line-by-Line sẵn trực tiếp trên YouTube Music
+    ytm_lrc = fetch_ytmusic_timed_lyrics(clean_track, clean_artist, video_id=video_id)
     if ytm_lrc:
         return normalize_lyric_homoglyphs(ytm_lrc), "YouTube Music", False
 
-    if found_lrc:
-        return normalize_lyric_homoglyphs(found_lrc), source, False
+    # Dự phòng Line-by-Line LRC ưu tiên cao nhất từ các nguồn trên
+    for idx in sorted(results):
+        name, txt, _ = results[idx]
+        if txt:
+            return normalize_lyric_homoglyphs(txt), name, False
 
     return "", "", False
 

@@ -3,6 +3,7 @@ hoặc Legacy Credential (kaggle.json). Hoạt động như 'cây thứ 3' chuy�
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -14,6 +15,8 @@ from pathlib import Path
 import requests
 
 from server.config import BASE_DIR, CACHE_DIR, CLOUD_MODE
+
+logger = logging.getLogger(__name__)
 
 _KAGGLE_DIR = Path.home() / ".kaggle"
 _KAGGLE_TOKEN_PATH = _KAGGLE_DIR / "access_token"
@@ -302,7 +305,7 @@ def trigger_kaggle_gpu_run(reason: str = "manual") -> dict:
             _KAGGLE_CFG_PATH.write_text(json.dumps(cur_f, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
             pass
-        print(f"[KaggleRunner] Triggered GPU Commit ({reason}, auth={mode}): {pushed_url}", flush=True)
+        logger.info(f"[KaggleRunner] Triggered GPU Commit ({reason}, auth={mode}): {pushed_url}")
         return {
             "ok": True,
             "url": pushed_url,
@@ -333,5 +336,5 @@ def maybe_auto_trigger_kaggle(pending_count: int) -> dict | None:
     try:
         return trigger_kaggle_gpu_run(reason=f"auto_batch_{pending_count}")
     except Exception as exc:
-        print(f"[KaggleRunner AutoTrigger Warn]: {exc}", flush=True)
+        logger.warning(f"[KaggleRunner AutoTrigger Warn]: {exc}")
         return {"ok": False, "error": str(exc)}

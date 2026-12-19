@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import datetime
 import re
 import unicodedata
@@ -9,6 +11,7 @@ import requests
 import yt_dlp
 
 from server.config import CACHE_DIR, YDL_BASE_OPTS
+logger = logging.getLogger(__name__)
 
 _YTM_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
 _YTM_SONGS_PARAMS = "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="
@@ -72,7 +75,7 @@ def _search_youtube_instrumental_raw(query: str, limit: int = 8) -> list[dict]:
             info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
             entries = info.get("entries") or []
     except Exception as exc:
-        print(f"[YouTube Inst Search Warning]: {exc}", flush=True)
+        logger.warning(f"[YouTube Inst Search Warning]: {exc}")
         return []
 
     out: list[dict] = []
@@ -379,7 +382,7 @@ def search_ytmusic_songs(query: str, limit: int = 10, gl: str = "VN", timeout: f
             return []
         data = resp.json()
     except Exception as exc:
-        print(f"[YTMusic Search Warning]: {exc}")
+        logger.warning(f"[YTMusic Search Warning]: {exc}")
         return []
 
     results: list[dict] = []
@@ -450,7 +453,7 @@ def _ytdlp_audio_search(query: str, limit: int = 8) -> list[dict]:
             info = ydl.extract_info(f"ytsearch{fetch_count}:{search_q}", download=False)
             entries = (info or {}).get("entries") or []
     except Exception as exc:
-        print(f"[yt-dlp Audio Search Warning]: {exc}")
+        logger.warning(f"[yt-dlp Audio Search Warning]: {exc}")
         return []
 
     scored: list[tuple[int, dict]] = []
@@ -637,6 +640,6 @@ def fetch_explore_audio_tracks(category: str = "trending", limit: int = 16) -> l
                 if len(items) >= limit:
                     break
     except Exception as exc:
-        print(f"[Explore Audio Fallback Warning]: {exc}")
+        logger.warning(f"[Explore Audio Fallback Warning]: {exc}")
 
     return items

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import importlib.util
 import json
 import os
@@ -14,6 +16,7 @@ from pathlib import Path
 from server.cloud_sync import upload_song_async
 from server.config import BASE_DIR, CACHE_DIR
 from server.lyrics import preserve_original_lyrics
+logger = logging.getLogger(__name__)
 
 MODELS_CACHE_DIR = BASE_DIR / "models_cache"
 MODELS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -173,7 +176,7 @@ def run_auto_align_job(video_id: str, lyrics_override: str = "") -> None:
             "data": data,
         })
     except Exception as exc:
-        print(f"[AutoAlign Error] {video_id}: {exc}", flush=True)
+        logger.warning(f"[AutoAlign Error] {video_id}: {exc}")
         _set_align_status(video_id, {
             "status": "error",
             "message": str(exc),

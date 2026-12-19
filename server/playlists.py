@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import threading
 import time
@@ -10,6 +11,7 @@ from server.config import CACHE_DIR
 
 _LOCAL_PLAYLISTS_FILE = CACHE_DIR / ".playlists.json"
 _REMOTE_PLAYLISTS_PATH = "config/playlists.json"
+logger = logging.getLogger(__name__)
 _pl_lock = threading.Lock()
 
 
@@ -23,8 +25,8 @@ def _load_data() -> dict:
                     "history": d.get("history") if isinstance(d.get("history"), list) else [],
                     "updated_at": float(d.get("updated_at") or 0.0),
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("cannot read playlists file: %s", exc)
     return {"playlists": [], "history": [], "updated_at": 0.0}
 
 

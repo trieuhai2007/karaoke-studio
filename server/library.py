@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import hashlib
 import json
 import re
@@ -19,6 +21,7 @@ from server.config import AUDIO_EXTS, CACHE_DIR, THUMBS_DIR, JobCancelledError, 
 from server.lyrics import clean_song_title, fetch_lyrics_with_meta, is_ttml_content
 from server.separator import run_separation
 
+logger = logging.getLogger(__name__)
 
 def ensure_song_thumbnail(video_id: str, song_dir: Path, thumb_url: str = "") -> Path | None:
     """Đảm bảo ảnh bìa thumb.jpg nằm ngay trong thư mục bài hát (ưu tiên chuyển từ _thumbs nếu có)."""
@@ -238,7 +241,7 @@ def _ensure_reseparate_source(song_dir: Path, video_id: str) -> None:
                 normalize_audio_loudness(song_dir / "original.mp3")
                 return
         except Exception as exc:
-            print(f"[Reseparate Redownload Fallback] {video_id}: {exc}", flush=True)
+            logger.info(f"[Reseparate Redownload Fallback] {video_id}: {exc}")
 
     # 2. Fallback: ghép tạm instrumental.mp3 + vocals.mp3 bằng ffmpeg để làm nguồn tách lại
     inst = song_dir / "instrumental.mp3"
@@ -574,7 +577,7 @@ def recover_single_song_dir(song_dir: Path, prefer_engine: str = "", sync_cloud:
             ttml_content = align_song_lyrics_sync(song_dir, vid, lrc_content)
             aligned_now = True
         except Exception as align_err:
-            print(f"[Recover AutoAlign Warning] {vid}: {align_err}", flush=True)
+            logger.warning(f"[Recover AutoAlign Warning] {vid}: {align_err}")
     if aligned_now and lrc_content and not meta.get("original_lrc") and not meta.get("original_ttml"):
         meta["original_lrc"] = lrc_content
 
@@ -648,10 +651,10 @@ def reseparate_song_pipeline(video_id: str) -> None:
         upload_song_async(video_id, "reseparate")
         jobs_status[video_id] = {"status": "done", "message": "Tách beat hoàn tất!", "data": meta_data}
     except JobCancelledError:
-        print(f"[Reseparate Cancelled] {video_id}")
+        logger.info(f"[Reseparate Cancelled] {video_id}")
         jobs_status[video_id] = {"status": "cancelled", "message": "Đã hủy tác vụ tách beat."}
     except Exception as e:
-        print(f"[Reseparate Error] {video_id}: {e}")
+        logger.warning(f"[Reseparate Error] {video_id}: {e}")
         jobs_status[video_id] = {"status": "error", "message": str(e)}
     finally:
         cancelled_jobs.discard(video_id)

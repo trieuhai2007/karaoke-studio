@@ -1,0 +1,952 @@
+/* ============================================================================
+ * Karaoke Studio — Party Mode, Roulette, Audio Visualizer, Screensaver & Smart Autoplay
+ * Classic script (loaded after library.js & app.js, before i18n.js)
+ * ============================================================================ */
+
+// ================= 1. PARTY REACTIONS & CHEERS (GPU-SAFE) =================
+const PartyMode = (() => {
+  const MAX_PARTICLES = 14;
+  const MAX_CHEERS = 3;
+  let _lastReactMs = 0;
+  let _burstCount = 0;
+
+  function _getStage() {
+    return document.getElementById("reaction-stage");
+  }
+
+  function spawnReaction({ emoji = "❤️", text = "", sender = "" } = {}) {
+    const stage = _getStage();
+    if (!stage) return;
+    const cleanEmoji = String(emoji || "❤️").trim().slice(0, 8) || "❤️";
+    const cleanText = String(text || "").trim().slice(0, 48);
+    const cleanSender = String(sender || "").trim().slice(0, 24);
+
+    // Rate-limit burst to keep Smart TVs at 60fps
+    const now = performance.now();
+    if (now - _lastReactMs < 90) {
+      _burstCount += 1;
+      if (_burstCount > 3 && !cleanText) return;
+    } else {
+      _burstCount = 0;
+    }
+    _lastReactMs = now;
+
+    // 1. Floating emoji particles (1-3 per tap, fewer in liteMode)
+    const count = (typeof liteMode !== "undefined" && liteMode) ? 1 : (cleanText ? 2 : 3);
+    const existing = stage.querySelectorAll(".rx-particle");
+    if (existing.length + count > MAX_PARTICLES) {
+      const drop = existing.length + count - MAX_PARTICLES;
+      for (let i = 0; i < drop; i++) existing[i]?.remove();
+    }
+
+    for (let i = 0; i < count; i++) {
+      const p = document.createElement("span");
+      p.className = "rx-particle";
+      p.textContent = cleanEmoji;
+      // Keep particles mostly on left/right edges so center lyrics stay readable
+      const onLeft = Math.random() < 0.5;
+      const xPct = onLeft ? (4 + Math.random() * 20) : (76 + Math.random() * 20);
+      const driftPx = Math.round((Math.random() - 0.5) * 70);
+      const durMs = 2200 + Math.round(Math.random() * 900);
+      const delayMs = i * 95;
+      const scale = (0.85 + Math.random() * 0.55).toFixed(2);
+      p.style.left = `${xPct.toFixed(1)}%`;
+      p.style.setProperty("--rx-drift", `${driftPx}px`);
+      p.style.setProperty("--rx-scale", scale);
+      p.style.animationDuration = `${durMs}ms`;
+      p.style.animationDelay = `${delayMs}ms`;
+      p.addEventListener("animationend", () => p.remove(), { once: true });
+      stage.appendChild(p);
+    }
+
+    // 2. Floating cheer message pill (optional text from guest)
+    if (cleanText) {
+      const existingCheers = stage.querySelectorAll(".rx-cheer-pill");
+      if (existingCheers.length >= MAX_CHEERS) {
+        existingCheers[0]?.remove();
+      }
+      const pill = document.createElement("div");
+      pill.className = "rx-cheer-pill";
+      const lane = existingCheers.length % MAX_CHEERS;
+      pill.style.top = `${11 + lane * 8}%`;
+      const esc = typeof escapeHtml === "function" ? escapeHtml : (s) => s;
+      const senderHtml = cleanSender ? `<span class="rx-cheer-sender">${esc(cleanSender)}:</span> ` : "";
+      pill.innerHTML = `<span class="rx-cheer-emoji">${esc(cleanEmoji)}</span>${senderHtml}<span class="rx-cheer-txt">${esc(cleanText)}</span>`;
+      pill.addEventListener("animationend", () => pill.remove(), { once: true });
+      stage.appendChild(pill);
+    }
+  }
+
+  return { spawnReaction };
+})();
+window.PartyMode = PartyMode;
+
+let _guestReactCooldownUntil = 0;
+async function sendGuestReaction(emoji) {
+  const now = Date.now();
+  if (now < _guestReactCooldownUntil) return;
+  _guestReactCooldownUntil = now + 350;
+  if (typeof sendGuestCmd === "function") {
+    await sendGuestCmd("react", { emoji: emoji || "❤️", text: "" });
+  }
+}
+
+async function sendGuestCheerMessage() {
+  const inp = document.getElementById("guest-cheer-input");
+  const txt = (inp?.value || "").trim().slice(0, 48);
+  if (!txt) return;
+  if (inp) inp.value = "";
+  if (typeof sendGuestCmd === "function") {
+    await sendGuestCmd("react", { emoji: "🎉", text: txt });
+  }
+}
+
+// ================= 2. KARAOKE ROULETTE =================
+let _roulettePool = [];
+let _rouletteWinner = null;
+let _rouletteSpinning = false;
+let _rouletteCategory = "all";
+
+async function openRouletteModal() {
+  if (typeof closeMoreMenu === "function") closeMoreMenu();
+  const modal = document.getElementById("roulette-modal");
+  if (!modal) return;
+  modal.classList.add("open");
+
+  if (!libraryCache.length && typeof fetchLibraryCached === "function") {
+    try { libraryCache = await fetchLibraryCached(); } catch (_) {}
+  }
+  _renderRouletteFilters();
+  _rebuildRoulettePool();
+  _renderRouletteIdle();
+}
+
+function closeRouletteModal() {
+  document.getElementById("roulette-modal")?.classList.remove("open");
+}
+
+function _renderRouletteFilters() {
+  const bar = document.getElementById("roulette-cat-bar");
+  if (!bar) return;
+  const counts = { all: libraryCache.length, fav: 0, vi: 0, en: 0, kr: 0, jp: 0, cn: 0 };
+  for (const s of libraryCache) {
+    if (s.favorite) counts.fav++;
+    const c = s.category || "en";
+    if (counts[c] != null) counts[c]++;
+  }
+  const items = [
+    { id: "all", label: `🌐 Tất cả (${counts.all})` },
+    { id: "fav", label: `❤️ Yêu thích (${counts.fav})`, hideZero: true },
+    { id: "vi", label: `🇻🇳 V-Pop (${counts.vi})`, hideZero: true },
+    { id: "en", label: `🇺🇸 US-UK (${counts.en})`, hideZero: true },
+    { id: "kr", label: `🇰🇷 K-Pop (${counts.kr})`, hideZero: true },
+    { id: "jp", label: `🇯🇵 J-Pop (${counts.jp})`, hideZero: true },
+    { id: "cn", label: `🇨🇳 C-Pop (${counts.cn})`, hideZero: true },
+  ];
+  bar.innerHTML = "";
+  for (const it of items) {
+    if (it.hideZero && !counts[it.id]) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "playlist-tab" + (_rouletteCategory === it.id ? " active" : "");
+    btn.textContent = it.label;
+    btn.onclick = () => {
+      if (_rouletteSpinning) return;
+      _rouletteCategory = it.id;
+      _renderRouletteFilters();
+      _rebuildRoulettePool();
+      _renderRouletteIdle();
+    };
+    bar.appendChild(btn);
+  }
+}
+
+function _rebuildRoulettePool() {
+  if (_rouletteCategory === "fav") {
+    _roulettePool = libraryCache.filter(s => Boolean(s.favorite));
+  } else if (_rouletteCategory !== "all") {
+    _roulettePool = libraryCache.filter(s => (s.category || "en") === _rouletteCategory);
+  } else {
+    _roulettePool = libraryCache.slice();
+  }
+}
+
+function _renderRouletteIdle() {
+  const reel = document.getElementById("roulette-reel");
+  const acts = document.getElementById("roulette-winner-actions");
+  const spinBtn = document.getElementById("btn-roulette-spin");
+  if (acts) acts.style.display = "none";
+  _rouletteWinner = null;
+  if (spinBtn) {
+    spinBtn.disabled = _roulettePool.length === 0;
+    spinBtn.textContent = "🎰 Quay ngay!";
+  }
+  if (!reel) return;
+  reel.style.transition = "none";
+  reel.style.transform = "translate3d(0, 0, 0)";
+  if (!_roulettePool.length) {
+    reel.innerHTML = `<div class="roulette-slot"><div class="roulette-slot-info"><div class="roulette-slot-title">Chưa có bài nào trong mục này</div><div class="roulette-slot-artist">Hãy chọn danh mục khác hoặc thêm bài vào thư viện nhé!</div></div></div>`;
+    return;
+  }
+  const sample = _roulettePool[Math.floor(Math.random() * _roulettePool.length)];
+  reel.innerHTML = _rouletteSlotHtml(sample, "Sẵn sàng quay • " + _roulettePool.length + " bài");
+}
+
+function _rouletteSlotHtml(song, subtitleOverride = "") {
+  const esc = typeof escapeHtml === "function" ? escapeHtml : (s) => s;
+  const thumb = song.thumbnail || (song.video_id ? `/api/thumb/${song.video_id}` : "");
+  return `
+    <div class="roulette-slot">
+      ${thumb ? `<img class="roulette-slot-thumb" src="${esc(thumb)}" alt="" onerror="this.style.display='none'" />` : `<div class="roulette-slot-thumb roulette-slot-ph">🎵</div>`}
+      <div class="roulette-slot-info">
+        <div class="roulette-slot-title">${esc(song.title || song.video_id || "Bài hát")}</div>
+        <div class="roulette-slot-artist">${esc(subtitleOverride || song.artist || "")}</div>
+      </div>
+    </div>
+  `;
+}
+
+function spinRoulette() {
+  if (_rouletteSpinning || !_roulettePool.length) return;
+  const reel = document.getElementById("roulette-reel");
+  const spinBtn = document.getElementById("btn-roulette-spin");
+  const acts = document.getElementById("roulette-winner-actions");
+  if (!reel) return;
+
+  _rouletteSpinning = true;
+  if (acts) acts.style.display = "none";
+  if (spinBtn) {
+    spinBtn.disabled = true;
+    spinBtn.textContent = "🎲 Đang quay...";
+  }
+
+  // Avoid picking the exact currently playing song when pool > 1
+  const curId = (typeof currentSong !== "undefined" && currentSong?.video_id) ? currentSong.video_id : "";
+  const candidates = _roulettePool.length > 1
+    ? _roulettePool.filter(s => s.video_id !== curId)
+    : _roulettePool;
+  const winner = candidates[Math.floor(Math.random() * candidates.length)] || _roulettePool[0];
+  _rouletteWinner = winner;
+
+  // Build 18 slots ending on winner for smooth GPU translate3d deceleration
+  const totalSlots = 18;
+  const slotHeight = 84;
+  const slots = [];
+  for (let i = 0; i < totalSlots - 1; i++) {
+    slots.push(_roulettePool[Math.floor(Math.random() * _roulettePool.length)]);
+  }
+  slots.push(winner);
+
+  reel.style.transition = "none";
+  reel.style.transform = "translate3d(0, 0, 0)";
+  reel.innerHTML = slots.map(s => _rouletteSlotHtml(s)).join("");
+
+  // Force layout then trigger cubic-bezier deceleration
+  void reel.offsetHeight;
+  const targetY = -((totalSlots - 1) * slotHeight);
+  const durationMs = (typeof liteMode !== "undefined" && liteMode) ? 900 : 2100;
+  reel.style.transition = `transform ${durationMs}ms cubic-bezier(0.12, 0.88, 0.2, 1)`;
+  reel.style.transform = `translate3d(0, ${targetY}px, 0)`;
+
+  setTimeout(() => {
+    _rouletteSpinning = false;
+    if (spinBtn) {
+      spinBtn.disabled = false;
+      spinBtn.textContent = "🔄 Quay lại";
+    }
+    if (acts) acts.style.display = "flex";
+    PartyMode.spawnReaction({ emoji: "🎉" });
+  }, durationMs + 60);
+}
+
+async function roulettePlayNow() {
+  if (!_rouletteWinner) return;
+  const pick = _rouletteWinner;
+  closeRouletteModal();
+  try {
+    const stRes = await fetch(`/api/status/${encodeURIComponent(pick.video_id)}`);
+    const st = await stRes.json();
+    if (st.data && typeof loadSong === "function") {
+      loadSong(st.data);
+      if (typeof showToast === "function") showToast(`🎰 Roulette: đang phát "${st.data.title}"!`);
+      return;
+    }
+  } catch (_) {}
+  if (typeof enqueueSong === "function") {
+    enqueueSong({
+      video_id: pick.video_id,
+      url: `https://www.youtube.com/watch?v=${pick.video_id}`,
+      title: pick.title,
+      artist: pick.artist,
+      thumbnail: pick.thumbnail || "",
+    }, true);
+  }
+}
+
+async function rouletteAddQueue() {
+  if (!_rouletteWinner) return;
+  const pick = _rouletteWinner;
+  closeRouletteModal();
+  try {
+    const stRes = await fetch(`/api/status/${encodeURIComponent(pick.video_id)}`);
+    const st = await stRes.json();
+    if (typeof enqueueSong === "function") {
+      enqueueSong({
+        video_id: pick.video_id,
+        url: `https://www.youtube.com/watch?v=${pick.video_id}`,
+        title: pick.title,
+        artist: pick.artist,
+        thumbnail: pick.thumbnail || "",
+        data: st.data || null,
+      }, false);
+    }
+  } catch (_) {}
+}
+
+// ================= 3. AUDIO VISUALIZER (AMBIENT REACTIVE GLOW) =================
+const AudioViz = (() => {
+  let _enabled = true;
+  try {
+    const saved = localStorage.getItem("karaoke_viz_v1");
+    if (saved === "0") _enabled = false;
+  } catch (_) {}
+
+  let _smoothBass = 0;
+
+  function _syncButtonUI() {
+    const btn = document.getElementById("btn-visualizer");
+    if (!btn) return;
+    btn.classList.toggle("active", _enabled);
+    btn.textContent = `✨ Nền nhịp theo bass: ${_enabled ? "Bật" : "Tắt"}`;
+  }
+
+  function setEnabled(val) {
+    _enabled = Boolean(val);
+    try { localStorage.setItem("karaoke_viz_v1", _enabled ? "1" : "0"); } catch (_) {}
+    _syncButtonUI();
+    if (!_enabled) reset();
+  }
+
+  function toggle() {
+    setEnabled(!_enabled);
+    if (typeof showToast === "function") {
+      showToast(_enabled ? "✨ Đã bật Nền nhịp theo bass" : "✨ Đã tắt Nền nhịp theo bass");
+    }
+  }
+
+  function reset() {
+    _smoothBass = 0;
+    const aura = document.getElementById("bg-viz-aura");
+    if (aura) {
+      aura.style.opacity = "0";
+      aura.style.transform = "scale(1)";
+    }
+  }
+
+  function onAudioFrame(freqData) {
+    if (!_enabled || (typeof liteMode !== "undefined" && liteMode) || !freqData || typeof audio === "undefined" || audio.paused) {
+      if (_smoothBass > 0.005) reset();
+      return;
+    }
+
+    // Ambient Reactive Glow (bass bins 0..6)
+    let bassSum = 0;
+    const bassBins = Math.min(7, freqData.length);
+    for (let i = 0; i < bassBins; i++) bassSum += freqData[i];
+    const bassNorm = bassSum / (bassBins * 255);
+    _smoothBass = _smoothBass * 0.78 + bassNorm * 0.22;
+
+    const aura = document.getElementById("bg-viz-aura");
+    if (aura) {
+      const opacity = Math.min(0.85, 0.14 + _smoothBass * 0.72);
+      const scale = 1 + _smoothBass * 0.12;
+      aura.style.opacity = opacity.toFixed(3);
+      aura.style.transform = `scale(${scale.toFixed(4)})`;
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", _syncButtonUI);
+  return { onAudioFrame, toggle, setEnabled, reset };
+})();
+window.AudioViz = AudioViz;
+
+function toggleVisualizer() {
+  AudioViz.toggle();
+}
+
+// ================= 4. SCREENSAVER / AMBIENT IDLE MODE =================
+const Screensaver = (() => {
+  const IDLE_TIMEOUT_MS = 90000; // 90s idle when no song is playing
+  let _active = false;
+  let _idleTimer = null;
+  let _cycleTimer = null;
+  let _clockTimer = null;
+  let _slides = [];
+  let _slideIdx = 0;
+
+  function _canAutoActivate() {
+    if (_active) return false;
+    if (typeof activeGuestRoom !== "undefined" && activeGuestRoom) return false;
+    if (typeof currentSong !== "undefined" && currentSong) return false;
+    if (document.getElementById("pin-gate")?.classList.contains("open")) return false;
+    if (document.querySelector(".modal-backdrop.open")) return false;
+    if (document.getElementById("side-panel")?.classList.contains("open")) return false;
+    return true;
+  }
+
+  function _resetIdleTimer() {
+    clearTimeout(_idleTimer);
+    if (_active) return;
+    _idleTimer = setTimeout(() => {
+      if (_canAutoActivate()) open();
+    }, IDLE_TIMEOUT_MS);
+  }
+
+  function _updateClock() {
+    const el = document.getElementById("ss-clock");
+    if (!el) return;
+    const d = new Date();
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    el.textContent = `${hh}:${mm}`;
+  }
+
+  function _syncQrCard() {
+    const qrImg = document.getElementById("ss-qr-img");
+    const qrCode = document.getElementById("ss-qr-code");
+    const qrHint = document.getElementById("ss-qr-hint");
+    const qrOpenBtn = document.getElementById("ss-qr-open-btn");
+    const hasRoom = (typeof activeHostRoom !== "undefined" && activeHostRoom && activeHostRoom.code);
+    if (hasRoom) {
+      const joinUrl = `${location.origin}/?room=${encodeURIComponent(activeHostRoom.code)}`;
+      if (qrImg) {
+        qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=6&data=${encodeURIComponent(joinUrl)}`;
+        qrImg.style.display = "block";
+      }
+      if (qrCode) qrCode.textContent = `Phòng ${activeHostRoom.code}`;
+      if (qrHint) qrHint.textContent = "Quét mã QR trên điện thoại để chọn bài & cổ vũ";
+      if (qrOpenBtn) qrOpenBtn.style.display = "none";
+    } else {
+      if (qrImg) qrImg.style.display = "none";
+      if (qrCode) qrCode.textContent = "Phòng QR chưa bật";
+      if (qrHint) qrHint.textContent = "Bật phòng QR để khách quét điện thoại chọn bài";
+      if (qrOpenBtn) qrOpenBtn.style.display = "inline-flex";
+    }
+  }
+
+  function _renderSlide() {
+    const bg = document.getElementById("ss-backdrop");
+    const card = document.getElementById("ss-featured-card");
+    if (!_slides.length) {
+      if (card) card.style.display = "none";
+      return;
+    }
+    const song = _slides[_slideIdx % _slides.length];
+    _slideIdx = (_slideIdx + 1) % _slides.length;
+    const thumb = song.thumbnail || (song.video_id ? `/api/thumb/${song.video_id}` : "");
+    if (bg && thumb) {
+      bg.style.backgroundImage = `url('${thumb}')`;
+    }
+    if (card) {
+      card.style.display = "flex";
+      const esc = typeof escapeHtml === "function" ? escapeHtml : (s) => s;
+      card.innerHTML = `
+        ${thumb ? `<img class="ss-song-thumb" src="${esc(thumb)}" alt="" onerror="this.style.display='none'" />` : ""}
+        <div class="ss-song-meta">
+          <div class="ss-song-tag">✨ Gợi ý hát ngay</div>
+          <div class="ss-song-title">${esc(song.title || "")}</div>
+          <div class="ss-song-artist">${esc(song.artist || "")}</div>
+        </div>
+      `;
+      card.onclick = (e) => {
+        e.stopPropagation();
+        close();
+        if (typeof enqueueSong === "function") {
+          enqueueSong({
+            video_id: song.video_id,
+            url: `https://www.youtube.com/watch?v=${song.video_id}`,
+            title: song.title,
+            artist: song.artist,
+            thumbnail: thumb,
+          }, true);
+        }
+      };
+    }
+  }
+
+  async function open() {
+    if (_active) return;
+    if (typeof closeMoreMenu === "function") closeMoreMenu();
+    const overlay = document.getElementById("screensaver-overlay");
+    if (!overlay) return;
+    _active = true;
+    clearTimeout(_idleTimer);
+
+    if (!libraryCache.length && typeof fetchLibraryCached === "function") {
+      try { libraryCache = await fetchLibraryCached(); } catch (_) {}
+    }
+    // Pick up to 16 songs (prefer favorites / played songs)
+    const sorted = libraryCache.slice().sort((a, b) => {
+      const sa = (a.favorite ? 10 : 0) + (Number(a.play_count) || 0);
+      const sb = (b.favorite ? 10 : 0) + (Number(b.play_count) || 0);
+      return sb - sa;
+    });
+    _slides = sorted.slice(0, 16);
+    _slideIdx = _slides.length ? Math.floor(Math.random() * _slides.length) : 0;
+
+    _updateClock();
+    _syncQrCard();
+    _renderSlide();
+    overlay.classList.add("active");
+
+    _clockTimer = setInterval(_updateClock, 15000);
+    _cycleTimer = setInterval(() => {
+      _syncQrCard();
+      _renderSlide();
+    }, 9000);
+  }
+
+  function close() {
+    if (!_active) return;
+    _active = false;
+    clearInterval(_clockTimer);
+    clearInterval(_cycleTimer);
+    document.getElementById("screensaver-overlay")?.classList.remove("active");
+    _resetIdleTimer();
+  }
+
+  function onUserActivity() {
+    if (_active) {
+      close();
+    } else {
+      _resetIdleTimer();
+    }
+  }
+
+  function isActive() { return _active; }
+
+  // Bind lightweight passive listeners to reset idle timer
+  document.addEventListener("DOMContentLoaded", () => {
+    ["pointerdown", "keydown", "wheel"].forEach(ev => {
+      window.addEventListener(ev, () => {
+        if (!_active) _resetIdleTimer();
+      }, { passive: true });
+    });
+    _resetIdleTimer();
+  });
+
+  return { open, close, onUserActivity, isActive, syncQr: _syncQrCard };
+})();
+window.Screensaver = Screensaver;
+
+function openScreensaver() { Screensaver.open(); }
+function closeScreensaver() { Screensaver.close(); }
+
+// ================= 5. SMART AUTOPLAY =================
+const SmartAutoplay = (() => {
+  function _norm(s) {
+    return String(s || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .trim();
+  }
+
+  function _primaryArtist(artistStr) {
+    const n = _norm(artistStr);
+    if (!n) return "";
+    return n.split(/\s*(?:,|&|ft\.?|feat\.?|x|\/|\|)\s*/)[0].trim();
+  }
+
+  function pickNext(library, currentSongObj, recentIds) {
+    if (!Array.isArray(library) || !library.length) return null;
+    const recentSet = new Set(Array.isArray(recentIds) ? recentIds : []);
+    if (currentSongObj?.video_id) recentSet.add(currentSongObj.video_id);
+
+    let pool = library.filter(s => s && s.video_id && !recentSet.has(s.video_id));
+    if (!pool.length) pool = library.filter(s => s && s.video_id !== currentSongObj?.video_id);
+    if (!pool.length) pool = library;
+
+    if (!currentSongObj) {
+      return { song: pool[Math.floor(Math.random() * pool.length)], reason: "random" };
+    }
+
+    const curArtist = _primaryArtist(currentSongObj.artist);
+    const curCat = currentSongObj.category || "";
+
+    const scored = pool.map(song => {
+      let score = Math.random() * 2.4;
+      let reason = "vibe";
+      const sArtist = _primaryArtist(song.artist);
+      if (curArtist && sArtist && (sArtist === curArtist || sArtist.includes(curArtist) || curArtist.includes(sArtist))) {
+        score += 5.5;
+        reason = "artist";
+      }
+      if (curCat && (song.category || "") === curCat) {
+        score += 3.0;
+        if (reason !== "artist") reason = "category";
+      }
+      if (song.favorite) score += 1.5;
+      if (song.has_lyrics) score += 0.8;
+      return { song, score, reason };
+    });
+
+    scored.sort((a, b) => b.score - a.score);
+    const topK = scored.slice(0, Math.min(5, scored.length));
+    const chosen = topK[Math.floor(Math.random() * topK.length)];
+    return chosen || { song: pool[0], reason: "random" };
+  }
+
+  return { pickNext };
+})();
+window.SmartAutoplay = SmartAutoplay;
+
+// ================= 6. BIRTHDAY CELEBRATION FX =================
+const BirthdayFX = (() => {
+  const EMOJIS = ["🎂", "🎈", "🎁", "🥳", "🎉", "🕯️", "🧁", "🎊", "💖"];
+  const COLORS = ["#ff4d6d", "#ffd166", "#06d6a0", "#4cc9f0", "#f72585", "#fff3b0", "#c77dff"];
+  const MAX_EMOJIS = 12;
+
+  let _active = false;
+  let _rafId = 0;
+  let _emojiTimer = null;
+  let _pieces = [];
+  let _canvas = null;
+  let _ctx = null;
+  let _w = 0;
+  let _h = 0;
+  let _lastFrameMs = 0;
+  let _bannerVisible = false;
+  let _bannerForceHideAt = 0;
+
+  function _norm(s) {
+    return String(s || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .trim();
+  }
+
+  function isBirthdaySong(song) {
+    if (!song) return false;
+    const raw = String(song.title || "");
+    const n = _norm(raw);
+    if (!n) return false;
+    if (n.includes("khuc hat mung sinh nhat")) return true;
+    if (n.includes("mung sinh nhat")) return true;
+    if (n.includes("sinh nhat")) return true;
+    if (/\bhappy\s+birthday\b/.test(n) || /\bbirthday\b/.test(n)) return true;
+    if (raw.includes("생일") || raw.includes("誕生日") || raw.includes("生日快乐") || raw.includes("生日快樂")) {
+      return true;
+    }
+    return false;
+  }
+
+  function _resizeCanvas() {
+    if (!_canvas) _canvas = document.getElementById("bday-confetti-canvas");
+    if (!_canvas) return false;
+    if (!_ctx) _ctx = _canvas.getContext("2d");
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = window.innerWidth || 1280;
+    const h = window.innerHeight || 720;
+    if (w !== _w || h !== _h) {
+      _w = w;
+      _h = h;
+      _canvas.width = Math.round(w * dpr);
+      _canvas.height = Math.round(h * dpr);
+      _ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    return true;
+  }
+
+  function _makePiece(randomY = false) {
+    return {
+      x: Math.random() * (_w || window.innerWidth || 1280),
+      y: randomY ? Math.random() * (_h || window.innerHeight || 720) : (-12 - Math.random() * 80),
+      vx: (Math.random() - 0.5) * 0.9,
+      vy: 1.15 + Math.random() * 1.9,
+      size: 6 + Math.random() * 6,
+      aspect: 0.45 + Math.random() * 0.45,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 0.11,
+      wobble: Math.random() * Math.PI * 2,
+      wobbleSpeed: 0.03 + Math.random() * 0.04,
+      color: COLORS[Math.floor(Math.random() * COLORS.length)],
+    };
+  }
+
+  function _initConfetti() {
+    if (!_resizeCanvas()) return;
+    const count = (typeof liteMode !== "undefined" && liteMode) ? 22 : 48;
+    _pieces = [];
+    for (let i = 0; i < count; i++) _pieces.push(_makePiece(true));
+  }
+
+  function _setBanner(show) {
+    if (_bannerVisible === show) return;
+    _bannerVisible = show;
+    document.getElementById("bday-intro-banner")?.classList.toggle("visible", show);
+  }
+
+  function _shouldShowIntroBanner() {
+    if (!_active) return false;
+    const nowSec = (typeof audio !== "undefined" && !isNaN(audio.currentTime)) ? Number(audio.currentTime) : 0;
+    const tl = (typeof parsedVocalTimeline !== "undefined" && Array.isArray(parsedVocalTimeline))
+      ? parsedVocalTimeline : [];
+
+    // If synced lyrics exist: show during intro up to 0.5s before first word (clamped 4.5s..11s)
+    if (tl.length && tl[0].firstWordMs > 0) {
+      const firstWordSec = (tl[0].firstWordMs - (typeof syncOffsetMs === "number" ? syncOffsetMs : 0)) / 1000;
+      const endSec = Math.max(4.5, Math.min(11, firstWordSec - 0.5));
+      return nowSec < endSec;
+    }
+    // No synced lyrics yet: show for first 7 seconds of playback (or until force hide timer)
+    return nowSec < 7.5 && Date.now() < _bannerForceHideAt;
+  }
+
+  function _spawnSideEmoji() {
+    if (!_active) return;
+    if (typeof audio !== "undefined" && audio.paused) return;
+    const layer = document.getElementById("bday-emoji-layer");
+    if (!layer) return;
+
+    const existing = layer.querySelectorAll(".bday-emoji");
+    if (existing.length >= MAX_EMOJIS) existing[0]?.remove();
+
+    const sides = (typeof liteMode !== "undefined" && liteMode) ? [Math.random() < 0.5] : [true, false];
+    sides.forEach((onLeft, idx) => {
+      const el = document.createElement("span");
+      el.className = "bday-emoji";
+      el.textContent = EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
+      const xPct = onLeft ? (2.5 + Math.random() * 14.5) : (83 + Math.random() * 14.5);
+      const driftPx = Math.round((Math.random() - 0.5) * 44);
+      const durMs = 4200 + Math.round(Math.random() * 2000);
+      const scale = (0.85 + Math.random() * 0.55).toFixed(2);
+      el.style.left = `${xPct.toFixed(1)}%`;
+      el.style.setProperty("--bd-drift", `${driftPx}px`);
+      el.style.setProperty("--bd-scale", scale);
+      el.style.animationDuration = `${durMs}ms`;
+      el.style.animationDelay = `${idx * 260}ms`;
+      el.addEventListener("animationend", () => el.remove(), { once: true });
+      layer.appendChild(el);
+    });
+  }
+
+  function _tick(now) {
+    if (!_active) return;
+    _rafId = requestAnimationFrame(_tick);
+
+    // Throttle to ~30fps on liteMode, ~50fps normal for smooth low-CPU TV playback
+    const minDelta = (typeof liteMode !== "undefined" && liteMode) ? 34 : 20;
+    if (now - _lastFrameMs < minDelta) return;
+    const dt = Math.min(2.2, (now - (_lastFrameMs || now)) / 16.67);
+    _lastFrameMs = now;
+
+    _setBanner(_shouldShowIntroBanner());
+
+    if (!_resizeCanvas()) return;
+    const paused = (typeof audio !== "undefined" && audio.paused);
+    _ctx.clearRect(0, 0, _w, _h);
+    if (paused) return;
+
+    _ctx.globalAlpha = 0.78;
+    for (let i = 0; i < _pieces.length; i++) {
+      const p = _pieces[i];
+      p.wobble += p.wobbleSpeed * dt;
+      p.x += (p.vx + Math.sin(p.wobble) * 0.65) * dt;
+      p.y += p.vy * dt;
+      p.angle += p.spin * dt;
+
+      if (p.y > _h + 18) {
+        _pieces[i] = _makePiece(false);
+        continue;
+      }
+      if (p.x < -20) p.x = _w + 15;
+      else if (p.x > _w + 20) p.x = -15;
+
+      const flip = Math.cos(p.wobble * 1.4);
+      _ctx.save();
+      _ctx.translate(p.x, p.y);
+      _ctx.rotate(p.angle);
+      _ctx.fillStyle = p.color;
+      _ctx.fillRect(-p.size / 2, -(p.size * p.aspect * flip) / 2, p.size, Math.max(1.5, Math.abs(p.size * p.aspect * flip)));
+      _ctx.restore();
+    }
+  }
+
+  function start() {
+    if (_active) stop();
+    const stage = document.getElementById("birthday-stage");
+    if (!stage) return;
+    _active = true;
+    _bannerForceHideAt = Date.now() + 9000;
+    stage.classList.add("active");
+    _initConfetti();
+    _setBanner(true);
+    _spawnSideEmoji();
+    _emojiTimer = setInterval(_spawnSideEmoji, (typeof liteMode !== "undefined" && liteMode) ? 2200 : 1450);
+    _lastFrameMs = 0;
+    _rafId = requestAnimationFrame(_tick);
+  }
+
+  function stop() {
+    _active = false;
+    if (_rafId) {
+      cancelAnimationFrame(_rafId);
+      _rafId = 0;
+    }
+    clearInterval(_emojiTimer);
+    _emojiTimer = null;
+    _setBanner(false);
+    const stage = document.getElementById("birthday-stage");
+    if (stage) stage.classList.remove("active");
+    if (_ctx && _w && _h) _ctx.clearRect(0, 0, _w, _h);
+    const layer = document.getElementById("bday-emoji-layer");
+    if (layer) layer.innerHTML = "";
+    _pieces = [];
+  }
+
+  function onSongLoaded(song) {
+    if (isBirthdaySong(song)) {
+      start();
+    } else {
+      stop();
+    }
+  }
+
+  return { onSongLoaded, start, stop, isBirthdaySong };
+})();
+window.BirthdayFX = BirthdayFX;
+
+// ================= 7. UX HELPERS (2-TAB MENU, CLEAR INPUTS, LIB TOOLS, NP FAV, REPLAY, GUEST REMOTE) =================
+function switchMoreMenuTab(tab, ev) {
+  if (ev) ev.stopPropagation();
+  const isSys = tab === "sys";
+  document.getElementById("mtab-sing")?.classList.toggle("active", !isSys);
+  document.getElementById("mtab-sys")?.classList.toggle("active", isSys);
+  const pSing = document.getElementById("mpane-sing");
+  const pSys = document.getElementById("mpane-sys");
+  if (pSing) pSing.style.display = isSys ? "none" : "flex";
+  if (pSys) pSys.style.display = isSys ? "flex" : "none";
+}
+
+function syncClearBtn(inputId, btnId) {
+  const inp = document.getElementById(inputId);
+  const btn = document.getElementById(btnId);
+  if (!btn) return;
+  btn.classList.toggle("visible", Boolean(inp && inp.value.length > 0));
+}
+
+function clearSearchInput(inputId, btnId) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  inp.value = "";
+  syncClearBtn(inputId, btnId);
+  inp.focus();
+  const panel = document.getElementById("search-results-panel");
+  if (panel && inputId === "query-input") panel.classList.remove("open");
+}
+
+function clearLibraryFilter() {
+  const inp = document.getElementById("library-filter-input");
+  if (!inp) return;
+  inp.value = "";
+  syncClearBtn("library-filter-input", "btn-clear-lib-filter");
+  inp.focus();
+  if (typeof onLibraryFilterInput === "function") onLibraryFilterInput();
+}
+
+function toggleLibraryTools() {
+  const bar = document.getElementById("library-toolbar");
+  const btn = document.getElementById("btn-lib-tools-toggle");
+  if (!bar) return;
+  const open = bar.style.display === "none" || !bar.style.display;
+  bar.style.display = open ? "flex" : "none";
+  if (btn) {
+    btn.classList.toggle("active", open);
+    btn.textContent = open ? "🛠 Công cụ ▴" : "🛠 Công cụ ▾";
+  }
+}
+
+function syncNowPlayingFavBtn() {
+  const btn = document.getElementById("btn-np-fav");
+  if (!btn) return;
+  const vid = (typeof currentSong !== "undefined" && currentSong?.video_id) ? currentSong.video_id : "";
+  if (!vid) {
+    btn.style.display = "none";
+    return;
+  }
+  btn.style.display = "inline-flex";
+  const inLib = (typeof libraryCache !== "undefined" && Array.isArray(libraryCache))
+    ? libraryCache.find(s => s.video_id === vid) : null;
+  const isFav = Boolean(inLib ? inLib.favorite : currentSong?.favorite);
+  btn.textContent = isFav ? "❤️" : "🤍";
+  btn.classList.toggle("is-fav", isFav);
+}
+window.syncNowPlayingFavBtn = syncNowPlayingFavBtn;
+
+async function toggleCurrentSongFavorite() {
+  const vid = (typeof currentSong !== "undefined" && currentSong?.video_id) ? currentSong.video_id : "";
+  if (!vid || typeof toggleFavoriteSong !== "function") return;
+  await toggleFavoriteSong(vid);
+  const inLib = (typeof libraryCache !== "undefined" && Array.isArray(libraryCache))
+    ? libraryCache.find(s => s.video_id === vid) : null;
+  if (currentSong && inLib) currentSong.favorite = Boolean(inLib.favorite);
+  syncNowPlayingFavBtn();
+}
+
+function replayCurrentSong() {
+  if (typeof currentSong === "undefined" || !currentSong) {
+    if (typeof showToast === "function") showToast("Chưa có bài nào đang phát.");
+    return;
+  }
+  try {
+    audio.currentTime = 0;
+    if (typeof vocalAudio !== "undefined" && vocalAudio && vocalAudio.src) {
+      vocalAudio.currentTime = 0;
+    }
+    if (audio.paused && typeof togglePlay === "function") {
+      togglePlay();
+    }
+    if (typeof showToast === "function") showToast("⟲ Hát lại từ đầu!");
+  } catch (_) {}
+}
+
+let _guestControlsCollapsed = false;
+function toggleGuestControlsCollapse() {
+  _guestControlsCollapsed = !_guestControlsCollapsed;
+  const box = document.getElementById("guest-controls-collapsible");
+  const btn = document.getElementById("btn-guest-controls-toggle");
+  if (box) box.style.display = _guestControlsCollapsed ? "none" : "block";
+  if (btn) btn.textContent = _guestControlsCollapsed ? "🎛 Điều khiển ▾" : "🎛 Điều khiển ▴";
+}
+
+function syncGuestNameBanner() {
+  const banner = document.getElementById("guest-name-banner");
+  if (!banner) return;
+  const name = (typeof activeGuestRoom !== "undefined" && activeGuestRoom?.name) ? activeGuestRoom.name : "Khách";
+  let dismissed = false;
+  try { dismissed = sessionStorage.getItem("ks_guest_name_dismissed") === "1"; } catch (_) {}
+  banner.style.display = (!dismissed && (!name || name === "Khách")) ? "block" : "none";
+}
+window.syncGuestNameBanner = syncGuestNameBanner;
+
+function applyGuestBannerName() {
+  const bIn = document.getElementById("guest-name-banner-input");
+  const v = (bIn?.value || "").trim().slice(0, 20);
+  if (!v) return;
+  const nIn = document.getElementById("guest-name-input");
+  if (nIn) nIn.value = v;
+  if (typeof saveGuestName === "function") saveGuestName();
+  const banner = document.getElementById("guest-name-banner");
+  if (banner) banner.style.display = "none";
+  if (typeof showToast === "function") showToast(`👋 Xin chào ${v}! Tên của bạn sẽ hiện trên TV khi chọn bài.`);
+}
+
+function dismissGuestNameBanner() {
+  try { sessionStorage.setItem("ks_guest_name_dismissed", "1"); } catch (_) {}
+  const banner = document.getElementById("guest-name-banner");
+  if (banner) banner.style.display = "none";
+}

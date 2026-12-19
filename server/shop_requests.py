@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import json
 import threading
 import time
@@ -19,6 +21,8 @@ from server.cloud_sync import (
 from server.config import CACHE_DIR, CLOUD_MODE, DISCORD_WEBHOOK_URL, jobs_status
 from server.lyrics import preserve_original_lyrics
 from server.separator import load_sep_config
+
+logger = logging.getLogger(__name__)
 
 _REMOTE_REQUESTS_PATH = "requests/align_requests.json"
 _LOCAL_REQUESTS_FILE = CACHE_DIR / ".align_requests.json"
@@ -217,13 +221,13 @@ def send_discord_notification(
                 timeout=8,
             )
             if resp.status_code in (200, 204):
-                print(f"[Discord Webhook OK] {kind}:{video_id} (HTTP {resp.status_code})", flush=True)
+                logger.info(f"[Discord Webhook OK] {kind}:{video_id} (HTTP {resp.status_code})")
                 return True, f"HTTP {resp.status_code}"
             err_msg = f"Discord trả HTTP {resp.status_code}: {resp.text[:160]}"
-            print(f"[Discord Webhook Error] {err_msg}", flush=True)
+            logger.warning(f"[Discord Webhook Error] {err_msg}")
             return False, err_msg
         except Exception as exc:
-            print(f"[Discord Webhook Warning]: {exc}", flush=True)
+            logger.warning(f"[Discord Webhook Warning]: {exc}")
             return False, str(exc)
 
     if blocking:
@@ -353,7 +357,7 @@ def _process_requests_worker(target_video_id: str = "") -> None:
                 if req_kind == "song"
                 else f"✨ ({idx}/{len(targets)}) Đang căn lời từng chữ cho '{title}'..."
             )
-            print(f"[ShopAutopilot] Processing ({idx}/{len(targets)}) {req_kind}:{vid} ({title})...", flush=True)
+            logger.info(f"[ShopAutopilot] Processing ({idx}/{len(targets)}) {req_kind}:{vid} ({title})...")
 
             try:
                 song_dir = CACHE_DIR / vid
@@ -413,9 +417,9 @@ def _process_requests_worker(target_video_id: str = "") -> None:
                 send_discord_notification(title, artist, vid, completed=True, blocking=True, kind=req_kind, url=url)
                 _processing_state["last_finished_title"] = title
                 _processing_state["last_finished_at"] = round(time.time(), 3)
-                print(f"[ShopAutopilot] Done {req_kind}:{vid} ({title})!", flush=True)
+                logger.info(f"[ShopAutopilot] Done {req_kind}:{vid} ({title})!")
             except Exception as exc:
-                print(f"[ShopAutopilot Error] {req_kind}:{vid}: {exc}", flush=True)
+                logger.warning(f"[ShopAutopilot Error] {req_kind}:{vid}: {exc}")
                 with _req_lock:
                     cur_items = _load_local_requests()
                     for item in cur_items:
@@ -462,7 +466,7 @@ def start_shop_autopilot_loop() -> None:
                     if has_pending:
                         _process_requests_worker("")
             except Exception as exc:
-                print(f"[ShopAutopilot Loop Warning]: {exc}", flush=True)
+                logger.warning(f"[ShopAutopilot Loop Warning]: {exc}")
             time.sleep(15)
 
     threading.Thread(target=_loop, daemon=True).start()

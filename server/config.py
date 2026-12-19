@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import re
 import threading
 from pathlib import Path
 from dotenv import load_dotenv
+
+from server.jobs import JobStore
+
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 
@@ -34,12 +39,18 @@ if _COOKIES_B64:
             runtime_cookie.write_text(decoded_cookies, encoding="utf-8")
             COOKIE_FILE = runtime_cookie
     except Exception as _ce:
-        print(f"[Cookies B64 Warning]: {_ce}", flush=True)
+        logger.warning("[Cookies B64 Warning]: %s", _ce)
 
 MVSEP_API_KEY = os.getenv("MVSEP_API_KEY", "").strip()
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 HF_DATASET_REPO = os.getenv("HF_DATASET_REPO", "").strip()
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+KEEP_ALIVE_URL = os.getenv("KEEP_ALIVE_URL", "").strip()
+try:
+    KEEP_ALIVE_INTERVAL_SEC = int(os.getenv("KEEP_ALIVE_INTERVAL_SEC", "600") or 600)
+except ValueError:
+    logger.warning("Invalid KEEP_ALIVE_INTERVAL_SEC; using 600 seconds")
+    KEEP_ALIVE_INTERVAL_SEC = 600
 
 YDL_BASE_OPTS: dict = {
     "quiet": True,
@@ -85,7 +96,7 @@ AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".webm", ".opus"}
 
 local_lock = threading.Lock()
 mvsep_lock = threading.Lock()
-jobs_status: dict[str, dict] = {}
+jobs_status: dict[str, dict] = JobStore(CACHE_DIR / ".jobs_status.json")
 cancelled_jobs: set[str] = set()
 
 

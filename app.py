@@ -11,6 +11,11 @@ import threading
 import time
 from pathlib import Path
 
+from server.logging_setup import get_logger, setup_logging
+
+setup_logging()
+log = get_logger("app")
+
 import requests
 import yt_dlp
 from fastapi import (
@@ -75,6 +80,8 @@ from server.config import (
     BASE_DIR,
     CACHE_DIR,
     CLOUD_MODE,
+    KEEP_ALIVE_INTERVAL_SEC,
+    KEEP_ALIVE_URL,
     JobCancelledError,
     STATIC_DIR,
     THUMBS_DIR,
@@ -104,6 +111,7 @@ from server.library import (
 from server.library_index import (
     get_library_payload,
     get_library_search_entries,
+    query_library_payload,
     warm_library_index_async,
 )
 from server.lyrics import (
@@ -248,10 +256,38 @@ def _on_startup_cloud_sync():
     warm_library_index_async()
     start_periodic_cloud_sync_loop(interval_sec=120)
     start_shop_autopilot_loop()
+    _start_keep_alive_loop()
+    _prewarm_recent_audio_async()
 
 
 _vocal_prewarm_lock = threading.Lock()
 _vocal_prewarm_inflight: set[str] = set()
+_cache_fetch_lock = threading.Lock()
+_cache_fetch_stats: dict = {"count": 0, "total_ms": 0.0, "last_ms": None, "last_file": ""}
+_recent_prewarm_started = False
+
+
+def _start_keep_alive_loop() -> None:
+    """Optional keep-alive ping for Render free web services (needs a public URL)."""
+    if not CLOUD_MODE:
+        return
+    target = KEEP_ALIVE_URL or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    if not target:
+        return
+    url = target.rstrip("/") + "/api/healthz"
+    interval = max(60, int(KEEP_ALIVE_INTERVAL_SEC or 600))
+
+    def _loop() -> None:
+        while True:
+            time.sleep(interval)
+            try:
+                with requests.get(url, timeout=15):
+                    pass
+            except Exception as exc:
+                log.debug("keep-alive ping failed: %s", exc)
+
+    threading.Thread(target=_loop, daemon=True, name="keep-alive").start()
+    log.info("keep-alive loop started: %s every %ds", url, interval)
 
 
 def _prewarm_guide_track_async(vid: str) -> None:
@@ -289,15 +325,55 @@ def _prewarm_guide_track_async(vid: str) -> None:
     threading.Thread(target=_worker, daemon=True, name=f"prewarm-{vid}").start()
 
 
+def _prewarm_recent_audio_async(delay_sec: float = 15.0) -> None:
+    """On cloud startup, fetch audio for the last played song so the next play can start faster."""
+    global _recent_prewarm_started
+    if _recent_prewarm_started or not CLOUD_MODE:
+        return
+    _recent_prewarm_started = True
+
+    def _worker() -> None:
+        try:
+            from server.cloud_sync import is_cloud_sync_enabled
+            if not is_cloud_sync_enabled():
+                return
+            time.sleep(max(0.0, float(delay_sec)))
+            history = get_playlists_and_history().get("history") or []
+            for entry in history:
+                vid = str(entry.get("video_id") or "")
+                if not vid:
+                    continue
+                started = time.monotonic()
+                ensure_song_audio_local(vid, include_vocals=False)
+                if not (CACHE_DIR / vid / "meta.json").exists():
+                    continue
+                _prewarm_guide_track_async(vid)
+                log.info(
+                    "recent audio prewarm: %s elapsed_ms=%d",
+                    vid,
+                    int((time.monotonic() - started) * 1000),
+                )
+                break
+        except Exception as exc:
+            log.debug("recent audio prewarm failed: %s", exc)
+
+    threading.Thread(target=_worker, daemon=True, name="prewarm-recent").start()
+
+
 @app.get("/cache/{video_id}/{filename}")
 def serve_cached_song_file(video_id: str, filename: str):
     """Phục vụ file audio/ảnh của bài hát kèm tự tải theo yêu cầu (Lazy Sync) từ HF Private Dataset."""
+    started = time.monotonic()
     vid = _require_safe_id(video_id)
     safe_name = Path(filename).name
     if safe_name != filename or safe_name.startswith("."):
         raise HTTPException(status_code=400, detail="Tên file không hợp lệ.")
     target = CACHE_DIR / vid / safe_name
-    if not target.exists():
+    needed_fetch = not target.exists()
+    if needed_fetch and safe_name == "instrumental.mp3":
+        # Start fetching the guide track now, in parallel with the instrumental download.
+        _prewarm_guide_track_async(vid)
+    if needed_fetch:
         fetched = ensure_song_file_local(vid, safe_name)
         if fetched and fetched.exists():
             target = fetched
@@ -305,6 +381,15 @@ def serve_cached_song_file(video_id: str, filename: str):
         raise HTTPException(status_code=404, detail="Không tìm thấy file trong cache.")
     if safe_name == "instrumental.mp3":
         _prewarm_guide_track_async(vid)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if needed_fetch:
+        with _cache_fetch_lock:
+            _cache_fetch_stats["count"] = int(_cache_fetch_stats.get("count") or 0) + 1
+            _cache_fetch_stats["total_ms"] = round(float(_cache_fetch_stats.get("total_ms") or 0.0) + elapsed_ms, 1)
+            _cache_fetch_stats["last_ms"] = elapsed_ms
+            _cache_fetch_stats["last_file"] = f"{vid}/{safe_name}"
+    if needed_fetch or elapsed_ms >= 300:
+        log.info("[Cache] %s/%s fetched=%s elapsed_ms=%d", vid, safe_name, needed_fetch, elapsed_ms)
     return FileResponse(
         str(target),
         headers={"Cache-Control": "private, max-age=604800"},
@@ -501,7 +586,7 @@ def _ensure_downloaded_and_normalized(
                 raise
             except Exception as dl_err:
                 last_dl_err = dl_err
-                print(f"[yt-dlp Attempt {idx + 1} Failed] {video_id}: {dl_err}", flush=True)
+                log.warning(f"[yt-dlp Attempt {idx + 1} Failed] {video_id}: {dl_err}")
                 if idx == len(ydl_attempts) - 1:
                     raise
 
@@ -544,9 +629,9 @@ def prefetch_song_task(video_id: str, url: str, custom_title: str, custom_artist
         if (song_dir / "meta.json").exists():
             return
         _ensure_downloaded_and_normalized(video_id, url, custom_title, custom_artist, update_status=False)
-        print(f"[Prefetch Ready] {video_id}", flush=True)
+        log.info(f"[Prefetch Ready] {video_id}")
     except Exception as exc:
-        print(f"[Prefetch Warning] {video_id}: {exc}", flush=True)
+        log.warning(f"[Prefetch Warning] {video_id}: {exc}")
 
 
 def _try_download_official_instrumental(
@@ -559,7 +644,7 @@ def _try_download_official_instrumental(
     """Tìm Official Instrumental trên cả YouTube & YT Music, tải thử rồi KIỂM CHỨNG ÂM HỌC + tự căn lệch nhịp với bản gốc.
     Tự động bỏ qua nhạc Việt (luôn tách beat bằng AI cho chuẩn)."""
     if is_vietnamese_song(title, artist):
-        print(f"[Official Inst Skip - Nhạc Việt] {video_id}: {title} - {artist}", flush=True)
+        log.warning(f"[Official Inst Skip - Nhạc Việt] {video_id}: {title} - {artist}")
         return None
 
     orig_path = song_dir / "original.mp3"
@@ -613,7 +698,7 @@ def _try_download_official_instrumental(
                 except JobCancelledError:
                     raise
                 except Exception as dl_err:
-                    print(f"[Official Inst DL Retry] {cand.get('video_id')}: {dl_err}", flush=True)
+                    log.warning(f"[Official Inst DL Retry] {cand.get('video_id')}: {dl_err}")
             if not dl_ok:
                 continue
 
@@ -627,23 +712,23 @@ def _try_download_official_instrumental(
                 "message": "🔬 Đang đối chiếu sóng âm & căn khớp nhịp với bản gốc...",
             }
             ver = verify_and_align_instrumental(orig_path, cand_mp3)
-            print(f"[Official Inst Verify] {video_id} vs {cand.get('video_id')}: {ver}", flush=True)
+            log.info(f"[Official Inst Verify] {video_id} vs {cand.get('video_id')}: {ver}")
 
             if ver.get("matched"):
                 cand_mp3.replace(inst_out)
                 normalize_audio_loudness(inst_out)
                 cand["verify"] = ver
-                print(f"[Official Inst ACCEPTED] {video_id} -> {cand['video_id']} ({cand.get('title')})", flush=True)
+                log.info(f"[Official Inst ACCEPTED] {video_id} -> {cand['video_id']} ({cand.get('title')})")
                 return cand
             else:
                 cand_mp3.unlink(missing_ok=True)
-                print(f"[Official Inst REJECTED - Không khớp bản gốc] {cand.get('video_id')}", flush=True)
+                log.warning(f"[Official Inst REJECTED - Không khớp bản gốc] {cand.get('video_id')}")
     except JobCancelledError:
         cand_mp3.unlink(missing_ok=True)
         raise
     except Exception as exc:
         cand_mp3.unlink(missing_ok=True)
-        print(f"[Official Inst Skip] {video_id}: {exc}", flush=True)
+        log.warning(f"[Official Inst Skip] {video_id}: {exc}")
     finally:
         cand_mp3.unlink(missing_ok=True)
     return None
@@ -688,7 +773,7 @@ def process_song_pipeline(
             try:
                 lrc_content, _, is_word_lrc = lyrics_future.result(timeout=20)
             except Exception as _le:
-                print(f"[Parallel Lyrics Warning]: {_le}", flush=True)
+                log.warning(f"[Parallel Lyrics Warning]: {_le}")
                 lrc_content = ""
 
         check_cancelled(video_id)
@@ -720,7 +805,7 @@ def process_song_pipeline(
                 }
                 ttml_aligned = align_song_lyrics_sync(song_dir, video_id, lrc_only)
             except Exception as align_err:
-                print(f"[AutoAlign Pipeline Warning] {video_id}: {align_err}", flush=True)
+                log.warning(f"[AutoAlign Pipeline Warning] {video_id}: {align_err}")
 
         # Final TTML: prefer original TTML from source, fallback to auto-aligned
         final_ttml = ttml_content or ttml_aligned
@@ -755,12 +840,12 @@ def process_song_pipeline(
         jobs_status[video_id] = {"status": "done", "message": "Hoàn tất!", "data": meta_data}
 
     except JobCancelledError:
-        print(f"[Pipeline Cancelled]: {video_id}")
+        log.info(f"[Pipeline Cancelled]: {video_id}")
         jobs_status[video_id] = {"status": "cancelled", "message": "Đã hủy tác vụ."}
         if not meta_file.exists():
             shutil.rmtree(song_dir, ignore_errors=True)
     except Exception as e:
-        print(f"[Pipeline Error]: {e}")
+        log.warning(f"[Pipeline Error]: {e}")
         if CLOUD_MODE:
             # Trên bản Web: nếu tải/tách MVSEP lỗi -> tự động đẩy sang yêu cầu PC Host (Chủ shop) xử lý!
             auto_sent = False
@@ -775,7 +860,7 @@ def process_song_pipeline(
                 )
                 auto_sent = True
             except Exception as _sre:
-                print(f"[Cloud Auto-Shop Fallback Err]: {_sre}", flush=True)
+                log.info(f"[Cloud Auto-Shop Fallback Err]: {_sre}")
             msg = (
                 "☁️ Cloud không tách được bài này → Đã tự động gửi yêu cầu sang PC Chủ Shop xử lý hộ!"
                 if auto_sent
@@ -976,7 +1061,7 @@ def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1
         e = online_box["error"]
         if not local_hits:
             raise HTTPException(status_code=500, detail=f"Lỗi tìm kiếm: {e}")
-        print(f"[Online Search Warning]: {e}")
+        log.warning(f"[Online Search Warning]: {e}")
 
     existing_ids = snapshot["existing_ids"]
     title_to_vid = snapshot["title_to_vid"]
@@ -1239,7 +1324,7 @@ def prepare_client_separation(req: ProcessRequest):
             try:
                 lrc_content, _, is_word_lrc = lyrics_future.result(timeout=20)
             except Exception as _le:
-                print(f"[ClientPrep Lyrics Warning]: {_le}", flush=True)
+                log.warning(f"[ClientPrep Lyrics Warning]: {_le}")
                 lrc_content = ""
 
         check_cancelled(vid)
@@ -1256,7 +1341,7 @@ def prepare_client_separation(req: ProcessRequest):
                 try:
                     ttml_aligned = align_song_lyrics_sync(song_dir, vid, lrc_content)
                 except Exception as align_err:
-                    print(f"[ClientPrep AutoAlign Warning] {vid}: {align_err}", flush=True)
+                    log.warning(f"[ClientPrep AutoAlign Warning] {vid}: {align_err}")
 
             compress_song_dir_audio(song_dir)
             meta_data = {
@@ -1397,7 +1482,7 @@ async def complete_client_separation(
         try:
             ttml_aligned = align_song_lyrics_sync(song_dir, vid, lrc_content)
         except Exception as align_err:
-            print(f"[ClientComplete AutoAlign Warning] {vid}: {align_err}", flush=True)
+            log.warning(f"[ClientComplete AutoAlign Warning] {vid}: {align_err}")
 
     cleanup_redundant_original(song_dir)
     meta_data = {
@@ -1439,8 +1524,21 @@ def _detect_song_category(title: str, artist: str, lrc_sample: str = "", saved_c
 
 
 @app.get("/api/library")
-def list_cached_songs():
-    return get_library_payload()
+def list_cached_songs(
+    offset: int = Query(0, ge=0),
+    limit: int | None = Query(None, ge=1, le=2000),
+    q: str = "",
+    category: str = "",
+):
+    """Full library by default; add limit/offset/q/category for a paged slice."""
+    if limit is None and offset == 0 and not q.strip() and not category.strip():
+        return get_library_payload()
+    return query_library_payload(
+        offset=offset,
+        limit=limit if limit is not None else 200,
+        q=q,
+        category=category,
+    )
 
 
 class ReviewSongRequest(BaseModel):
@@ -1540,7 +1638,7 @@ def recover_incomplete_songs(background_tasks: BackgroundTasks, video_id: str | 
             except JobCancelledError:
                 jobs_status[d.name] = {"status": "cancelled", "message": "Đã hủy khôi phục."}
             except Exception as exc:
-                print(f"[Recover Error] {d.name}: {exc}", flush=True)
+                log.warning(f"[Recover Error] {d.name}: {exc}")
                 jobs_status[d.name] = {"status": "error", "message": str(exc)}
 
     background_tasks.add_task(_run_batch, targets)
@@ -1937,7 +2035,7 @@ def _attach_rap_sections_safe(song_dir: Path, meta: dict, force: bool = False) -
         meta["rap_sections"] = res.get("rap_sections") or []
         meta["rap_meta"] = res.get("rap_meta") or {}
     except Exception as e:
-        print(f"[RapDetector Warning] {song_dir.name}: {e}", flush=True)
+        log.warning(f"[RapDetector Warning] {song_dir.name}: {e}")
 
 
 def _attach_jp_romanization_safe(meta: dict, force: bool = False, try_online: bool = True) -> dict:
@@ -1972,7 +2070,7 @@ def _attach_jp_romanization_safe(meta: dict, force: bool = False, try_online: bo
             meta.pop("roman_url", None)
         return res
     except Exception as e:
-        print(f"[JPRomanizer Warning] {meta.get('video_id', '')}: {e}", flush=True)
+        log.warning(f"[JPRomanizer Warning] {meta.get('video_id', '')}: {e}")
         return {"roman_lines": [], "roman_source": "", "matched_rate": 0.0, "source_url": ""}
 
 
@@ -2283,7 +2381,18 @@ def local_ai_status():
 @app.get("/api/healthz")
 def healthz():
     """Health check nhẹ cho Docker / Hugging Face Spaces."""
-    return {"ok": True, "cloud_mode": CLOUD_MODE}
+    with _cache_fetch_lock:
+        count = int(_cache_fetch_stats.get("count") or 0)
+        total_ms = float(_cache_fetch_stats.get("total_ms") or 0.0)
+        last_ms = _cache_fetch_stats.get("last_ms")
+        last_file = _cache_fetch_stats.get("last_file") or ""
+    return {
+        "ok": True,
+        "cloud_mode": CLOUD_MODE,
+        "cache_fetch_last_ms": last_ms,
+        "cache_fetch_avg_ms": round(total_ms / count, 1) if count else None,
+        "cache_fetch_last_file": last_file,
+    }
 
 
 @app.get("/api/auth/status")

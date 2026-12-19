@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import os
 import shutil
 import subprocess
@@ -14,6 +16,7 @@ from server.config import BASE_DIR, CACHE_DIR, COOKIE_FILE, MVSEP_API_KEY
 from server.library import get_cache_size_bytes, iter_song_dirs
 from server.separator import get_local_ai_status, load_sep_config
 
+logger = logging.getLogger(__name__)
 
 def find_ffmpeg() -> str | None:
     """Tìm đường dẫn ffmpeg đáng tin cậy trên macOS, Linux và Windows."""
@@ -71,7 +74,7 @@ def normalize_audio_loudness(
             tmp_out.replace(audio_path)
             return True
     except Exception as exc:
-        print(f"[Loudnorm Warning]: {exc}", flush=True)
+        logger.warning(f"[Loudnorm Warning]: {exc}")
     finally:
         tmp_out.unlink(missing_ok=True)
     return False
@@ -119,7 +122,7 @@ def compress_audio_mp3(audio_path: Path, target_kbps: int = 160, threshold_kbps:
                 tmp_out.replace(audio_path)
                 return orig_size - new_size
     except Exception as exc:
-        print(f"[Compress MP3 Warning] {audio_path.name}: {exc}", flush=True)
+        logger.warning(f"[Compress MP3 Warning] {audio_path.name}: {exc}")
     finally:
         tmp_out.unlink(missing_ok=True)
     return 0
@@ -155,7 +158,7 @@ def encode_audio_to_mp3(src_path: Path, dst_path: Path, bitrate_kbps: int = 160)
             tmp_out.replace(dst_path)
             return True
     except Exception as exc:
-        print(f"[Encode MP3 Error] {src_path.name} -> {dst_path.name}: {exc}", flush=True)
+        logger.warning(f"[Encode MP3 Error] {src_path.name} -> {dst_path.name}: {exc}")
     finally:
         tmp_out.unlink(missing_ok=True)
     return False
