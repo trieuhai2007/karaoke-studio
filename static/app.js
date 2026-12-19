@@ -3367,6 +3367,68 @@ async function cycleNextLyricSource() {
   }
 }
 
+async function fetchAndApplyItunesMeta() {
+  if (!currentSong) return;
+  const btn = document.getElementById("btn-itunes-meta");
+  const st = document.getElementById("refetch-status");
+  const titleIn = document.getElementById("refetch-title");
+  const artistIn = document.getElementById("refetch-artist");
+  const title = (titleIn?.value || "").trim();
+  const artist = (artistIn?.value || "").trim();
+
+  if (btn) btn.disabled = true;
+  if (st) {
+    st.style.display = "block";
+    st.style.color = "var(--muted)";
+    st.textContent = "⏳ Đang tra cứu metadata chuẩn trên iTunes...";
+  }
+  try {
+    const res = await fetch(`/api/library/${encodeURIComponent(currentSong.video_id)}/itunes-meta`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, artist, apply: false }),
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || "Không tìm thấy trên iTunes.");
+    const m = d.meta;
+    const summary = `Tìm thấy trên iTunes:\n• Tên bài: ${m.title}\n• Ca sĩ: ${m.artist}${m.album ? `\n• Album: ${m.album}` : ""}${m.year ? `\n• Năm: ${m.year}` : ""}\n\nÁp dụng luôn cho bài hát này?`;
+    if (!confirm(summary)) {
+      if (st) {
+        st.style.color = "#fcd34d";
+        st.textContent = "⏸️ Đã hủy áp dụng metadata iTunes.";
+      }
+      return;
+    }
+    const applyRes = await fetch(`/api/library/${encodeURIComponent(currentSong.video_id)}/itunes-meta`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, artist, apply: true }),
+    });
+    const applied = await applyRes.json();
+    if (!applyRes.ok) throw new Error(applied.detail || "Không lưu được metadata.");
+    currentSong = applied.data;
+    if (titleIn) titleIn.value = currentSong.title || "";
+    if (artistIn) artistIn.value = currentSong.artist || "";
+    const npTitle = document.getElementById("np-title");
+    const npArtist = document.getElementById("np-artist");
+    if (npTitle) npTitle.textContent = currentSong.title || "";
+    if (npArtist) npArtist.textContent = currentSong.artist || "";
+    if (typeof invalidateLibraryCache === "function") invalidateLibraryCache();
+    if (st) {
+      st.style.color = "#86efac";
+      st.textContent = `🍎 Đã cập nhật metadata chuẩn: "${m.title}" — ${m.artist}`;
+    }
+    showToast(`🍎 Đã cập nhật: ${m.title} — ${m.artist}`);
+  } catch (e) {
+    if (st) {
+      st.style.color = "#fca5a5";
+      st.textContent = `❌ ${e.message}`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function handleLyricsFile(e) {
   const file = e.target.files[0];
   if (!file) return;

@@ -106,10 +106,57 @@ def _norm_dup_key(text: str) -> str:
     return s.strip()
 
 
-def clean_song_title_pro(title: str, artist: str) -> tuple[str, str]:
-    """Làm sạch rác YouTube trong tên bài & ca sĩ (an toàn, giữ nguyên tên gốc nếu làm sạch ra rỗng)."""
+_FEAT_BRACKET_RE = re.compile(
+    r"[\(\[【]\s*(?:feat\.?|ft\.?|featuring|cùng\s+với|hợp\s+tác(?:\s+với)?|with)\s+([^)\]】]+?)\s*[\)\]】]",
+    flags=re.I,
+)
+_FEAT_TAIL_RE = re.compile(
+    r"\s+(?:feat\.?|ft\.?|featuring|cùng\s+với)\s+([^\(\[【\|]+)$",
+    flags=re.I,
+)
+
+
+def extract_featured_artists(title: str, artist: str) -> tuple[str, str]:
+    """Tách phần '(feat. ...)' / '(cùng với ...)' / '[ft. ...]' khỏi tên bài và ghép gọn vào ca sĩ (không trùng)."""
     t = unicodedata.normalize("NFKC", title or "").strip()
     a = unicodedata.normalize("NFKC", artist or "").strip()
+    feats: list[str] = []
+
+    def _collect(match: re.Match) -> str:
+        raw_feat = re.sub(r"\s+", " ", match.group(1) or "").strip(" ,;-–—")
+        if raw_feat:
+            feats.append(raw_feat)
+        return " "
+
+    t = _FEAT_BRACKET_RE.sub(_collect, t)
+    t = _FEAT_TAIL_RE.sub(_collect, t)
+    t = re.sub(r"\s+", " ", t).strip(" -–—|/")
+
+    if feats:
+        a_lower = a.lower()
+        existing_parts = {p.strip().lower() for p in re.split(r"[,&/]|(?:\b(?:feat\.?|ft\.?|x)\b)", a, flags=re.I) if p.strip()}
+        for f_raw in feats:
+            # Tách từng nghệ sĩ nếu có dấu phẩy
+            for piece in re.split(r"\s*,\s*", f_raw):
+                p_clean = piece.strip(" ,;-–—")
+                if not p_clean:
+                    continue
+                if p_clean.lower() in existing_parts or (a_lower and p_clean.lower() in a_lower):
+                    continue
+                a = f"{a}, {p_clean}" if a else p_clean
+                a_lower = a.lower()
+                existing_parts.add(p_clean.lower())
+    return (t or (title or "").strip()), a
+
+
+def clean_song_title_pro(title: str, artist: str) -> tuple[str, str]:
+    """Làm sạch rác YouTube trong tên bài & ca sĩ (an toàn, giữ nguyên tên gốc nếu làm sạch ra rỗng).
+    Tự chuyển '(feat. ...)' / '(cùng với ...)' từ tên bài xuống danh sách ca sĩ."""
+    t = unicodedata.normalize("NFKC", title or "").strip()
+    a = unicodedata.normalize("NFKC", artist or "").strip()
+
+    # Tách feat. / cùng với xuống ca sĩ TRƯỚC khi gỡ các ngoặc rác khác
+    t, a = extract_featured_artists(t, a)
 
     # Gỡ ngoặc rỗng [] ［］ ()
     t = re.sub(r"\[\s*\]|［\s*］|\(\s*\)", " ", t)

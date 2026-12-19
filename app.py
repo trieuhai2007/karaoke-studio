@@ -430,6 +430,12 @@ class RefetchLyricsRequest(BaseModel):
     exclude_sources: list[str] = []
 
 
+class ItunesMetaRequest(BaseModel):
+    title: str = ""
+    artist: str = ""
+    apply: bool = False
+
+
 class AutoAlignRequest(BaseModel):
     lyrics: str = ""
 
@@ -2237,6 +2243,42 @@ def restore_original_lyrics(video_id: str):
     enrich_meta_urls(CACHE_DIR / vid, data)
     upload_song_async(vid, "restore-lyrics")
     return {"status": "ok", "data": data}
+
+
+@app.post("/api/library/{video_id}/itunes-meta")
+def api_lookup_itunes_meta(video_id: str, req: ItunesMetaRequest):
+    """Tra cứu (và tùy chọn áp dụng) metadata chuẩn từ iTunes Search API."""
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+
+    title = req.title.strip() or data.get("title", "")
+    artist = req.artist.strip() or data.get("artist", "")
+    duration = int(data.get("duration") or 0)
+
+    from server.itunes_meta import lookup_itunes_metadata
+    found = lookup_itunes_metadata(title, artist, duration_sec=duration)
+    if not found:
+        raise HTTPException(status_code=404, detail="Không tìm thấy metadata khớp trên iTunes.")
+
+    if req.apply:
+        data["title"] = found["title"] or data.get("title", "")
+        data["artist"] = found["artist"] or data.get("artist", "")
+        if found.get("album"):
+            data["album"] = found["album"]
+        if found.get("year"):
+            data["year"] = found["year"]
+        if found.get("genre"):
+            data["genre"] = found["genre"]
+        data["updated_at"] = round(time.time(), 3)
+        meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        enrich_meta_urls(CACHE_DIR / vid, data)
+        upload_song_async(vid, "itunes-meta")
+        return {"status": "applied", "meta": found, "data": data}
+
+    return {"status": "ok", "meta": found}
 
 
 @app.post("/api/lyrics/{video_id}/refetch")

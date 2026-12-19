@@ -334,6 +334,7 @@
         <input id="refetch-title" class="modal-input" style="flex:1;min-width:140px;" type="text" placeholder="Tên bài hát..." />
         <input id="refetch-artist" class="modal-input" style="flex:1;min-width:120px;" type="text" placeholder="Ca sĩ..." />
         <button id="btn-refetch" class="primary" onclick="refetchLyricsOnline()">🔍 Tìm lời online</button>
+        <button id="btn-itunes-meta" type="button" onclick="fetchAndApplyItunesMeta()" title="Lấy tên bài, ca sĩ, album & năm phát hành chuẩn từ iTunes">🍎 Tên chuẩn iTunes</button>
         <button id="btn-refetch-next" type="button" onclick="cycleNextLyricSource()" title="Đổi sang nguồn lời khác nếu bản hiện tại lệch nhịp hoặc thiếu câu">🔁 Thử nguồn khác</button>
       </div>
       <div id="refetch-status" style="font-size:12px;color:var(--muted);display:none;"></div>
@@ -1139,7 +1140,7 @@
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261211c"></script>
   <script src="/static/library.js?v=20261218e"></script>
-  <script src="/static/app.js?v=20261219c"></script>
+  <script src="/static/app.js?v=20261219e"></script>
   <script src="/static/party-visuals.js?v=20261219c"></script>
   <script src="/static/scoring.js?v=20261219d"></script>
   <script src="/static/i18n.js?v=20261219c"></script>

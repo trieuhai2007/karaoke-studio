@@ -46,16 +46,46 @@ def preserve_original_lyrics(data: dict) -> None:
         data["original_lrc"] = lrc
 
 
+_CLEAN_FEAT_BRACKET_RE = re.compile(
+    r"[\(\[【]\s*(?:feat\.?|ft\.?|featuring|cùng\s+với|hợp\s+tác(?:\s+với)?|with)\s+([^)\]】]+?)\s*[\)\]】]",
+    flags=re.I,
+)
+_CLEAN_FEAT_TAIL_RE = re.compile(
+    r"\s+(?:feat\.?|ft\.?|featuring|cùng\s+với)\s+([^\(\[【\|]+)$",
+    flags=re.I,
+)
+
+
 def clean_song_title(raw_title: str) -> tuple[str, str]:
-    """Làm sạch tiêu đề YouTube để tăng tỷ lệ tìm trúng lyrics."""
-    cleaned = re.sub(r"[\(\[].*?[\)\]]", "", raw_title)
+    """Làm sạch tiêu đề YouTube và tách '(feat. ...)' / '(cùng với ...)' sang phần ca sĩ."""
+    feats: list[str] = []
+
+    def _collect(match: re.Match) -> str:
+        val = re.sub(r"\s+", " ", match.group(1) or "").strip(" ,;-–—")
+        if val:
+            feats.append(val)
+        return " "
+
+    cleaned = _CLEAN_FEAT_BRACKET_RE.sub(_collect, raw_title or "")
+    cleaned = _CLEAN_FEAT_TAIL_RE.sub(_collect, cleaned)
+    cleaned = re.sub(r"[\(\[].*?[\)\]]", "", cleaned)
     cleaned = re.sub(r"(?i)\b(official|mv|music video|lyric|lyrics|audio|hd|4k|visualizer)\b", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_|")
 
+    artist = ""
+    title = cleaned
     if " - " in cleaned:
         parts = cleaned.split(" - ", 1)
-        return parts[1].strip(), parts[0].strip()
-    return cleaned, ""
+        artist = parts[0].strip()
+        title = parts[1].strip()
+
+    for f_raw in feats:
+        for piece in re.split(r"\s*,\s*", f_raw):
+            p_clean = piece.strip(" ,;-–—")
+            if p_clean and p_clean.lower() not in artist.lower():
+                artist = f"{artist}, {p_clean}" if artist else p_clean
+
+    return title, artist
 
 
 def _fmt_lrc_time(seconds: float) -> str:
