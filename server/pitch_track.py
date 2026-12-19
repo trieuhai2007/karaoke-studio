@@ -81,27 +81,25 @@ def estimate_frame_pitch(frame: np.ndarray, sample_rate: int = _SAMPLE_RATE) -> 
     return round(hz, 1)
 
 
-def extract_pitch_track(audio_path: Path) -> dict:
-    """Giải mã vocals.mp3 sang PCM mono 16kHz bằng ffmpeg và trích các điểm [decisec, hz]."""
+def extract_pitch_track(audio_path: Path, is_approx: bool = False) -> dict:
+    """Giải mã audio sang PCM mono 16kHz bằng ffmpeg và trích các điểm [decisec, hz].
+    Nếu is_approx=True (fallback từ original.mp3), lọc dải giữa (120-900 Hz) & center-channel."""
     ffmpeg = _find_ffmpeg()
-    cmd = [
-        ffmpeg,
-        "-v", "error",
-        "-i", str(audio_path),
-        "-ac", "1",
-        "-ar", str(_SAMPLE_RATE),
-        "-f", "s16le",
-        "pipe:1",
-    ]
+    cmd = [ffmpeg, "-v", "error", "-i", str(audio_path)]
+    if is_approx:
+        cmd.extend(["-af", "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=120,lowpass=f=900"])
+    else:
+        cmd.extend(["-ac", "1"])
+    cmd.extend(["-ar", str(_SAMPLE_RATE), "-f", "s16le", "pipe:1"])
     proc = subprocess.run(cmd, capture_output=True, timeout=60, check=False)
     if proc.returncode != 0 or not proc.stdout:
         stderr = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()
-        raise RuntimeError(f"ffmpeg lỗi khi đọc vocals: {stderr[:200]}")
+        raise RuntimeError(f"ffmpeg lỗi khi đọc {audio_path.name}: {stderr[:200]}")
 
     samples = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
     points: list[list[float]] = []
     if samples.size < _WIN:
-        return {"step_ms": _STEP_MS, "points": points}
+        return {"step_ms": _STEP_MS, "source": "original_approx" if is_approx else "vocals", "points": points}
 
     # Chuẩn hóa năng lượng nhẹ để ngưỡng im lặng hoạt động đều giữa các bài
     peak = float(np.max(np.abs(samples)))
@@ -115,13 +113,14 @@ def extract_pitch_track(audio_path: Path) -> dict:
         if hz is not None:
             points.append([i, hz])
 
-    return {"step_ms": _STEP_MS, "points": points}
+    return {"step_ms": _STEP_MS, "source": "original_approx" if is_approx else "vocals", "points": points}
 
 
 def get_or_create_pitch_track(song_dir: Path) -> dict:
-    """Trả về pitch.json từ cache hoặc tạo mới từ vocals.mp3."""
+    """Trả về pitch.json từ cache hoặc tạo mới từ vocals.mp3 (fallback sang original.mp3 nếu thiếu)."""
     pitch_file = song_dir / "pitch.json"
     vocals_file = song_dir / "vocals.mp3"
+    original_file = song_dir / "original.mp3"
     if pitch_file.exists():
         try:
             data = json.loads(pitch_file.read_text(encoding="utf-8"))
@@ -130,12 +129,16 @@ def get_or_create_pitch_track(song_dir: Path) -> dict:
         except Exception as exc:
             logger.debug("rebuilding invalid pitch.json in %s: %s", song_dir.name, exc)
 
-    if not vocals_file.exists() or vocals_file.stat().st_size < 10_000:
-        raise FileNotFoundError("Bài hát chưa có file vocals.mp3 để tạo đường cao độ chấm điểm.")
+    if vocals_file.exists() and vocals_file.stat().st_size >= 10_000:
+        data = extract_pitch_track(vocals_file, is_approx=False)
+    elif original_file.exists() and original_file.stat().st_size >= 10_000:
+        logger.info("[PitchTrack] vocals.mp3 missing for %s; falling back to original.mp3", song_dir.name)
+        data = extract_pitch_track(original_file, is_approx=True)
+    else:
+        raise FileNotFoundError("Bài hát chưa có file vocals.mp3 hoặc original.mp3 để tạo đường cao độ.")
 
-    data = extract_pitch_track(vocals_file)
     tmp_file = pitch_file.with_suffix(".json.tmp")
     tmp_file.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
     os.replace(tmp_file, pitch_file)
-    logger.info("[PitchTrack] Generated %s (%d voiced points)", song_dir.name, len(data["points"]))
+    logger.info("[PitchTrack] Generated %s (%s, %d voiced points)", song_dir.name, data["source"], len(data["points"]))
     return data

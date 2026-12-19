@@ -46,3 +46,23 @@ def test_room_score_update_sanitization(monkeypatch):
     assert cmd["payload"]["combo"] == 0
     assert cmd["payload"]["last_grade"] == "PERFECT"
     assert cmd["payload"]["max_combo"] == 12
+
+
+def test_get_or_create_pitch_track_falls_back_to_original(tmp_path, monkeypatch):
+    song_dir = tmp_path / "song_test"
+    song_dir.mkdir()
+    orig = song_dir / "original.mp3"
+    orig.write_bytes(b"0" * 12000)
+
+    called = {}
+
+    def fake_extract(path, is_approx=False):
+        called["name"] = path.name
+        called["is_approx"] = is_approx
+        return {"step_ms": 100, "source": "original_approx", "points": [[10, 440.0]]}
+
+    monkeypatch.setattr(pitch_track, "extract_pitch_track", fake_extract)
+    res = pitch_track.get_or_create_pitch_track(song_dir)
+    assert called == {"name": "original.mp3", "is_approx": True}
+    assert res["source"] == "original_approx"
+    assert (song_dir / "pitch.json").exists()

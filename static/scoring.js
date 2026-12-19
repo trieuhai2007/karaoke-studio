@@ -404,6 +404,7 @@ const RemoteMicScorer = (() => {
       }
       _pitchReady = _pitchMap.size > 0;
       if (!_pitchReady) _pitchError = "Bài chưa có giọng hát mẫu.";
+      else if (data.source === "original_approx") _setStatus("🎙 Đang chấm (gần đúng từ bản gốc)");
       else _setStatus("🎙 Đang nghe giọng của bạn...");
       return _pitchReady;
     } catch (e) {
