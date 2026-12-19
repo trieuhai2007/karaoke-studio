@@ -21,7 +21,7 @@ from server.config import (
 
 logger = logging.getLogger(__name__)
 
-_SYNC_ALLOWED_FILES = ("meta.json", "thumb.jpg", "instrumental.mp3", "vocals.mp3", "original.mp3")
+_SYNC_ALLOWED_FILES = ("meta.json", "thumb.jpg", "instrumental.mp3", "vocals.mp3", "original.mp3", "pitch.json")
 _REMOTE_PREFIX = "songs_cache"
 _REMOTE_SEP_CFG_PATH = "config/separator_config.json"
 _REMOTE_COOKIES_PATH = "config/cookies.txt"
