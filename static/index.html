@@ -12,7 +12,7 @@
   <link rel="manifest" href="/static/manifest.json" />
   <meta name="theme-color" content="#fa2d48" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261219c" />
 </head>
 <body>
   <div id="bg-layer">
@@ -30,6 +30,7 @@
     <div id="bday-emoji-layer"></div>
   </div>
   <div id="reaction-stage" aria-hidden="true"></div>
+  <div id="host-score-hud" class="host-score-hud" aria-live="polite"></div>
   <div id="toast"></div>
 
   <header>
@@ -65,6 +66,7 @@
           <button id="btn-autoplay" onclick="toggleAutoplay()">🔁 Tự phát tiếp (Autoplay): Tắt</button>
           <button id="btn-roulette" onclick="openRouletteModal()">🎰 Vòng quay chọn bài</button>
           <button id="btn-visualizer" class="active" onclick="toggleVisualizer()">✨ Nền nhịp theo bass: Bật</button>
+          <button id="btn-theme-fx" class="active" onclick="toggleThemeFX()">🎊 Hiệu ứng chủ đề: Bật</button>
           <button id="btn-screensaver" onclick="openScreensaver()">🖼 Màn hình chờ (Screensaver)</button>
           <button id="btn-webgl" class="active" onclick="toggleWebGL()">✨ Nền động: Bật</button>
           <button id="btn-lite-mode" onclick="toggleLiteMode()" title="Giảm hiệu ứng blur/WebGL/60fps để chạy siêu mượt trên máy cấu hình nhẹ hoặc điện thoại">⚡ Chế độ nhẹ: Tắt</button>
@@ -332,6 +334,7 @@
         <input id="refetch-title" class="modal-input" style="flex:1;min-width:140px;" type="text" placeholder="Tên bài hát..." />
         <input id="refetch-artist" class="modal-input" style="flex:1;min-width:120px;" type="text" placeholder="Ca sĩ..." />
         <button id="btn-refetch" class="primary" onclick="refetchLyricsOnline()">🔍 Tìm lời online</button>
+        <button id="btn-refetch-next" type="button" onclick="cycleNextLyricSource()" title="Đổi sang nguồn lời khác nếu bản hiện tại lệch nhịp hoặc thiếu câu">🔁 Thử nguồn khác</button>
       </div>
       <div id="refetch-status" style="font-size:12px;color:var(--muted);display:none;"></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -917,6 +920,33 @@
           <button type="button" onclick="sendGuestCmd('pitch_up')">♯ Tone +</button>
         </div>
         <div class="guest-react-bar">
+          <div class="guest-mic-row">
+            <button type="button" id="btn-guest-mic-toggle" class="guest-mic-btn" onclick="RemoteMicScorer.toggle()">🎙 Chấm điểm</button>
+          </div>
+          <div id="guest-mic-panel" class="guest-mic-panel">
+            <div class="gm-top">
+              <div id="guest-mic-ring" class="gm-score-ring">
+                <span id="guest-mic-score">0</span>
+              </div>
+              <div class="gm-meta">
+                <div class="gm-status" id="guest-mic-status">🎙 Sẵn sàng chấm điểm</div>
+                <div class="gm-badges">
+                  <span id="guest-mic-grade" class="gm-grade">—</span>
+                  <span class="gm-combo-lbl">Combo <strong id="guest-mic-combo">x0</strong></span>
+                </div>
+              </div>
+            </div>
+            <div class="gm-meter-track">
+              <div class="gm-meter-zone"></div>
+              <div id="guest-pitch-needle" class="gm-meter-needle"></div>
+            </div>
+            <div class="gm-latency-row">
+              <span>Độ trễ:</span>
+              <button type="button" onclick="RemoteMicScorer.nudgeLatency(-0.1)">−0.1s</button>
+              <strong id="guest-mic-latency">+0.0s</strong>
+              <button type="button" onclick="RemoteMicScorer.nudgeLatency(0.1)">+0.1s</button>
+            </div>
+          </div>
           <div class="guest-react-emojis">
             <button type="button" onclick="sendGuestReaction('❤️')" title="Thả tim">❤️</button>
             <button type="button" onclick="sendGuestReaction('🔥')" title="Cháy quá">🔥</button>
@@ -1055,6 +1085,31 @@
     </div>
   </div>
 
+  <!-- Score Summary / Group Podium Overlay -->
+  <div id="score-summary-overlay" aria-live="polite">
+    <div id="score-summary-card" class="ssum-card"></div>
+  </div>
+
+  <!-- Mic Handoff Countdown Overlay (5s between songs) -->
+  <div id="mic-handoff-overlay" aria-live="polite">
+    <div class="mh-card">
+      <div class="mh-badge">🎤 Chuẩn bị chuyền mic!</div>
+      <div class="mh-count-ring"><span id="mh-countdown">5</span></div>
+      <div class="mh-song-row">
+        <img id="mh-thumb" class="mh-thumb" alt="" style="display:none;" />
+        <div class="mh-song-meta">
+          <div id="mh-title" class="mh-title">Bài hát tiếp theo</div>
+          <div id="mh-artist" class="mh-artist"></div>
+          <span id="mh-requester" class="requester-pill" style="margin-left:0;margin-top:6px;display:none;"></span>
+        </div>
+      </div>
+      <div class="mh-actions">
+        <button type="button" class="primary" onclick="MicHandoff.playNow()">▶ Hát ngay</button>
+        <button type="button" onclick="MicHandoff.skip()">⏭ Bỏ qua bài này</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Screensaver / Ambient Idle Overlay -->
   <div id="screensaver-overlay" onclick="closeScreensaver()">
     <div id="ss-backdrop"></div>
@@ -1084,8 +1139,9 @@
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261211c"></script>
   <script src="/static/library.js?v=20261218e"></script>
-  <script src="/static/app.js?v=20261218e"></script>
-  <script src="/static/party-visuals.js?v=20261218e"></script>
-  <script src="/static/i18n.js?v=20261219a"></script>
+  <script src="/static/app.js?v=20261219c"></script>
+  <script src="/static/party-visuals.js?v=20261219c"></script>
+  <script src="/static/scoring.js?v=20261219c"></script>
+  <script src="/static/i18n.js?v=20261219c"></script>
 </body>
 </html>

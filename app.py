@@ -211,7 +211,7 @@ _PUBLIC_API_PREFIXES = (
     "/api/auth/",
     "/api/healthz",
 )
-_ROOM_GUEST_SAFE_GET = ("/api/library", "/api/search", "/api/explore", "/api/thumb/", "/api/rooms/")
+_ROOM_GUEST_SAFE_GET = ("/api/library", "/api/search", "/api/explore", "/api/thumb/", "/api/rooms/", "/api/songs/")
 
 
 @app.middleware("http")
@@ -427,6 +427,7 @@ class RefetchLyricsRequest(BaseModel):
     title: str = ""
     artist: str = ""
     force: bool = False
+    exclude_sources: list[str] = []
 
 
 class AutoAlignRequest(BaseModel):
@@ -2251,13 +2252,23 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
     duration = int(data.get("duration") or 0)
 
     found_lrc, source, is_word = fetch_lyrics_with_meta(
-        title, artist, duration, video_id=vid, album=str(data.get("album") or "")
+        title,
+        artist,
+        duration,
+        video_id=vid,
+        album=str(data.get("album") or ""),
+        exclude_sources=req.exclude_sources,
     )
 
     if not found_lrc:
+        if req.exclude_sources:
+            raise HTTPException(
+                status_code=404,
+                detail="Không còn nguồn lời nào khác cho bài hát này.",
+            )
         raise HTTPException(
             status_code=404,
-            detail=f"Không tìm thấy lời cho '{title}' - '{artist}' trên Unison, KuGou (bài tiếng Trung), LyricsPlus, BetterLyrics, BiniLyrics, lrc.red, Potato, YouTube Music và LRCLIB.",
+            detail=f"Không tìm thấy lời cho '{title}' - '{artist}' trên Unison, KuGou (bài tiếng Trung), LyricsPlus, BetterLyrics, NetEase, BiniLyrics, lrc.red, Potato, YouTube Music và LRCLIB.",
         )
 
     current_is_word = ttml_has_word_spans(data.get("ttml") or "")
@@ -2285,6 +2296,7 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
     else:
         data["lrc"] = found_lrc
         data.pop("ttml", None)
+    data["lyrics_source"] = source
     _attach_jp_romanization_safe(data, force=False, try_online=True)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -3059,6 +3071,29 @@ class GuestRoomCommandRequest(BaseModel):
 
 class CloseRoomRequest(BaseModel):
     host_token: str
+
+
+@app.get("/api/songs/{video_id}/pitch")
+def api_get_song_pitch_track(video_id: str):
+    """Trả về đường cao độ mẫu pitch.json (tự trích từ vocals.mp3 lần đầu nếu chưa có)."""
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    if not song_dir.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    try:
+        if not (song_dir / "vocals.mp3").exists() and not (song_dir / "pitch.json").exists():
+            try:
+                from server.cloud_sync import ensure_song_audio_local
+                ensure_song_audio_local(vid, include_vocals=True)
+            except Exception as sync_exc:
+                log.debug("ensure_song_audio_local for pitch %s skipped: %s", vid, sync_exc)
+        from server.pitch_track import get_or_create_pitch_track
+        return get_or_create_pitch_track(song_dir)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        log.warning("pitch track failed for %s: %s", vid, exc)
+        raise HTTPException(status_code=500, detail=f"Không thể trích cao độ bài hát: {exc}")
 
 
 @app.post("/api/rooms/create")

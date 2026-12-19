@@ -1260,6 +1260,7 @@ def fetch_lyrics_with_meta(
     duration: int,
     video_id: str = "",
     album: str = "",
+    exclude_sources: list[str] | set[str] | None = None,
 ) -> tuple[str, str, bool]:
     """Gọi SONG SONG tất cả nguồn Word-by-Word theo thứ tự ưu tiên:
     Unison -> [KuGou cho bài tiếng Trung] -> LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> NetEase -> LRCLIB -> lrc.red -> BiniLyrics.
@@ -1268,16 +1269,17 @@ def fetch_lyrics_with_meta(
     KuGou chỉ bật cho bài tiếng Trung để tránh làm hỏng dấu & chính tả tiếng Việt.
     Trả về (ttml_or_lrc, source, is_word).
     """
+    excluded = {str(s).strip().lower() for s in (exclude_sources or []) if str(s).strip()}
     clean_track, clean_artist = sanitize_lyric_query(track_name, artist_name)
     raw_track = (track_name or "").strip() or clean_track
     raw_artist = (artist_name or "").strip() or clean_artist
 
     tasks: list[tuple[str, object]] = []
-    if video_id and len(video_id) == 11:
+    if video_id and len(video_id) == 11 and "unison" not in excluded:
         tasks.append(("Unison", lambda: fetch_unison(clean_track, clean_artist, duration, video_id, album)))
-    if is_chinese_song(raw_track, raw_artist, album):
+    if is_chinese_song(raw_track, raw_artist, album) and "kugou" not in excluded:
         tasks.append(("KuGou", lambda: fetch_kugou(clean_track, clean_artist, duration)))
-    tasks.extend([
+    for name, fn in (
         ("LyricsPlus", lambda: fetch_lyricsplus(clean_track, clean_artist, duration)),
         ("BetterLyrics", lambda: fetch_betterlyrics(clean_track, clean_artist, duration, album=album, video_id=video_id)),
         ("BetterLyrics Potato", lambda: fetch_betterlyrics_potato(clean_track, clean_artist, duration)),
@@ -1285,7 +1287,9 @@ def fetch_lyrics_with_meta(
         ("LRCLIB", lambda: fetch_lrclib_only(clean_track, clean_artist, duration)),
         ("lrc.red", lambda: fetch_lrcred(clean_track, clean_artist, duration)),
         ("BiniLyrics", lambda: fetch_binilyrics(clean_track, clean_artist, duration)),
-    ])
+    ):
+        if name.lower() not in excluded:
+            tasks.append((name, fn))
 
     def _safe_call(idx: int, name: str, fn) -> tuple[int, str, str, bool]:
         try:
@@ -1296,45 +1300,46 @@ def fetch_lyrics_with_meta(
             return idx, name, "", False
 
     results: dict[int, tuple[str, str, bool]] = {}
-    first_word_at: float | None = None
-    deadline = time.monotonic() + 8.5
-    grace_sec = 2.0
+    if tasks:
+        first_word_at: float | None = None
+        deadline = time.monotonic() + 8.5
+        grace_sec = 2.0
 
-    executor = ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="lyrics")
-    try:
-        future_to_idx = {
-            executor.submit(_safe_call, idx, name, fn): idx
-            for idx, (name, fn) in enumerate(tasks)
-        }
-        pending = set(future_to_idx.keys())
+        executor = ThreadPoolExecutor(max_workers=len(tasks), thread_name_prefix="lyrics")
+        try:
+            future_to_idx = {
+                executor.submit(_safe_call, idx, name, fn): idx
+                for idx, (name, fn) in enumerate(tasks)
+            }
+            pending = set(future_to_idx.keys())
 
-        while pending:
-            now = time.monotonic()
-            remaining = deadline - now
-            if first_word_at is not None:
-                remaining = min(remaining, (first_word_at + grace_sec) - now)
-            if remaining <= 0:
-                break
+            while pending:
+                now = time.monotonic()
+                remaining = deadline - now
+                if first_word_at is not None:
+                    remaining = min(remaining, (first_word_at + grace_sec) - now)
+                if remaining <= 0:
+                    break
 
-            done, pending = futures_wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
-            if not done:
-                break
-            for fut in done:
-                idx, name, txt, is_w = fut.result()
-                results[idx] = (name, txt, is_w)
-                if txt and is_w and first_word_at is None:
-                    first_word_at = time.monotonic()
+                done, pending = futures_wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+                if not done:
+                    break
+                for fut in done:
+                    idx, name, txt, is_w = fut.result()
+                    results[idx] = (name, txt, is_w)
+                    if txt and is_w and first_word_at is None:
+                        first_word_at = time.monotonic()
 
-            # Nếu đã có bản Word-by-Word và mọi nguồn ưu tiên cao hơn nó đều đã xong -> trả về ngay!
-            best_word_idx = next(
-                (i for i in sorted(results) if results[i][1] and results[i][2]),
-                None,
-            )
-            if best_word_idx is not None and all(i in results for i in range(best_word_idx)):
-                name, txt, _ = results[best_word_idx]
-                return normalize_lyric_homoglyphs(txt), name, True
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
+                # Nếu đã có bản Word-by-Word và mọi nguồn ưu tiên cao hơn nó đều đã xong -> trả về ngay!
+                best_word_idx = next(
+                    (i for i in sorted(results) if results[i][1] and results[i][2]),
+                    None,
+                )
+                if best_word_idx is not None and all(i in results for i in range(best_word_idx)):
+                    name, txt, _ = results[best_word_idx]
+                    return normalize_lyric_homoglyphs(txt), name, True
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     # Chọn bản Word-by-Word ưu tiên cao nhất trong các nguồn đã kịp trả về
     for idx in sorted(results):
@@ -1343,9 +1348,10 @@ def fetch_lyrics_with_meta(
             return normalize_lyric_homoglyphs(txt), name, True
 
     # Lời Line-by-Line sẵn trực tiếp trên YouTube Music
-    ytm_lrc = fetch_ytmusic_timed_lyrics(clean_track, clean_artist, video_id=video_id)
-    if ytm_lrc:
-        return normalize_lyric_homoglyphs(ytm_lrc), "YouTube Music", False
+    if "youtube music" not in excluded:
+        ytm_lrc = fetch_ytmusic_timed_lyrics(clean_track, clean_artist, video_id=video_id)
+        if ytm_lrc:
+            return normalize_lyric_homoglyphs(ytm_lrc), "YouTube Music", False
 
     # Dự phòng Line-by-Line LRC ưu tiên cao nhất từ các nguồn trên
     for idx in sorted(results):

@@ -168,7 +168,16 @@ _ALLOWED_ACTIONS = {
     "seek",
     "rap_assist",
     "react",
+    "score_update",
 }
+_ALLOWED_GRADES = {"PERFECT", "GOOD", "OK", "MISS", ""}
+
+
+def _clamp_int(val: object, lo: int, hi: int, default: int = 0) -> int:
+    try:
+        return max(lo, min(hi, int(round(float(val)))))  # type: ignore[arg-type]
+    except Exception:
+        return default
 
 
 def push_guest_command(code: str, action: str, payload: dict | None = None, sender: str = "Khách") -> dict | None:
@@ -181,6 +190,22 @@ def push_guest_command(code: str, action: str, payload: dict | None = None, send
         emoji = str(clean_payload.get("emoji") or "❤️").strip()[:8] or "❤️"
         text = str(clean_payload.get("text") or "").strip()[:48]
         clean_payload = {"emoji": emoji, "text": text}
+    elif act == "score_update":
+        grade = str(clean_payload.get("last_grade") or "").strip().upper()
+        if grade not in _ALLOWED_GRADES:
+            grade = ""
+        clean_payload = {
+            "guest_id": str(clean_payload.get("guest_id") or "").strip()[:32],
+            "video_id": str(clean_payload.get("video_id") or "").strip()[:24],
+            "score": _clamp_int(clean_payload.get("score"), 0, 100),
+            "combo": _clamp_int(clean_payload.get("combo"), 0, 999),
+            "max_combo": _clamp_int(clean_payload.get("max_combo"), 0, 999),
+            "perfect_pct": _clamp_int(clean_payload.get("perfect_pct"), 0, 100),
+            "good_pct": _clamp_int(clean_payload.get("good_pct"), 0, 100),
+            "last_grade": grade,
+            "active": bool(clean_payload.get("active", True)),
+            "finished": bool(clean_payload.get("finished", False)),
+        }
     now = time.time()
     with _rooms_lock:
         r = _rooms.get(c)

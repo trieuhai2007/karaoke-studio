@@ -1687,7 +1687,9 @@ function returnToHomeStage(showNotice = false, hasPending = false) {
 
 function loadSong(data, fromAutoplay = false) {
   window.Screensaver?.close();
+  window.MicHandoff?.cancel();
   window.BirthdayFX?.onSongLoaded(data);
+  window.HostScoreboard?.onSongStarted(data);
   if (!fromAutoplay) {
     _autoplayConsecutiveCount = 0;
   }
@@ -2251,6 +2253,9 @@ function playNextInQueue() {
 
 audio.addEventListener("ended", () => {
   releaseWakeLock();
+  if (window.HostScoreboard?.onSongEnded()) {
+    return;
+  }
   // Chế độ duyệt bài (chỉ PC): khi kết thúc 1 bài chưa duyệt hoặc đang bật Duyệt bài -> hiện nút xác nhận hoàn thiện!
   if (!cloudModeActive && currentSong && (reviewModeActive || !currentSong.approved)) {
     openReviewConfirmForSong(currentSong, true);
@@ -2261,6 +2266,7 @@ audio.addEventListener("ended", () => {
 
 function _advanceAfterSongEnded() {
   if (playQueue.some(i => i.status === "ready" && i.data)) {
+    if (window.MicHandoff?.showForNextReady()) return;
     playNextInQueue();
     return;
   }
@@ -3292,10 +3298,73 @@ async function refetchLyricsOnline(force = false) {
     applyLyricsToPlayer(currentSong);
     st.style.color = "#86efac";
     st.textContent = `✅ Đã tìm thấy từ ${data.source} (${data.is_word ? "Word-by-Word" : "Line-by-Line"}) và áp dụng ngay!`;
+    if (data.source && currentSong?.video_id) {
+      _recordTriedLyricSource(currentSong.video_id, data.source);
+    }
   } catch (e) {
     st.style.color = "#fca5a5";
     st.textContent = `❌ ${e.message}`;
   } finally { btn.disabled = false; }
+}
+
+const _triedLyricSources = new Map();
+function _recordTriedLyricSource(vid, source) {
+  if (!vid || !source) return;
+  if (!_triedLyricSources.has(vid)) _triedLyricSources.set(vid, new Set());
+  _triedLyricSources.get(vid).add(String(source).trim());
+}
+
+async function cycleNextLyricSource() {
+  if (!currentSong) return;
+  const vid = currentSong.video_id;
+  if (currentSong.lyrics_source) _recordTriedLyricSource(vid, currentSong.lyrics_source);
+  const exclude = Array.from(_triedLyricSources.get(vid) || []);
+
+  const btn = document.getElementById("btn-refetch-next");
+  const st = document.getElementById("refetch-status");
+  const title = document.getElementById("refetch-title").value.trim();
+  const artist = document.getElementById("refetch-artist").value.trim();
+
+  if (btn) btn.disabled = true;
+  if (st) {
+    st.style.display = "block";
+    st.style.color = "var(--muted)";
+    st.textContent = exclude.length
+      ? `⏳ Đang thử nguồn lời khác (bỏ qua: ${exclude.join(", ")})...`
+      : "⏳ Đang tìm nguồn lời thay thế...";
+  }
+  try {
+    const res = await fetch(`/api/lyrics/${encodeURIComponent(vid)}/refetch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, artist, force: true, exclude_sources: exclude }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (res.status === 404 && exclude.length) {
+        _triedLyricSources.delete(vid);
+        throw new Error("Đã thử hết các nguồn lời khác. Bấm lại để quay vòng từ đầu.");
+      }
+      throw new Error(data.detail || "Không còn nguồn lời khác.");
+    }
+    currentSong = data.data;
+    document.getElementById("lyrics-textarea").value = currentSong.ttml || currentSong.lrc || "";
+    _syncLyricsModalAlignUI();
+    renderRomanEditorBox();
+    applyLyricsToPlayer(currentSong);
+    _recordTriedLyricSource(vid, data.source);
+    if (st) {
+      st.style.color = "#86efac";
+      st.textContent = `🔁 Đã đổi sang ${data.source} (${data.is_word ? "Word-by-Word" : "Line-by-Line"})!`;
+    }
+  } catch (e) {
+    if (st) {
+      st.style.color = "#fcd34d";
+      st.textContent = `⚠️ ${e.message}`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function handleLyricsFile(e) {
@@ -5660,6 +5729,9 @@ function _handleIncomingRoomCommand(cmd) {
         sender: who,
       });
       break;
+    case "score_update":
+      window.HostScoreboard?.onScoreUpdate(cmd);
+      break;
     case "play_pause":
       if (currentSong) {
         togglePlay();
@@ -5864,6 +5936,7 @@ function saveGuestName() {
 }
 
 function leaveGuestRoom() {
+  window.RemoteMicScorer?.stop(false);
   if (activeGuestRoom?.timer) clearInterval(activeGuestRoom.timer);
   if (activeGuestRoom?.tickTimer) clearInterval(activeGuestRoom.tickTimer);
   activeGuestRoom = null;
@@ -5905,6 +5978,7 @@ function _applyGuestRoomState(st) {
         duration: Number(st.now_playing.duration || 0),
         isPlaying: Boolean(st.now_playing.is_playing),
         rate: Number(st.now_playing.playback_rate || 1) || 1,
+        pitch: Number(st.now_playing.pitch || 0) || 0,
         syncedAtMs: Date.now(),
         dragging: wasDragging,
         rapSections: Array.isArray(st.now_playing.rap_sections) ? st.now_playing.rap_sections : [],

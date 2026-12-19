@@ -602,13 +602,56 @@ const SmartAutoplay = (() => {
 })();
 window.SmartAutoplay = SmartAutoplay;
 
-// ================= 6. BIRTHDAY CELEBRATION FX =================
-const BirthdayFX = (() => {
-  const EMOJIS = ["🎂", "🎈", "🎁", "🥳", "🎉", "🕯️", "🧁", "🎊", "💖"];
-  const COLORS = ["#ff4d6d", "#ffd166", "#06d6a0", "#4cc9f0", "#f72585", "#fff3b0", "#c77dff"];
+// ================= 6. MULTI-THEME CELEBRATION FX (BIRTHDAY, CHRISTMAS, TET, LOVE) =================
+const ThemeFX = (() => {
+  const THEMES = {
+    birthday: {
+      title: "🎂 Happy Birthday! 🎉",
+      sub: "✨ Chúc mừng sinh nhật thật vui vẻ! ✨",
+      emojis: ["🎂", "🎈", "🎁", "🥳", "🎉", "🕯️", "🧁", "🎊", "💖"],
+      colors: ["#ff4d6d", "#ffd166", "#06d6a0", "#4cc9f0", "#f72585", "#fff3b0", "#c77dff"],
+      particle: "confetti",
+      count: 48,
+      liteCount: 22,
+    },
+    christmas: {
+      title: "🎄 Merry Christmas! ❄️",
+      sub: "✨ Giáng sinh an lành & ấm áp! ✨",
+      emojis: ["🎄", "❄️", "🎅", "⛄", "🎁", "🔔", "⭐", "🦌"],
+      colors: ["#ffffff", "#e0f2fe", "#bae6fd", "#f1f5f9"],
+      particle: "snow",
+      count: 54,
+      liteCount: 24,
+    },
+    tet: {
+      title: "🧧 Chúc Mừng Năm Mới! 🎆",
+      sub: "✨ An khang thịnh vượng — Vạn sự như ý! ✨",
+      emojis: ["🧧", "🎆", "🎇", "🏮", "🌸", "🌼", "🍊", "✨", "🎉"],
+      colors: ["#ffd166", "#ffbe0b", "#ff8fab", "#ffb3c6", "#fb8500", "#ff4d6d"],
+      particle: "petal",
+      count: 42,
+      liteCount: 20,
+    },
+    love: {
+      title: "💍 Chúc Hạnh Phúc Trăm Năm! 💕",
+      sub: "✨ Mãi mãi yêu thương & bên nhau! ✨",
+      emojis: ["💍", "💕", "💖", "🌹", "💐", "🥂", "💞", "❤️"],
+      colors: ["#ff4d6d", "#ff758f", "#ff8fa3", "#ffb3c1", "#ffd6e0"],
+      particle: "petal",
+      count: 34,
+      liteCount: 16,
+    },
+  };
   const MAX_EMOJIS = 12;
 
+  let _enabled = true;
+  try {
+    if (localStorage.getItem("karaoke_theme_fx_v1") === "0") _enabled = false;
+  } catch (_) {}
+
   let _active = false;
+  let _currentTheme = null;
+  let _currentSongRef = null;
   let _rafId = 0;
   let _emojiTimer = null;
   let _pieces = [];
@@ -629,19 +672,85 @@ const BirthdayFX = (() => {
       .trim();
   }
 
-  function isBirthdaySong(song) {
-    if (!song) return false;
+  function detectTheme(song) {
+    if (!song) return null;
     const raw = String(song.title || "");
     const n = _norm(raw);
-    if (!n) return false;
-    if (n.includes("khuc hat mung sinh nhat")) return true;
-    if (n.includes("mung sinh nhat")) return true;
-    if (n.includes("sinh nhat")) return true;
-    if (/\bhappy\s+birthday\b/.test(n) || /\bbirthday\b/.test(n)) return true;
-    if (raw.includes("생일") || raw.includes("誕生日") || raw.includes("生日快乐") || raw.includes("生日快樂")) {
-      return true;
+    if (!n) return null;
+
+    // 1. Birthday
+    if (
+      n.includes("khuc hat mung sinh nhat") ||
+      n.includes("mung sinh nhat") ||
+      n.includes("sinh nhat") ||
+      /\bhappy\s+birthday\b/.test(n) ||
+      /\bbirthday\b/.test(n) ||
+      raw.includes("생일") || raw.includes("誕生日") || raw.includes("生日快乐") || raw.includes("生日快樂")
+    ) return "birthday";
+
+    // 2. Christmas / Noel
+    if (
+      n.includes("giang sinh") ||
+      /\bnoel\b/.test(n) ||
+      /\bchristmas\b/.test(n) ||
+      /\bxmas\b/.test(n) ||
+      n.includes("jingle bell") ||
+      n.includes("silent night") ||
+      n.includes("feliz navidad") ||
+      n.includes("santa claus") ||
+      raw.includes("クリスマス") || raw.includes("크리스마스")
+    ) return "christmas";
+
+    // 3. Tet / Lunar New Year
+    if (
+      n.includes("chuc mung nam moi") ||
+      n.includes("happy new year") ||
+      /\btet\b/.test(n) ||
+      n.includes("ngay xuan") ||
+      n.includes("don xuan") ||
+      n.includes("xuan ve") ||
+      n.includes("mua xuan oi") ||
+      n.includes("ly ruou mung") ||
+      n.includes("cau chuyen dau nam") ||
+      n.includes("nam moi binh an") ||
+      n.includes("di ve nha")
+    ) return "tet";
+
+    // 4. Love / Wedding
+    if (
+      n.includes("cuoi nhau di") ||
+      n.includes("dam cuoi") ||
+      n.includes("ngay chung doi") ||
+      n.includes("lam vo anh nhe") ||
+      n.includes("yeu la cuoi") ||
+      n.includes("hon ca yeu") ||
+      n.includes("le duong") ||
+      /\bmarry\s+(you|me)\b/.test(n) ||
+      /\bwedding\b/.test(n)
+    ) return "love";
+
+    return null;
+  }
+
+  function _syncButtonUI() {
+    const btn = document.getElementById("btn-theme-fx");
+    if (!btn) return;
+    btn.classList.toggle("active", _enabled);
+    btn.textContent = `🎊 Hiệu ứng chủ đề: ${_enabled ? "Bật" : "Tắt"}`;
+  }
+
+  function toggle() {
+    _enabled = !_enabled;
+    try { localStorage.setItem("karaoke_theme_fx_v1", _enabled ? "1" : "0"); } catch (_) {}
+    _syncButtonUI();
+    if (!_enabled) {
+      stop();
+    } else if (_currentSongRef) {
+      onSongLoaded(_currentSongRef);
     }
-    return false;
+    if (typeof showToast === "function") {
+      showToast(_enabled ? "🎊 Đã bật Hiệu ứng chủ đề (Sinh nhật / Noel / Tết / Cưới)" : "🎊 Đã tắt Hiệu ứng chủ đề");
+    }
   }
 
   function _resizeCanvas() {
@@ -661,27 +770,29 @@ const BirthdayFX = (() => {
     return true;
   }
 
-  function _makePiece(randomY = false) {
+  function _makePiece(cfg, randomY = false) {
+    const isSnow = cfg.particle === "snow";
+    const isPetal = cfg.particle === "petal";
     return {
       x: Math.random() * (_w || window.innerWidth || 1280),
-      y: randomY ? Math.random() * (_h || window.innerHeight || 720) : (-12 - Math.random() * 80),
-      vx: (Math.random() - 0.5) * 0.9,
-      vy: 1.15 + Math.random() * 1.9,
-      size: 6 + Math.random() * 6,
-      aspect: 0.45 + Math.random() * 0.45,
+      y: randomY ? Math.random() * (_h || window.innerHeight || 720) : (-16 - Math.random() * 80),
+      vx: (Math.random() - 0.5) * (isSnow ? 0.5 : 0.9),
+      vy: isSnow ? (0.7 + Math.random() * 1.15) : isPetal ? (0.95 + Math.random() * 1.35) : (1.15 + Math.random() * 1.9),
+      size: isSnow ? (2.2 + Math.random() * 3.6) : isPetal ? (5.5 + Math.random() * 5) : (6 + Math.random() * 6),
+      aspect: isPetal ? 0.65 : (0.45 + Math.random() * 0.45),
       angle: Math.random() * Math.PI * 2,
-      spin: (Math.random() - 0.5) * 0.11,
+      spin: (Math.random() - 0.5) * (isPetal ? 0.06 : 0.11),
       wobble: Math.random() * Math.PI * 2,
-      wobbleSpeed: 0.03 + Math.random() * 0.04,
-      color: COLORS[Math.floor(Math.random() * COLORS.length)],
+      wobbleSpeed: isSnow ? (0.015 + Math.random() * 0.025) : (0.028 + Math.random() * 0.04),
+      color: cfg.colors[Math.floor(Math.random() * cfg.colors.length)],
     };
   }
 
-  function _initConfetti() {
+  function _initParticles(cfg) {
     if (!_resizeCanvas()) return;
-    const count = (typeof liteMode !== "undefined" && liteMode) ? 22 : 48;
+    const count = (typeof liteMode !== "undefined" && liteMode) ? cfg.liteCount : cfg.count;
     _pieces = [];
-    for (let i = 0; i < count; i++) _pieces.push(_makePiece(true));
+    for (let i = 0; i < count; i++) _pieces.push(_makePiece(cfg, true));
   }
 
   function _setBanner(show) {
@@ -696,21 +807,20 @@ const BirthdayFX = (() => {
     const tl = (typeof parsedVocalTimeline !== "undefined" && Array.isArray(parsedVocalTimeline))
       ? parsedVocalTimeline : [];
 
-    // If synced lyrics exist: show during intro up to 0.5s before first word (clamped 4.5s..11s)
     if (tl.length && tl[0].firstWordMs > 0) {
       const firstWordSec = (tl[0].firstWordMs - (typeof syncOffsetMs === "number" ? syncOffsetMs : 0)) / 1000;
       const endSec = Math.max(4.5, Math.min(11, firstWordSec - 0.5));
       return nowSec < endSec;
     }
-    // No synced lyrics yet: show for first 7 seconds of playback (or until force hide timer)
     return nowSec < 7.5 && Date.now() < _bannerForceHideAt;
   }
 
   function _spawnSideEmoji() {
-    if (!_active) return;
+    if (!_active || !_currentTheme) return;
     if (typeof audio !== "undefined" && audio.paused) return;
+    const cfg = THEMES[_currentTheme];
     const layer = document.getElementById("bday-emoji-layer");
-    if (!layer) return;
+    if (!cfg || !layer) return;
 
     const existing = layer.querySelectorAll(".bday-emoji");
     if (existing.length >= MAX_EMOJIS) existing[0]?.remove();
@@ -719,7 +829,7 @@ const BirthdayFX = (() => {
     sides.forEach((onLeft, idx) => {
       const el = document.createElement("span");
       el.className = "bday-emoji";
-      el.textContent = EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
+      el.textContent = cfg.emojis[Math.floor(Math.random() * cfg.emojis.length)];
       const xPct = onLeft ? (2.5 + Math.random() * 14.5) : (83 + Math.random() * 14.5);
       const driftPx = Math.round((Math.random() - 0.5) * 44);
       const durMs = 4200 + Math.round(Math.random() * 2000);
@@ -735,10 +845,9 @@ const BirthdayFX = (() => {
   }
 
   function _tick(now) {
-    if (!_active) return;
+    if (!_active || !_currentTheme) return;
     _rafId = requestAnimationFrame(_tick);
 
-    // Throttle to ~30fps on liteMode, ~50fps normal for smooth low-CPU TV playback
     const minDelta = (typeof liteMode !== "undefined" && liteMode) ? 34 : 20;
     if (now - _lastFrameMs < minDelta) return;
     const dt = Math.min(2.2, (now - (_lastFrameMs || now)) / 16.67);
@@ -751,48 +860,76 @@ const BirthdayFX = (() => {
     _ctx.clearRect(0, 0, _w, _h);
     if (paused) return;
 
-    _ctx.globalAlpha = 0.78;
+    const cfg = THEMES[_currentTheme];
+    _ctx.globalAlpha = cfg.particle === "snow" ? 0.72 : 0.78;
     for (let i = 0; i < _pieces.length; i++) {
       const p = _pieces[i];
       p.wobble += p.wobbleSpeed * dt;
-      p.x += (p.vx + Math.sin(p.wobble) * 0.65) * dt;
+      p.x += (p.vx + Math.sin(p.wobble) * (cfg.particle === "snow" ? 0.45 : 0.65)) * dt;
       p.y += p.vy * dt;
       p.angle += p.spin * dt;
 
       if (p.y > _h + 18) {
-        _pieces[i] = _makePiece(false);
+        _pieces[i] = _makePiece(cfg, false);
         continue;
       }
       if (p.x < -20) p.x = _w + 15;
       else if (p.x > _w + 20) p.x = -15;
 
-      const flip = Math.cos(p.wobble * 1.4);
-      _ctx.save();
-      _ctx.translate(p.x, p.y);
-      _ctx.rotate(p.angle);
       _ctx.fillStyle = p.color;
-      _ctx.fillRect(-p.size / 2, -(p.size * p.aspect * flip) / 2, p.size, Math.max(1.5, Math.abs(p.size * p.aspect * flip)));
-      _ctx.restore();
+      if (cfg.particle === "snow") {
+        _ctx.beginPath();
+        _ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        _ctx.fill();
+      } else if (cfg.particle === "petal") {
+        _ctx.save();
+        _ctx.translate(p.x, p.y);
+        _ctx.rotate(p.angle);
+        _ctx.beginPath();
+        _ctx.ellipse(0, 0, p.size * 0.65, p.size * p.aspect * 0.55, 0, 0, Math.PI * 2);
+        _ctx.fill();
+        _ctx.restore();
+      } else {
+        const flip = Math.cos(p.wobble * 1.4);
+        _ctx.save();
+        _ctx.translate(p.x, p.y);
+        _ctx.rotate(p.angle);
+        _ctx.fillRect(-p.size / 2, -(p.size * p.aspect * flip) / 2, p.size, Math.max(1.5, Math.abs(p.size * p.aspect * flip)));
+        _ctx.restore();
+      }
     }
   }
 
-  function start() {
+  function start(themeKey = "birthday") {
+    const cfg = THEMES[themeKey];
+    if (!cfg) return;
     if (_active) stop();
     const stage = document.getElementById("birthday-stage");
     if (!stage) return;
+
     _active = true;
+    _currentTheme = themeKey;
     _bannerForceHideAt = Date.now() + 9000;
+    stage.dataset.theme = themeKey;
     stage.classList.add("active");
-    _initConfetti();
+
+    const titleEl = document.querySelector("#bday-intro-banner .bday-intro-title");
+    const subEl = document.querySelector("#bday-intro-banner .bday-intro-sub");
+    const tr = typeof window.t === "function" ? window.t : (s) => s;
+    if (titleEl) titleEl.textContent = tr(cfg.title);
+    if (subEl) subEl.textContent = tr(cfg.sub);
+
+    _initParticles(cfg);
     _setBanner(true);
     _spawnSideEmoji();
-    _emojiTimer = setInterval(_spawnSideEmoji, (typeof liteMode !== "undefined" && liteMode) ? 2200 : 1450);
+    _emojiTimer = setInterval(_spawnSideEmoji, (typeof liteMode !== "undefined" && liteMode) ? 2300 : 1500);
     _lastFrameMs = 0;
     _rafId = requestAnimationFrame(_tick);
   }
 
   function stop() {
     _active = false;
+    _currentTheme = null;
     if (_rafId) {
       cancelAnimationFrame(_rafId);
       _rafId = 0;
@@ -801,7 +938,10 @@ const BirthdayFX = (() => {
     _emojiTimer = null;
     _setBanner(false);
     const stage = document.getElementById("birthday-stage");
-    if (stage) stage.classList.remove("active");
+    if (stage) {
+      stage.classList.remove("active");
+      stage.removeAttribute("data-theme");
+    }
     if (_ctx && _w && _h) _ctx.clearRect(0, 0, _w, _h);
     const layer = document.getElementById("bday-emoji-layer");
     if (layer) layer.innerHTML = "";
@@ -809,16 +949,134 @@ const BirthdayFX = (() => {
   }
 
   function onSongLoaded(song) {
-    if (isBirthdaySong(song)) {
-      start();
+    _currentSongRef = song || null;
+    if (!_enabled) {
+      stop();
+      return;
+    }
+    const theme = detectTheme(song);
+    if (theme) {
+      start(theme);
     } else {
       stop();
     }
   }
 
-  return { onSongLoaded, start, stop, isBirthdaySong };
+  document.addEventListener("DOMContentLoaded", _syncButtonUI);
+  return { onSongLoaded, start, stop, toggle, detectTheme, isBirthdaySong: (s) => detectTheme(s) === "birthday" };
 })();
-window.BirthdayFX = BirthdayFX;
+window.ThemeFX = ThemeFX;
+window.BirthdayFX = ThemeFX;
+
+function toggleThemeFX() {
+  ThemeFX.toggle();
+}
+
+// ================= 6B. 5-SECOND MIC HANDOFF SCREEN BETWEEN SONGS =================
+const MicHandoff = (() => {
+  let _timer = null;
+  let _secondsLeft = 0;
+  let _pendingIndex = -1;
+  let _pendingUid = null;
+
+  function _hide() {
+    clearInterval(_timer);
+    _timer = null;
+    _pendingIndex = -1;
+    _pendingUid = null;
+    document.getElementById("mic-handoff-overlay")?.classList.remove("active");
+  }
+
+  function showForNextReady() {
+    if (typeof playQueue === "undefined" || !Array.isArray(playQueue)) return false;
+    const idx = playQueue.findIndex(i => i.status === "ready" && i.data);
+    if (idx === -1) return false;
+    const item = playQueue[idx];
+    const overlay = document.getElementById("mic-handoff-overlay");
+    if (!overlay) return false;
+
+    _hide();
+    _pendingIndex = idx;
+    _pendingUid = item.uid;
+    _secondsLeft = 5;
+
+    const thumbEl = document.getElementById("mh-thumb");
+    const titleEl = document.getElementById("mh-title");
+    const artistEl = document.getElementById("mh-artist");
+    const reqEl = document.getElementById("mh-requester");
+    const countEl = document.getElementById("mh-countdown");
+
+    const thumb = item.thumbnail || (item.video_id ? `/api/thumb/${item.video_id}` : "");
+    if (thumbEl) {
+      if (thumb) {
+        thumbEl.src = thumb;
+        thumbEl.style.display = "block";
+      } else {
+        thumbEl.style.display = "none";
+      }
+    }
+    if (titleEl) titleEl.textContent = item.title || item.data?.title || "Bài hát tiếp theo";
+    if (artistEl) artistEl.textContent = item.artist || item.data?.artist || "";
+    if (reqEl) {
+      if (item.requested_by) {
+        reqEl.textContent = `👤 Của ${item.requested_by}`;
+        reqEl.style.display = "inline-flex";
+      } else {
+        reqEl.style.display = "none";
+      }
+    }
+    if (countEl) countEl.textContent = String(_secondsLeft);
+
+    overlay.classList.add("active");
+    _timer = setInterval(() => {
+      _secondsLeft -= 1;
+      if (_secondsLeft <= 0) {
+        playNow();
+        return;
+      }
+      if (countEl) countEl.textContent = String(_secondsLeft);
+    }, 1000);
+    return true;
+  }
+
+  function _resolveIdx() {
+    if (_pendingUid != null && Array.isArray(playQueue)) {
+      const found = playQueue.findIndex(i => i.uid === _pendingUid);
+      if (found !== -1) return found;
+    }
+    return _pendingIndex;
+  }
+
+  function playNow() {
+    const idx = _resolveIdx();
+    _hide();
+    if (idx !== -1 && typeof playQueue !== "undefined" && playQueue[idx]?.data) {
+      const [item] = playQueue.splice(idx, 1);
+      if (typeof updateQueueBadge === "function") updateQueueBadge();
+      if (item.requested_by) item.data._requested_by = item.requested_by;
+      if (typeof loadSong === "function") loadSong(item.data);
+    } else if (typeof playNextInQueue === "function") {
+      playNextInQueue();
+    }
+  }
+
+  function skip() {
+    const idx = _resolveIdx();
+    _hide();
+    if (idx !== -1 && typeof playQueue !== "undefined" && playQueue[idx]) {
+      playQueue.splice(idx, 1);
+      if (typeof updateQueueBadge === "function") updateQueueBadge();
+    }
+    // If another song is ready, show handoff for it; else return home
+    if (!showForNextReady() && typeof returnToHomeStage === "function") {
+      const hasPending = playQueue.some(i => i.status === "queued" || i.status === "processing");
+      returnToHomeStage(true, hasPending);
+    }
+  }
+
+  return { showForNextReady, playNow, skip, cancel: _hide };
+})();
+window.MicHandoff = MicHandoff;
 
 // ================= 7. UX HELPERS (2-TAB MENU, CLEAR INPUTS, LIB TOOLS, NP FAV, REPLAY, GUEST REMOTE) =================
 function switchMoreMenuTab(tab, ev) {

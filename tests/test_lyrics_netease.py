@@ -109,3 +109,15 @@ def test_fetch_lyrics_with_meta_parallel_respects_priority(monkeypatch):
     assert src == "LyricsPlus"
     assert txt == "<tt>high-word</tt>"
     assert is_word is True
+
+    # Excluding LyricsPlus should fall through to NetEase
+    txt2, src2, is_word2 = lyrics.fetch_lyrics_with_meta(
+        "Test Song (Official MV)",
+        "Artist - Topic",
+        200,
+        video_id="dQw4w9WgXcQ",
+        exclude_sources=["LyricsPlus"],
+    )
+    assert src2 == "NetEase"
+    assert txt2 == "<tt>low-word</tt>"
+    assert is_word2 is True
