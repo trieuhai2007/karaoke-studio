@@ -73,10 +73,16 @@ function fmtEta(s) {
 function showToast(msg) {
   const t = document.getElementById("toast");
   if (!t) return;
+  const wasVisible = t.classList.contains("show");
   t.textContent = msg;
   t.classList.add("show");
+  if (wasVisible && !liteMode) {
+    t.classList.remove("toast-bump");
+    void t.offsetWidth;
+    t.classList.add("toast-bump");
+  }
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => { t.classList.remove("show"); }, 2800);
+  t._timer = setTimeout(() => { t.classList.remove("show", "toast-bump"); }, 2800);
 }
 
 // ================= WEB AUDIO: PITCH SHIFT & BEAT REACTIVE =================
@@ -205,9 +211,21 @@ function adjustPitch(delta) {
 }
 
 function setPitch(semi, persist = true) {
+  const prevPitch = pitchSemitones;
   pitchSemitones = Math.max(-6, Math.min(6, Math.round(Number(semi) || 0)));
+  const nextTxt = pitchSemitones > 0 ? `+${pitchSemitones}` : `${pitchSemitones}`;
   const lbl = document.getElementById("pitch-label");
-  if (lbl) lbl.textContent = pitchSemitones > 0 ? `+${pitchSemitones}` : `${pitchSemitones}`;
+  const btnVal = document.getElementById("tone-btn-val");
+  if (lbl) {
+    if (window.fxNumBlurPop && prevPitch !== pitchSemitones) window.fxNumBlurPop(lbl, nextTxt);
+    else lbl.textContent = nextTxt;
+  }
+  if (btnVal) {
+    if (window.fxNumBlurPop && prevPitch !== pitchSemitones) window.fxNumBlurPop(btnVal, nextTxt);
+    else btnVal.textContent = nextTxt;
+  }
+  const popOpen = document.getElementById("tone-popover-wrap")?.classList.contains("open");
+  document.getElementById("btn-tone-toggle")?.classList.toggle("active", pitchSemitones !== 0 || Boolean(popOpen));
   applyPitchParam();
   if (pitchSemitones !== 0 && !_audioCtx) initAudioGraph();
   if (persist) savePitchToServer();
@@ -737,13 +755,13 @@ function startGuideVocal(durationMs = 3000) {
 
     if (durationMs > 0) {
       let rem = Math.max(1, Math.ceil(durationMs / 1000));
-      if (btn) btn.textContent = `🎤 Đang nhắc (${rem}s)`;
+      if (btn) btn.textContent = String(rem);
       clearInterval(_guideTickTimer);
       clearTimeout(_guideAutoStopTimer);
       _guideTickTimer = setInterval(() => {
         rem -= 1;
         if (rem > 0 && btn && guideVocalActive) {
-          btn.textContent = `🎤 Đang nhắc (${rem}s)`;
+          btn.textContent = String(rem);
         }
       }, 1000);
       _guideAutoStopTimer = setTimeout(() => {
@@ -802,8 +820,16 @@ function stopGuideVocal() {
   _guideTickTimer = null;
   const btn = document.getElementById("btn-guide-vocal");
   if (btn) {
+    const wasGuiding = btn.classList.contains("guiding");
     btn.classList.remove("guiding");
-    btn.textContent = "✨ Nhắc giọng (3s)";
+    if (wasGuiding && !liteMode) {
+      btn.classList.remove("guiding-exit");
+      void btn.offsetWidth;
+      btn.classList.add("guiding-exit");
+      clearTimeout(btn._exitTimer);
+      btn._exitTimer = setTimeout(() => btn.classList.remove("guiding-exit"), 380);
+    }
+    btn.textContent = "✨ Nhắc giọng";
   }
   if (!guideVocalActive) return;
   guideVocalActive = false;
@@ -1604,6 +1630,8 @@ async function applyLyricsToPlayer(songData) {
 
 function returnToHomeStage(showNotice = false, hasPending = false) {
   window.BirthdayFX?.stop();
+  window.ArtistFX?.clear();
+  window.HostScoreboard?.onSongStarted(null);
   stopGuideVocal();
   window.syncNowPlayingFavBtn?.();
   resetRapAssistForSong(null);
@@ -1643,13 +1671,18 @@ function returnToHomeStage(showNotice = false, hasPending = false) {
   }
 
   document.body.classList.remove("is-playing-song", "stage-idle");
+  document.getElementById("app-header")?.classList.remove("search-expanded");
   clearTimeout(stageIdleTimer);
   emptyState?.classList.remove("is-hidden");
 
   const btnEdit = document.getElementById("btn-edit-lyrics");
   if (btnEdit) btnEdit.disabled = true;
   const btnPlay = document.getElementById("btn-play");
-  if (btnPlay) btnPlay.textContent = "▶ Phát";
+  if (btnPlay) {
+    btnPlay.classList.remove("is-playing");
+    const lbl = document.getElementById("btn-play-label");
+    if (lbl) lbl.textContent = "Phát";
+  }
   const timeCur = document.getElementById("time-cur");
   if (timeCur) timeCur.textContent = "0:00";
   const timeDur = document.getElementById("time-dur");
@@ -1689,6 +1722,7 @@ function loadSong(data, fromAutoplay = false) {
   window.Screensaver?.close();
   window.MicHandoff?.cancel();
   window.BirthdayFX?.onSongLoaded(data);
+  window.ArtistFX?.applyForSong(data);
   window.HostScoreboard?.onSongStarted(data);
   if (!fromAutoplay) {
     _autoplayConsecutiveCount = 0;
@@ -1820,8 +1854,13 @@ function restoreQueue() {
 }
 
 function updateQueueBadge() {
-  const btn = document.getElementById("btn-queue");
-  if (btn) btn.textContent = `🎶 Hàng chờ (${playQueue.length})`;
+  const badge = document.getElementById("hdr-q-badge");
+  if (badge) {
+    badge.textContent = ` (${playQueue.length})`;
+  } else {
+    const btn = document.getElementById("btn-queue");
+    if (btn) btn.textContent = `🎶 Hàng chờ (${playQueue.length})`;
+  }
   const mLbl = document.getElementById("mnav-q-lbl");
   if (mLbl) mLbl.textContent = playQueue.length ? `Chờ (${playQueue.length})` : "Hàng chờ";
   if (currentPanelMode === "queue") {
@@ -1910,9 +1949,15 @@ function renderStatusBanner(overrideItem) {
     return;
   }
   clearTimeout(statusBanner._clearTimer);
+  const prevMsg = statusBanner.dataset.lastMsg || "";
+  const nextMsg = items.map(it => it.message || "").join("|");
   statusBanner.innerHTML = items
     .map((it, i) => `<div style="${i > 0 ? "margin-top:10px;padding-top:10px;border-top:1px solid var(--glass-border);" : ""}">${_renderSingleJobHtml(it)}</div>`)
     .join("");
+  if (prevMsg && prevMsg !== nextMsg && !liteMode) {
+    statusBanner.querySelectorAll(".status-job-msg").forEach(el => el.classList.add("fx-text-blur-swap"));
+  }
+  statusBanner.dataset.lastMsg = nextMsg;
   statusBanner.classList.add("visible");
 }
 
@@ -2708,16 +2753,32 @@ function syncVocalNow(forcePlay = false, tight = false) {
   } catch (_) {}
 }
 
+function _setPlayButtonState(isPlaying) {
+  const btn = document.getElementById("btn-play");
+  const lbl = document.getElementById("btn-play-label");
+  if (!btn) return;
+  const changed = btn.classList.contains("is-playing") !== Boolean(isPlaying);
+  btn.classList.toggle("is-playing", Boolean(isPlaying));
+  if (lbl) {
+    lbl.textContent = isPlaying ? "Tạm dừng" : "Phát";
+    if (changed && !liteMode) {
+      lbl.classList.remove("fx-blur-swap");
+      void lbl.offsetWidth;
+      lbl.classList.add("fx-blur-swap");
+    }
+  }
+}
+
 audio.addEventListener("play", () => {
   initAudioGraph();
   if (_audioCtx && _audioCtx.state === "suspended") _audioCtx.resume().catch(() => {});
-  document.getElementById("btn-play").textContent = "⏸ Tạm dừng";
+  _setPlayButtonState(true);
   syncVocalNow(true, true);
   if (lyricPlayer && lyricPlayer.resume) lyricPlayer.resume();
 });
 
 audio.addEventListener("pause", () => {
-  document.getElementById("btn-play").textContent = "▶ Phát";
+  _setPlayButtonState(false);
   vocalAudio.pause();
   if (lyricPlayer && lyricPlayer.pause) lyricPlayer.pause();
 });
@@ -2880,10 +2941,13 @@ function toggleRomanization() {
 function toggleWebGL() {
   webglEnabled = !webglEnabled;
   const btn = document.getElementById("btn-webgl");
-  btn.classList.toggle("active", webglEnabled && !liteMode);
-  btn.textContent = `✨ Nền động: ${webglEnabled ? "Bật" : "Tắt"}`;
+  if (btn) {
+    btn.classList.toggle("active", webglEnabled && !liteMode);
+    btn.textContent = `✨ Nền động: ${webglEnabled ? "Bật" : "Tắt"}`;
+  }
   const showBg = webglEnabled && !liteMode;
-  document.getElementById("bg-webgl").style.display = showBg ? "block" : "none";
+  const bgEl = document.getElementById("bg-webgl");
+  if (bgEl) bgEl.style.display = showBg ? "block" : "none";
   if (bgRender) {
     if (showBg && bgRender.resume) bgRender.resume();
     if (!showBg && bgRender.pause) bgRender.pause();
@@ -2948,6 +3012,12 @@ function applyLiteMode(enabled, persist = true) {
   }
   if (liteMode) {
     document.documentElement.style.setProperty("--beat-scale", "1");
+    window.AudioViz?.reset?.();
+    window.ThemeFX?.stop?.();
+    window.ArtistFX?.clear?.();
+  } else if (typeof currentSong !== "undefined" && currentSong) {
+    window.ArtistFX?.applyForSong?.(currentSong);
+    window.ThemeFX?.onSongLoaded?.(currentSong);
   }
   if (persist) {
     try { localStorage.setItem("karaoke_lite_mode", liteMode ? "1" : "0"); } catch (_) {}
@@ -2956,7 +3026,7 @@ function applyLiteMode(enabled, persist = true) {
 
 function toggleLiteMode() {
   applyLiteMode(!liteMode, true);
-  showToast(liteMode ? "⚡ Đã bật Chế độ Máy nhẹ (tắt blur/WebGL, giảm FPS)" : "✨ Đã tắt Chế độ nhẹ (full hiệu ứng)");
+  showToast(liteMode ? "⚡ Đã bật Chế độ nhẹ (tắt nền động, bass glow, hiệu ứng đặc biệt & blur nặng)" : "✨ Đã tắt Chế độ nhẹ (bật full hiệu ứng)");
 }
 
 // Lyrics Modal + Background AI Auto-Align Progress
@@ -4439,13 +4509,14 @@ async function bootstrapApp() {
   try {
     setLyricFontSize(localStorage.getItem("karaoke_font_size") || "md");
     applyLiteMode(localStorage.getItem("karaoke_lite_mode") === "1", false);
-    applyAutoplayUI(localStorage.getItem("karaoke_autoplay_v1") === "1");
+    const apSaved = localStorage.getItem("karaoke_autoplay_v1");
+    applyAutoplayUI(apSaved === null ? true : apSaved === "1");
     initDeviceProfileUI();
     initShowRomanizationFromStorage();
   } catch (_) {
     setLyricFontSize("md");
     applyLiteMode(false, false);
-    applyAutoplayUI(false);
+    applyAutoplayUI(true);
     initDeviceProfileUI();
     initShowRomanizationFromStorage();
   }
@@ -5583,6 +5654,10 @@ let activeGuestRoom = null; // { code, guest_id, timer, tab, cat, lib }
 function openRoomModal() {
   const modal = document.getElementById("room-modal");
   if (!modal) return;
+  if (modal.classList.contains("open")) {
+    closeRoomModal();
+    return;
+  }
   modal.classList.add("open");
   _renderHostRoomModalUI();
 }
@@ -5609,7 +5684,9 @@ function _renderHostRoomModalUI() {
     if (activeEl) activeEl.style.display = "none";
     if (btnHdr) {
       btnHdr.classList.remove("room-live");
-      btnHdr.textContent = "📱 Phòng QR";
+      const lbl = btnHdr.querySelector(".hdr-lbl");
+      if (lbl) lbl.textContent = " Phòng QR";
+      else btnHdr.textContent = "📱 Phòng QR";
     }
     return;
   }
@@ -5625,7 +5702,9 @@ function _renderHostRoomModalUI() {
   if (urlHint) urlHint.textContent = activeHostRoom.join_url;
   if (btnHdr) {
     btnHdr.classList.add("room-live");
-    btnHdr.textContent = `📱 Phòng ${activeHostRoom.code} (${activeHostRoom.guest_count || 0})`;
+    const lbl = btnHdr.querySelector(".hdr-lbl");
+    if (lbl) lbl.textContent = ` Phòng ${activeHostRoom.code} (${activeHostRoom.guest_count || 0})`;
+    else btnHdr.textContent = `📱 Phòng ${activeHostRoom.code} (${activeHostRoom.guest_count || 0})`;
   }
   _syncTvQrCornerUI();
 }
@@ -5752,7 +5831,9 @@ async function _syncHostRoomTick() {
     const btnHdr = document.getElementById("btn-room-qr");
     if (btnHdr) {
       btnHdr.classList.add("room-live");
-      btnHdr.textContent = `📱 Phòng ${activeHostRoom.code} (${d.guest_count || 0})`;
+      const lbl = btnHdr.querySelector(".hdr-lbl");
+      if (lbl) lbl.textContent = ` Phòng ${activeHostRoom.code} (${d.guest_count || 0})`;
+      else btnHdr.textContent = `📱 Phòng ${activeHostRoom.code} (${d.guest_count || 0})`;
     }
     _syncTvQrCornerUI();
     for (const cmd of d.commands || []) {

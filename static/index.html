@@ -12,7 +12,7 @@
   <link rel="manifest" href="/static/manifest.json" />
   <meta name="theme-color" content="#fa2d48" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261220b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261220i" />
 </head>
 <body>
   <div id="bg-layer">
@@ -33,7 +33,13 @@
   <div id="host-score-hud" class="host-score-hud" aria-live="polite"></div>
   <div id="toast"></div>
 
-  <header>
+  <header id="app-header">
+    <button type="button" id="btn-search-toggle" class="hdr-search-toggle" onclick="toggleHeaderSearch(event)" title="Tìm kiếm / Dán link" aria-label="Tìm kiếm">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <line x1="20" y1="20" x2="16.65" y2="16.65"></line>
+      </svg>
+    </button>
     <div class="search-box">
       <div class="input-clear-wrap" style="flex:1;min-width:0;">
         <input id="query-input" type="text" placeholder="Nhập từ khóa tìm kiếm hoặc dán link YouTube rồi nhấn Enter..." oninput="syncClearBtn('query-input', 'btn-clear-query')" />
@@ -47,10 +53,12 @@
         </svg>
       </button>
     </div>
-    <button id="btn-explore" onclick="openExploreModal()">🧭 Khám phá</button>
-    <button id="btn-library" onclick="openLibrary(true)">📚 Thư viện</button>
-    <button id="btn-queue" onclick="openQueuePanel(true)">🎶 Hàng chờ (0)</button>
-    <button id="btn-room-qr" onclick="openRoomModal()" title="Mở phòng hát QR để điện thoại quét chọn bài & điều khiển chung">📱 Phòng QR</button>
+    <div class="hdr-spacer"></div>
+    <button id="btn-explore" onclick="openExploreModal()" title="Khám phá"><span class="hdr-ico">🧭</span><span class="hdr-lbl"> Khám phá</span></button>
+    <button id="btn-library" onclick="openLibrary(true)" title="Thư viện"><span class="hdr-ico">📚</span><span class="hdr-lbl"> Thư viện</span></button>
+    <button id="btn-queue" onclick="openQueuePanel(true)" title="Hàng chờ"><span class="hdr-ico">🎶</span><span class="hdr-lbl"> Hàng chờ</span><span id="hdr-q-badge" class="hdr-q-badge"> (0)</span></button>
+    <button id="btn-roulette-hdr" class="hdr-roulette-btn" onclick="openRouletteModal()" title="Vòng quay chọn bài"><span class="hdr-ico">🎰</span></button>
+    <button id="btn-room-qr" onclick="openRoomModal()" title="Mở phòng hát QR để điện thoại quét chọn bài & điều khiển chung"><span class="hdr-ico">📱</span><span class="hdr-lbl"> Phòng QR</span></button>
     <button id="btn-fullscreen" onclick="toggleFullscreen()" title="Toàn màn hình (Phím F)">⛶</button>
     <button id="btn-shop-badge" class="shop-badge-btn" onclick="openShopInboxModal()" title="Yêu cầu làm lời chạy chữ từ bản Web" style="display:none;">📩 <span id="shop-badge-count">0</span></button>
     <div class="menu-wrap">
@@ -63,13 +71,10 @@
 
         <div id="mpane-sing" class="more-menu-pane">
           <button id="btn-edit-lyrics" onclick="closeMoreMenu(); handleLyricsMenuAction();" disabled>📝 Chỉnh / Nhập lời</button>
-          <button id="btn-autoplay" onclick="toggleAutoplay()">🔁 Tự phát tiếp (Autoplay): Tắt</button>
+          <button id="btn-autoplay" class="active" onclick="toggleAutoplay()">🔁 Tự phát tiếp (Autoplay): Bật</button>
           <button id="btn-roulette" onclick="openRouletteModal()">🎰 Vòng quay chọn bài</button>
-          <button id="btn-visualizer" class="active" onclick="toggleVisualizer()">✨ Nền nhịp theo bass: Bật</button>
-          <button id="btn-theme-fx" class="active" onclick="toggleThemeFX()">🎊 Hiệu ứng chủ đề: Bật</button>
           <button id="btn-screensaver" onclick="openScreensaver()">🖼 Màn hình chờ (Screensaver)</button>
-          <button id="btn-webgl" class="active" onclick="toggleWebGL()">✨ Nền động: Bật</button>
-          <button id="btn-lite-mode" onclick="toggleLiteMode()" title="Giảm hiệu ứng blur/WebGL/60fps để chạy siêu mượt trên máy cấu hình nhẹ hoặc điện thoại">⚡ Chế độ nhẹ: Tắt</button>
+          <button id="btn-lite-mode" onclick="toggleLiteMode()" title="Tắt nền động, nền đập theo beat, hiệu ứng đặc biệt & blur nặng để chạy siêu mượt">⚡ Chế độ nhẹ: Tắt</button>
 
           <div class="menu-controls">
             <div id="menu-ctrl-offset-row" class="menu-ctrl-row">
@@ -252,7 +257,7 @@
         <div id="library-cat-bar" class="playlist-tabs-bar" style="margin-top:5px;"></div>
         <div id="playlist-tabs-bar" class="playlist-tabs-bar"></div>
         <div id="playlist-active-bar" class="playlist-active-bar" style="display:none;"></div>
-        <div id="library-toolbar" class="library-toolbar-collapsible" style="display:none;flex-wrap:wrap;gap:6px;margin-top:6px;">
+        <div id="library-toolbar" class="library-toolbar-collapsible">
           <button type="button" id="btn-lib-admin-pro" class="primary" onclick="window.open('/admin', '_blank')" title="Mở Trang Quản Trị Kho Nhạc toàn màn hình (xóa hàng loạt, lọc bài lỗi/trùng, sửa nhanh trên bảng)">🎛️ Quản lý kho (Pro)</button>
           <button type="button" id="btn-lib-review-mode" onclick="toggleReviewMode()" title="Bật chế độ duyệt bài chưa nghe trên máy tính — tự hiện nút xác nhận hoàn thiện sau mỗi bài">🧐 Duyệt bài: Tắt</button>
           <button type="button" id="btn-lib-batch-import" onclick="openBatchImportModal()" title="Dán link Playlist Spotify / YouTube để gửi lên hàng chờ Kaggle GPU">🚀 Nhập Playlist</button>
@@ -285,30 +290,46 @@
       </div>
 
       <div class="control-group">
-        <button id="btn-play" class="primary" onclick="togglePlay()">▶ Phát</button>
-        <button type="button" id="btn-replay" onclick="replayCurrentSong()" title="Hát lại từ đầu">⟲</button>
-        <button onclick="playNextInQueue()" title="Chuyển sang bài tiếp theo (Phím N)">⏭ Tiếp</button>
+        <button id="btn-play" class="primary play-swap-btn" onclick="togglePlay()" aria-label="Phát / Tạm dừng">
+          <span class="play-swap-icons" aria-hidden="true">
+            <svg class="ico-play" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"></polygon></svg>
+            <svg class="ico-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4.5" height="16" rx="1.5"></rect><rect x="13.5" y="4" width="4.5" height="16" rx="1.5"></rect></svg>
+          </span>
+          <span id="btn-play-label" class="play-swap-label">Phát</span>
+        </button>
+        <button type="button" id="btn-replay" class="player-icon-btn" onclick="replayCurrentSong()" title="Hát lại từ đầu" aria-label="Hát lại từ đầu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="1 4 1 10 7 10"></polyline>
+            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+          </svg>
+        </button>
+        <button type="button" id="btn-next-song" class="player-icon-btn" onclick="playNextInQueue()" title="Chuyển sang bài tiếp theo (Phím N)" aria-label="Bài tiếp theo">⏭<span class="btn-next-label"> Tiếp</span></button>
 
-        <div class="ctrl-pill" title="Đổi Tone nhạc (-6 đến +6 nửa cung)">
-          <span>🎹<span class="tone-word"> Tone</span></span>
-          <button type="button" onclick="adjustPitch(-1)">−</button>
-          <span id="pitch-label" onclick="resetPitch()" title="Bấm để về Tone gốc (0)" style="min-width:24px;text-align:center;cursor:pointer;font-weight:700;">0</span>
-          <button type="button" onclick="adjustPitch(1)">+</button>
+        <div id="tone-popover-wrap" class="tone-popover-wrap">
+          <button type="button" id="btn-tone-toggle" onclick="toggleTonePopover(event)" title="Đổi Tone nhạc (-6 đến +6 nửa cung)">
+            🎹 <span id="tone-btn-val" class="num-pop">0</span>
+          </button>
+          <div id="tone-popover" class="tone-popover gooey-pop" onclick="event.stopPropagation()">
+            <button type="button" class="tone-step-btn" onclick="adjustPitch(1)" title="Tăng 1 nửa cung">+</button>
+            <span id="pitch-label" class="tone-pop-val num-pop" onclick="resetPitch()" title="Bấm để về Tone gốc (0)">0</span>
+            <button type="button" class="tone-step-btn" onclick="adjustPitch(-1)" title="Giảm 1 nửa cung">−</button>
+            <button type="button" class="vocal-pop-reset" onclick="resetPitch()" title="Về Tone gốc (0)">Gốc</button>
+          </div>
         </div>
 
         <div id="vocal-popover-wrap" class="vocal-popover-wrap">
           <button type="button" id="btn-vocal-toggle" onclick="toggleVocalPopover(event)" title="Âm lượng giọng ca sĩ gốc (Di chuột / Bấm để chỉnh • Phím ↑ / ↓)">
-            🎤 <span id="vocal-btn-pct">0%</span>
+            🎤 <span id="vocal-btn-pct" class="num-pop">0%</span>
           </button>
-          <div id="vocal-popover" class="vocal-popover" onclick="event.stopPropagation()">
-            <span id="vocal-pct" class="vocal-pop-pct">0%</span>
+          <div id="vocal-popover" class="vocal-popover gooey-pop" onclick="event.stopPropagation()">
+            <span id="vocal-pct" class="vocal-pop-pct num-pop">0%</span>
             <div class="vocal-vslider-box">
               <input id="vocal-slider" type="range" min="0" max="100" value="0" oninput="setVocalLevel(this.value)" />
             </div>
             <button type="button" class="vocal-pop-reset" onclick="setVocalLevel(0)" title="Tắt giọng ca sĩ">0%</button>
           </div>
         </div>
-        <button type="button" id="btn-guide-vocal" onclick="triggerGuideVocal3s()" title="Bấm 1 lần (hoặc phím G) để nhắc giọng ca sĩ trong 3 giây rồi tự tắt">✨ Nhắc giọng (3s)</button>
+        <button type="button" id="btn-guide-vocal" onclick="triggerGuideVocal3s()" title="Bấm 1 lần (hoặc phím G) để nhắc giọng ca sĩ trong 3 giây rồi tự tắt">✨ Nhắc giọng</button>
         <button type="button" id="btn-review-quick" onclick="openReviewConfirmForCurrent()" style="display:none;" title="Xác nhận bài hát đã hoàn thiện hay cần sửa lời (Chỉ trên PC)">🧐 Duyệt bài</button>
       </div>
     </div>
@@ -594,9 +615,9 @@
     </div>
   </div>
 
-  <!-- Modal: Xác nhận tắt ứng dụng -->
-  <div id="shutdown-modal" class="modal-backdrop">
-    <div class="modal-box narrow shutdown-box">
+  <!-- Modal: Xác nhận tắt ứng dụng (pop-up gọn góc phải + phủ ám đỏ nhẹ, không che lời hát) -->
+  <div id="shutdown-modal" class="modal-backdrop shutdown-popover-backdrop" onclick="if(event.target===this) closeShutdownModal()">
+    <div class="modal-box narrow shutdown-box shutdown-popover-box">
       <div class="shutdown-icon-wrap">
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 2v10"></path>
@@ -844,9 +865,9 @@
     </div>
   </div>
 
-  <!-- Modal: Phòng hát Karaoke QR Sync (Host TV / Laptop) -->
-  <div id="room-modal" class="modal-backdrop">
-    <div class="modal-box narrow" style="text-align:center;">
+  <!-- Modal: Phòng hát Karaoke QR Sync (pop-up gọn từ nút #btn-room-qr, không fullscreen) -->
+  <div id="room-modal" class="modal-backdrop qr-popover-backdrop" onclick="if(event.target===this) closeRoomModal()">
+    <div id="room-modal-box" class="modal-box narrow qr-popover-box" style="text-align:center;">
       <div style="display:flex;align-items:center;justify-content:space-between;text-align:left;">
         <strong style="font-size:15.5px;">📱 Phòng hát QR (Điều khiển chung)</strong>
         <button onclick="closeRoomModal()" style="padding:4px 10px;">✕</button>
@@ -907,7 +928,7 @@
     </div>
 
     <!-- 2 mục chính kiểu Apple Segmented Control -->
-    <div class="guest-main-seg" role="tablist">
+    <div class="guest-main-seg" role="tablist" data-active="playing">
       <button type="button" id="gmain-tab-playing" class="active" onclick="switchGuestMainTab('playing')">🎧 Đang phát</button>
       <button type="button" id="gmain-tab-pick" onclick="switchGuestMainTab('pick')">🎵 Chọn nhạc</button>
     </div>
@@ -1165,10 +1186,10 @@
   <audio id="vocal-player" crossorigin="anonymous"></audio>
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261211c"></script>
-  <script src="/static/library.js?v=20261218e"></script>
-  <script src="/static/app.js?v=20261220a"></script>
-  <script src="/static/party-visuals.js?v=20261220a"></script>
-  <script src="/static/scoring.js?v=20261220a"></script>
-  <script src="/static/i18n.js?v=20261220a"></script>
+  <script src="/static/library.js?v=20261220h"></script>
+  <script src="/static/app.js?v=20261220h"></script>
+  <script src="/static/party-visuals.js?v=20261220h"></script>
+  <script src="/static/scoring.js?v=20261220h"></script>
+  <script src="/static/i18n.js?v=20261220h"></script>
 </body>
 </html>

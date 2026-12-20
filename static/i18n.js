@@ -77,6 +77,8 @@
     "Chuyển sang Chọn nhạc để đẩy bài nhé!": "Switch to Pick Music to queue a song!",
     "⏹ Tắt Mic": "⏹ Stop Mic",
     "🎙 Sẵn sàng chấm điểm": "🎙 Ready to score",
+    "🥁 Đang tổng kết điểm...": "🥁 Calculating final score...",
+    "ĐANG HÁT": "SINGING",
     "Độ trễ:": "Latency:",
     "▶ Bài tiếp theo": "▶ Next Song",
     "⟲ Hát lại": "⟲ Sing Again",
@@ -191,8 +193,12 @@
     // Player Bar & Mobile Nav
     "▶ Phát": "▶ Play",
     "⏸ Tạm dừng": "⏸ Pause",
+    "Phát": "Play",
+    "Tạm dừng": "Pause",
+    "Gốc": "0",
     "⏭ Tiếp": "⏭ Next",
     "Chuyển sang bài tiếp theo (Phím N)": "Next song in queue (Key N)",
+    "✨ Nhắc giọng": "✨ Guide Vocal",
     "✨ Nhắc giọng (3s)": "✨ Guide Vocal (3s)",
     "Bấm 1 lần (hoặc phím G) để nhắc giọng ca sĩ trong 3 giây rồi tự tắt":
       "Click (or press G) for a 3-second guide vocal",
@@ -299,6 +305,7 @@
     [/^🔁 Đã đổi sang (.+) \((Word-by-Word|Line-by-Line)\)!$/, (_, src, kind) => `🔁 Switched to ${src} (${kind})!`],
     [/^⏳ Đang thử nguồn lời khác \(bỏ qua: (.+)\)\.\.\.$/, (_, list) => `⏳ Trying another source (skipping: ${list})...`],
     [/^🏆 BXH TRỰC TIẾP • (\d+) NGƯỜI$/, (_, n) => `🏆 LIVE BOARD • ${n} SINGERS`],
+    [/^🎙 ĐANG HÁT • (\d+) NGƯỜI$/, (_, n) => `🎙 SINGING • ${n} SINGERS`],
     [/^🎤 KẾT QUẢ HÁT — (.+)$/, (_, name) => `🎤 FINAL SCORE — ${name}`],
   ];
 

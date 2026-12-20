@@ -25,12 +25,9 @@ const HostScoreboard = (() => {
   }
 
   function onSongStarted(song) {
-    const newVid = song?.video_id || "";
-    if (newVid !== _currentVid) {
-      _scores.clear();
-      _lastRankOrder = "";
-      _currentVid = newVid;
-    }
+    _scores.clear();
+    _lastRankOrder = "";
+    _currentVid = song?.video_id || "";
     hideSummary();
     _renderHud();
   }
@@ -47,9 +44,10 @@ const HostScoreboard = (() => {
     const p = cmd.payload || {};
     const sender = String(cmd.sender || "Khách").trim().slice(0, 24) || "Khách";
     const key = String(p.guest_id || sender).trim().slice(0, 32) || sender;
-    if (p.video_id && _currentVid && p.video_id !== _currentVid) return;
+    if (!_currentVid || (p.video_id && p.video_id !== _currentVid)) return;
 
     const prev = _scores.get(key) || { score: 0, combo: 0, max_combo: 0 };
+    const isActive = Boolean(p.active) && !Boolean(p.finished);
     const entry = {
       key,
       name: sender,
@@ -59,10 +57,10 @@ const HostScoreboard = (() => {
       perfect_pct: Math.max(0, Math.min(100, Number(p.perfect_pct) || 0)),
       good_pct: Math.max(0, Math.min(100, Number(p.good_pct) || 0)),
       last_grade: String(p.last_grade || "").toUpperCase(),
-      active: Boolean(p.active),
+      active: isActive,
       finished: Boolean(p.finished),
       updatedAt: Date.now(),
-      _justChanged: prev.score !== Number(p.score || 0),
+      _justChanged: prev.last_grade !== String(p.last_grade || "").toUpperCase(),
     };
     _scores.set(key, entry);
     _renderHud();
@@ -86,7 +84,8 @@ const HostScoreboard = (() => {
       hud.classList.remove("visible");
       return;
     }
-    const entries = _getSortedEntries().filter(e => e.active || (Date.now() - e.updatedAt) < 12000);
+    // Only show actively singing mics — hides immediately when a guest turns off their mic
+    const entries = _getSortedEntries().filter(e => e.active);
     if (!entries.length) {
       hud.classList.remove("visible");
       return;
@@ -97,62 +96,101 @@ const HostScoreboard = (() => {
     const rankChanged = _lastRankOrder && _lastRankOrder !== rankSig;
     _lastRankOrder = rankSig;
 
+    // During singing, hide numeric scores to build anticipation — show live PERFECT / GOOD / OK + Combo only!
     if (entries.length === 1) {
       const e = entries[0];
-      const gradeHtml = e.last_grade && e.last_grade !== "MISS"
-        ? `<span class="sh-grade ${_gradeClass(e.last_grade)}">${esc(e.last_grade)}</span>`
-        : "";
+      const gradeLabel = e.last_grade && e.last_grade !== "MISS" ? e.last_grade : "ĐANG HÁT";
+      const gradeCls = e.last_grade && e.last_grade !== "MISS" ? _gradeClass(e.last_grade) : "";
       const comboHtml = e.combo >= 2 ? `<span class="sh-combo">x${e.combo}</span>` : "";
       hud.className = `host-score-hud visible solo${rankChanged ? " rank-pop" : ""}`;
       hud.innerHTML = `
         <div class="sh-solo-row">
           <span class="sh-mic-dot"></span>
           <span class="sh-name">${esc(e.name)}</span>
-          <span class="sh-score-big">${e.score}</span>
-          ${gradeHtml}
+          <span class="sh-grade ${gradeCls}">${esc(gradeLabel)}</span>
           ${comboHtml}
         </div>
-        <div class="sh-bar-track"><div class="sh-bar-fill" style="transform:scaleX(${(e.score / 100).toFixed(3)})"></div></div>
       `;
     } else {
       const top = entries.slice(0, 5);
-      const medals = ["👑", "🥈", "🥉"];
       hud.className = `host-score-hud visible group${rankChanged ? " rank-pop" : ""}`;
       hud.innerHTML = `
-        <div class="sh-group-head">🏆 BXH TRỰC TIẾP • ${entries.length} NGƯỜI</div>
+        <div class="sh-group-head">🎙 ĐANG HÁT • ${entries.length} NGƯỜI</div>
         <div class="sh-group-list">
-          ${top.map((e, i) => `
-            <div class="sh-group-item ${i === 0 ? "is-lead" : ""}">
+          ${top.map((e) => {
+            const gradeLabel = e.last_grade && e.last_grade !== "MISS" ? e.last_grade : "SINGING";
+            const gradeCls = e.last_grade && e.last_grade !== "MISS" ? _gradeClass(e.last_grade) : "";
+            const comboHtml = e.combo >= 2 ? `<span class="sh-combo">x${e.combo}</span>` : "";
+            return `
+            <div class="sh-group-item">
               <div class="sh-gi-top">
-                <span class="sh-rank">${medals[i] || `#${i + 1}`}</span>
+                <span class="sh-mic-dot"></span>
                 <span class="sh-name">${esc(e.name)}</span>
-                ${e.last_grade && e.last_grade !== "MISS" ? `<span class="sh-grade mini ${_gradeClass(e.last_grade)}">${esc(e.last_grade)}</span>` : ""}
-                <span class="sh-gi-score">${e.score}</span>
+                <span class="sh-grade mini ${gradeCls}">${esc(gradeLabel)}</span>
+                ${comboHtml}
               </div>
-              <div class="sh-bar-track mini"><div class="sh-bar-fill" style="transform:scaleX(${(e.score / 100).toFixed(3)})"></div></div>
-            </div>
-          `).join("")}
+            </div>`;
+          }).join("")}
         </div>
       `;
     }
   }
 
-  function _animateCountUp(el, targetScore) {
-    if (!el) return;
+  let _buildupTimer = null;
+  let _rankTimer = null;
+
+  function _animateCountUp(el, targetScore, startFrom = 0, dur = 1050, onDone = null) {
+    if (!el) {
+      if (onDone) onDone();
+      return;
+    }
     if (_countUpRaf) cancelAnimationFrame(_countUpRaf);
     const startMs = performance.now();
-    const dur = 950;
+    const span = targetScore - startFrom;
     const step = (now) => {
       const p = Math.min(1, (now - startMs) / dur);
-      const eased = 1 - Math.pow(1 - p, 3);
-      el.textContent = String(Math.round(targetScore * eased));
+      // Smooth exponential deceleration like Apple Fitness ring reveal
+      const eased = 1 - Math.pow(1 - p, 4);
+      el.textContent = String(Math.round(startFrom + span * eased));
       if (p < 1) {
         _countUpRaf = requestAnimationFrame(step);
       } else {
         el.textContent = String(targetScore);
+        if (onDone) onDone();
       }
     };
     _countUpRaf = requestAnimationFrame(step);
+  }
+
+  function _animateMiniCount(el, target, delayMs = 0, dur = 750) {
+    if (!el) return;
+    const run = () => {
+      const startFrom = Math.max(0, Math.min(50, target - 28));
+      const t0 = performance.now();
+      const tick = (now) => {
+        const p = Math.min(1, (now - t0) / dur);
+        const eased = 1 - Math.pow(1 - p, 3);
+        el.textContent = String(Math.round(startFrom + (target - startFrom) * eased));
+        if (p < 1) requestAnimationFrame(tick);
+        else el.textContent = String(target);
+      };
+      requestAnimationFrame(tick);
+    };
+    if (delayMs > 0) setTimeout(run, delayMs);
+    else run();
+  }
+
+  function _renderBuildup() {
+    const card = document.getElementById("score-summary-card");
+    if (!card) return;
+    card.className = "ssum-card buildup";
+    card.innerHTML = `
+      <div class="ssum-buildup">
+        <div class="ssum-spinner-ring"></div>
+        <div class="ssum-buildup-txt">🥁 Đang tổng kết điểm...</div>
+        <div class="ssum-sweep-track"><div class="ssum-sweep-bar"></div></div>
+      </div>
+    `;
   }
 
   function _renderSummaryContent(entries, animate = true) {
@@ -166,29 +204,44 @@ const HostScoreboard = (() => {
     if (entries.length === 1) {
       const e = entries[0];
       const rk = _rankInfo(e.score);
+      const startNum = animate ? Math.max(0, Math.min(50, e.score - 32)) : e.score;
       card.className = "ssum-card solo";
       card.innerHTML = `
-        <div class="ssum-badge">🎤 KẾT QUẢ HÁT — ${esc(e.name.toUpperCase())}</div>
+        <div class="ssum-badge ssum-reveal-item" style="animation-delay:0.04s">🎤 KẾT QUẢ HÁT — ${esc(e.name.toUpperCase())}</div>
         <div class="ssum-hero">
           <div class="ssum-score-wrap">
-            <span id="ssum-solo-num" class="ssum-score-num">${animate ? 0 : e.score}</span>
+            <span id="ssum-solo-num" class="ssum-score-num">${startNum}</span>
             <span class="ssum-score-denom">/ 100</span>
           </div>
-          <div class="ssum-rank-badge ${rk.cls}">${rk.grade}</div>
+          <div class="ssum-rank-wrap">
+            <div id="ssum-rank-burst" class="ssum-rank-burst"></div>
+            <div id="ssum-rank-badge" class="ssum-rank-badge ${rk.cls} ${animate ? "is-waiting" : ""}">${rk.grade}</div>
+          </div>
         </div>
-        <div class="ssum-song">${esc(songLine)}</div>
+        <div class="ssum-song ssum-reveal-item" style="animation-delay:0.16s">${esc(songLine)}</div>
         <div class="ssum-stats-row">
-          <div class="ssum-stat good"><small>PERFECT</small><strong>${e.perfect_pct}%</strong></div>
-          <div class="ssum-stat mid"><small>GOOD</small><strong>${e.good_pct}%</strong></div>
-          <div class="ssum-stat combo"><small>MAX COMBO</small><strong>x${e.max_combo}</strong></div>
+          <div class="ssum-stat good ssum-reveal-item" style="animation-delay:0.28s"><small>PERFECT</small><strong>${e.perfect_pct}%</strong></div>
+          <div class="ssum-stat mid ssum-reveal-item" style="animation-delay:0.38s"><small>GOOD</small><strong>${e.good_pct}%</strong></div>
+          <div class="ssum-stat combo ssum-reveal-item" style="animation-delay:0.48s"><small>MAX COMBO</small><strong>x${e.max_combo}</strong></div>
         </div>
-        <div class="ssum-tagline">${esc(rk.msg)}</div>
-        <div class="ssum-actions">
+        <div class="ssum-tagline ssum-reveal-item" style="animation-delay:0.62s">${esc(rk.msg)}</div>
+        <div class="ssum-actions ssum-reveal-item" style="animation-delay:0.74s">
           <button type="button" class="primary" onclick="HostScoreboard.continueNext()">▶ Bài tiếp theo</button>
           <button type="button" onclick="HostScoreboard.replaySong()">⟲ Hát lại</button>
         </div>
       `;
-      if (animate) _animateCountUp(document.getElementById("ssum-solo-num"), e.score);
+      if (animate) {
+        _animateCountUp(document.getElementById("ssum-solo-num"), e.score, startNum, 1020, () => {
+          document.getElementById("ssum-rank-badge")?.classList.remove("is-waiting");
+          document.getElementById("ssum-rank-badge")?.classList.add("slam-in");
+          document.getElementById("ssum-rank-burst")?.classList.add("burst-go");
+          if (e.score >= 90 && window.PartyMode) {
+            for (let i = 0; i < 6; i++) {
+              setTimeout(() => window.PartyMode.spawnReaction({ emoji: i % 2 === 0 ? "🎉" : "🏆" }), i * 160);
+            }
+          }
+        });
+      }
     } else {
       const p1 = entries[0];
       const p2 = entries[1];
@@ -206,7 +259,7 @@ const HostScoreboard = (() => {
             ${place === 1 ? `<div class="pod-crown">👑</div>` : ""}
             <div class="pod-avatar">${esc(init)}</div>
             <div class="pod-name">${esc(item.name)}</div>
-            <div class="pod-score">${item.score}</div>
+            <div id="pod-score-${place}" class="pod-score">${animate ? Math.max(0, item.score - 28) : item.score}</div>
             <div class="pod-rank ${rk.cls}">${rk.grade}</div>
             <div class="pod-base">${label}</div>
           </div>
@@ -215,15 +268,15 @@ const HostScoreboard = (() => {
 
       card.className = "ssum-card group";
       card.innerHTML = `
-        <div class="ssum-badge">🏆 BẢNG XẾP HẠNG PHÒNG HÁT</div>
-        <div class="ssum-song">${esc(songLine)} • ${entries.length} người tham gia</div>
+        <div class="ssum-badge ssum-reveal-item" style="animation-delay:0.05s">🏆 BẢNG XẾP HẠNG PHÒNG HÁT</div>
+        <div class="ssum-song ssum-reveal-item" style="animation-delay:0.12s">${esc(songLine)} • ${entries.length} người tham gia</div>
         <div class="pod-grid">
           ${podSlot(p2, 2, "#2")}
           ${podSlot(p1, 1, "#1")}
           ${podSlot(p3, 3, "#3")}
         </div>
         ${rest.length ? `
-          <div class="pod-rest">
+          <div class="pod-rest ssum-reveal-item" style="animation-delay:1.25s">
             ${rest.map((r, i) => `
               <div class="pod-rest-row">
                 <span>#${i + 4}</span>
@@ -233,16 +286,28 @@ const HostScoreboard = (() => {
             `).join("")}
           </div>
         ` : ""}
-        <div class="ssum-highlight">
+        <div class="ssum-highlight ssum-reveal-item" style="animation-delay:1.4s">
           🔥 Combo cao nhất: <strong>${esc(bestCombo.name)} (x${bestCombo.max_combo})</strong>
           &nbsp;•&nbsp;
           ✨ Cả nhóm đồng điệu: <strong>${avg}%</strong>
         </div>
-        <div class="ssum-actions">
+        <div class="ssum-actions ssum-reveal-item" style="animation-delay:1.55s">
           <button type="button" class="primary" onclick="HostScoreboard.continueNext()">▶ Bài tiếp theo</button>
           <button type="button" onclick="HostScoreboard.replaySong()">⟲ Hát lại</button>
         </div>
       `;
+      if (animate) {
+        if (p3) _animateMiniCount(document.getElementById("pod-score-3"), p3.score, 220, 680);
+        if (p2) _animateMiniCount(document.getElementById("pod-score-2"), p2.score, 560, 720);
+        if (p1) _animateMiniCount(document.getElementById("pod-score-1"), p1.score, 1020, 880);
+        if (p1 && p1.score >= 88 && window.PartyMode) {
+          setTimeout(() => {
+            for (let i = 0; i < 6; i++) {
+              setTimeout(() => window.PartyMode.spawnReaction({ emoji: i % 2 === 0 ? "👑" : "🎉" }), i * 160);
+            }
+          }, 1400);
+        }
+      }
     }
   }
 
@@ -250,21 +315,29 @@ const HostScoreboard = (() => {
     const overlay = document.getElementById("score-summary-overlay");
     if (!overlay) return;
     _summaryOpen = true;
+    clearTimeout(_buildupTimer);
+    clearTimeout(_rankTimer);
     document.getElementById("host-score-hud")?.classList.remove("visible");
-    _renderSummaryContent(entries, true);
-    overlay.classList.add("active");
 
-    // Celebrate high score with PartyMode emojis
-    const topScore = entries[0]?.score || 0;
-    if (topScore >= 85 && window.PartyMode) {
-      for (let i = 0; i < 4; i++) {
-        setTimeout(() => window.PartyMode.spawnReaction({ emoji: i % 2 === 0 ? "🎉" : "🏆" }), i * 260);
-      }
+    const skipBuildup = typeof liteMode !== "undefined" && liteMode;
+    if (skipBuildup) {
+      _renderSummaryContent(entries, false);
+      overlay.classList.add("active");
+      return;
     }
+
+    // Phase 1: dramatic suspense build-up (~0.85s), then unveil results!
+    _renderBuildup();
+    overlay.classList.add("active");
+    _buildupTimer = setTimeout(() => {
+      if (_summaryOpen) _renderSummaryContent(_getSortedEntries().length ? _getSortedEntries() : entries, true);
+    }, 860);
   }
 
   function hideSummary() {
     _summaryOpen = false;
+    clearTimeout(_buildupTimer);
+    clearTimeout(_rankTimer);
     if (_countUpRaf) {
       cancelAnimationFrame(_countUpRaf);
       _countUpRaf = 0;
@@ -471,8 +544,22 @@ const RemoteMicScorer = (() => {
     const ringEl = document.getElementById("guest-mic-ring");
     const latEl = document.getElementById("guest-mic-latency");
 
-    if (scoreEl) scoreEl.textContent = String(_lastScore);
-    if (comboEl) comboEl.textContent = `x${_combo}`;
+    if (scoreEl) {
+      const prevS = Number(scoreEl.textContent) || 0;
+      if (window.fxRollNumber && prevS !== _lastScore) {
+        window.fxRollNumber(scoreEl, String(_lastScore), _lastScore > prevS ? "up" : "down");
+      } else {
+        scoreEl.textContent = String(_lastScore);
+      }
+    }
+    if (comboEl) {
+      const nextComboTxt = `x${_combo}`;
+      if (window.fxRollNumber && comboEl.textContent !== nextComboTxt) {
+        window.fxRollNumber(comboEl, nextComboTxt, _combo > 0 ? "up" : "down");
+      } else {
+        comboEl.textContent = nextComboTxt;
+      }
+    }
     if (latEl) latEl.textContent = `${_latencyOffsetSec >= 0 ? "+" : ""}${_latencyOffsetSec.toFixed(1)}s`;
     if (ringEl) ringEl.style.setProperty("--score-pct", `${_lastScore}%`);
     if (gradeEl) {
@@ -648,7 +735,8 @@ const RemoteMicScorer = (() => {
   }
 
   function stop(notifyHost = false) {
-    if (notifyHost && _totalFrames > 0) _pushScore(true);
+    // Always tell Host active=false so TV HUD hides immediately even if 0 frames were scored
+    if (notifyHost) _pushScore(true);
     _active = false;
     if (_loopId) {
       cancelAnimationFrame(_loopId);

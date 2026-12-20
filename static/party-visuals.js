@@ -773,17 +773,20 @@ const ThemeFX = (() => {
   function _makePiece(cfg, randomY = false) {
     const isSnow = cfg.particle === "snow";
     const isPetal = cfg.particle === "petal";
+    // 3-layer parallax depth: distant particles are smaller, softer, and drift slower
+    const depth = 0.55 + Math.random() * 0.65;
     return {
       x: Math.random() * (_w || window.innerWidth || 1280),
       y: randomY ? Math.random() * (_h || window.innerHeight || 720) : (-16 - Math.random() * 80),
-      vx: (Math.random() - 0.5) * (isSnow ? 0.5 : 0.9),
-      vy: isSnow ? (0.7 + Math.random() * 1.15) : isPetal ? (0.95 + Math.random() * 1.35) : (1.15 + Math.random() * 1.9),
-      size: isSnow ? (2.2 + Math.random() * 3.6) : isPetal ? (5.5 + Math.random() * 5) : (6 + Math.random() * 6),
+      vx: (Math.random() - 0.5) * (isSnow ? 0.5 : 0.9) * depth,
+      vy: (isSnow ? (0.7 + Math.random() * 1.15) : isPetal ? (0.95 + Math.random() * 1.35) : (1.15 + Math.random() * 1.9)) * depth,
+      size: (isSnow ? (2.2 + Math.random() * 3.4) : isPetal ? (5.5 + Math.random() * 4.8) : (6 + Math.random() * 5.8)) * depth,
       aspect: isPetal ? 0.65 : (0.45 + Math.random() * 0.45),
       angle: Math.random() * Math.PI * 2,
       spin: (Math.random() - 0.5) * (isPetal ? 0.06 : 0.11),
       wobble: Math.random() * Math.PI * 2,
       wobbleSpeed: isSnow ? (0.015 + Math.random() * 0.025) : (0.028 + Math.random() * 0.04),
+      depth,
       color: cfg.colors[Math.floor(Math.random() * cfg.colors.length)],
     };
   }
@@ -861,11 +864,12 @@ const ThemeFX = (() => {
     if (paused) return;
 
     const cfg = THEMES[_currentTheme];
-    _ctx.globalAlpha = cfg.particle === "snow" ? 0.72 : 0.78;
+    const baseAlpha = cfg.particle === "snow" ? 0.76 : 0.84;
+    const wind = Math.sin(now * 0.00045) * 0.35;
     for (let i = 0; i < _pieces.length; i++) {
       const p = _pieces[i];
       p.wobble += p.wobbleSpeed * dt;
-      p.x += (p.vx + Math.sin(p.wobble) * (cfg.particle === "snow" ? 0.45 : 0.65)) * dt;
+      p.x += (p.vx + wind * p.depth + Math.sin(p.wobble) * (cfg.particle === "snow" ? 0.45 : 0.65)) * dt;
       p.y += p.vy * dt;
       p.angle += p.spin * dt;
 
@@ -876,6 +880,10 @@ const ThemeFX = (() => {
       if (p.x < -20) p.x = _w + 15;
       else if (p.x > _w + 20) p.x = -15;
 
+      // Soft bottom fade-out in the last 14% of viewport height
+      const fadeZone = _h * 0.86;
+      const yFade = p.y > fadeZone ? Math.max(0, 1 - (p.y - fadeZone) / (_h * 0.14)) : 1;
+      _ctx.globalAlpha = baseAlpha * (0.55 + 0.45 * p.depth) * yFade;
       _ctx.fillStyle = p.color;
       if (cfg.particle === "snow") {
         _ctx.beginPath();
@@ -950,7 +958,7 @@ const ThemeFX = (() => {
 
   function onSongLoaded(song) {
     _currentSongRef = song || null;
-    if (!_enabled) {
+    if (!_enabled || (typeof liteMode !== "undefined" && liteMode)) {
       stop();
       return;
     }
@@ -1120,13 +1128,58 @@ function toggleLibraryTools() {
   const bar = document.getElementById("library-toolbar");
   const btn = document.getElementById("btn-lib-tools-toggle");
   if (!bar) return;
-  const open = bar.style.display === "none" || !bar.style.display;
-  bar.style.display = open ? "flex" : "none";
+  const open = !bar.classList.contains("open");
+  bar.classList.toggle("open", open);
   if (btn) {
     btn.classList.toggle("active", open);
     btn.textContent = open ? "🛠 Công cụ ▴" : "🛠 Công cụ ▾";
   }
 }
+
+function toggleHeaderSearch(e) {
+  if (e) e.stopPropagation();
+  const hdr = document.getElementById("app-header");
+  if (!hdr) return;
+  const expanded = hdr.classList.toggle("search-expanded");
+  const btn = document.getElementById("btn-search-toggle");
+  btn?.classList.toggle("active", expanded);
+  if (expanded) {
+    const inp = document.getElementById("query-input");
+    setTimeout(() => inp?.focus(), 90);
+  } else {
+    document.getElementById("search-results-panel")?.classList.remove("open");
+  }
+}
+window.toggleHeaderSearch = toggleHeaderSearch;
+
+document.addEventListener("click", (ev) => {
+  const hdr = document.getElementById("app-header");
+  if (!hdr || !hdr.classList.contains("search-expanded")) return;
+  const searchBox = hdr.querySelector(".search-box");
+  const toggleBtn = document.getElementById("btn-search-toggle");
+  const results = document.getElementById("search-results-panel");
+  if (
+    searchBox?.contains(ev.target) ||
+    toggleBtn?.contains(ev.target) ||
+    results?.contains(ev.target)
+  ) return;
+  const inp = document.getElementById("query-input");
+  if (!inp || !inp.value.trim()) {
+    hdr.classList.remove("search-expanded");
+    toggleBtn?.classList.remove("active");
+    results?.classList.remove("open");
+  }
+});
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape") return;
+  const hdr = document.getElementById("app-header");
+  if (hdr?.classList.contains("search-expanded")) {
+    hdr.classList.remove("search-expanded");
+    document.getElementById("btn-search-toggle")?.classList.remove("active");
+    document.getElementById("search-results-panel")?.classList.remove("open");
+  }
+});
 
 function syncNowPlayingFavBtn() {
   const btn = document.getElementById("btn-np-fav");
@@ -1148,12 +1201,70 @@ window.syncNowPlayingFavBtn = syncNowPlayingFavBtn;
 async function toggleCurrentSongFavorite() {
   const vid = (typeof currentSong !== "undefined" && currentSong?.video_id) ? currentSong.video_id : "";
   if (!vid || typeof toggleFavoriteSong !== "function") return;
+  const btn = document.getElementById("btn-np-fav");
   await toggleFavoriteSong(vid);
   const inLib = (typeof libraryCache !== "undefined" && Array.isArray(libraryCache))
     ? libraryCache.find(s => s.video_id === vid) : null;
-  if (currentSong && inLib) currentSong.favorite = Boolean(inLib.favorite);
+  if (currentSong && inLib) {
+    currentSong.favorite = Boolean(inLib.favorite);
+    if (currentSong.favorite && btn) fxHeartParticles(btn);
+  }
   syncNowPlayingFavBtn();
 }
+
+function fxHeartParticles(anchorEl) {
+  if (!anchorEl || (typeof liteMode !== "undefined" && liteMode)) return;
+  const rect = anchorEl.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const glyphs = ["❤️", "💖", "✨", "💕", "❤️", "✨", "💗"];
+  const count = 7;
+  for (let i = 0; i < count; i++) {
+    const p = document.createElement("span");
+    p.className = "fx-heart-particle";
+    p.textContent = glyphs[i % glyphs.length];
+    const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+    const dist = 26 + Math.random() * 24;
+    p.style.left = `${cx}px`;
+    p.style.top = `${cy}px`;
+    p.style.setProperty("--hp-x", `${Math.round(Math.cos(angle) * dist)}px`);
+    p.style.setProperty("--hp-y", `${Math.round(Math.sin(angle) * dist)}px`);
+    p.addEventListener("animationend", () => p.remove(), { once: true });
+    document.body.appendChild(p);
+  }
+}
+window.fxHeartParticles = fxHeartParticles;
+
+function fxNumBlurPop(el, newText) {
+  if (!el) return;
+  if (el.textContent === newText) return;
+  el.textContent = newText;
+  if (typeof liteMode !== "undefined" && liteMode) return;
+  el.classList.remove("fx-num-blur-pop");
+  void el.offsetWidth;
+  el.classList.add("fx-num-blur-pop");
+}
+window.fxNumBlurPop = fxNumBlurPop;
+
+function toggleTonePopover(e) {
+  if (e) e.stopPropagation();
+  if (typeof closeVocalPopover === "function") closeVocalPopover();
+  const wrap = document.getElementById("tone-popover-wrap");
+  const opened = wrap?.classList.toggle("open");
+  document.getElementById("btn-tone-toggle")?.classList.toggle("active", Boolean(opened) || (typeof pitchSemitones === "number" && pitchSemitones !== 0));
+}
+window.toggleTonePopover = toggleTonePopover;
+
+function closeTonePopover() {
+  document.getElementById("tone-popover-wrap")?.classList.remove("open");
+  document.getElementById("btn-tone-toggle")?.classList.toggle("active", typeof pitchSemitones === "number" && pitchSemitones !== 0);
+}
+window.closeTonePopover = closeTonePopover;
+
+document.addEventListener("click", (ev) => {
+  const wrap = document.getElementById("tone-popover-wrap");
+  if (wrap && !wrap.contains(ev.target)) closeTonePopover();
+});
 
 function replayCurrentSong() {
   if (typeof currentSong === "undefined" || !currentSong) {
@@ -1208,6 +1319,8 @@ function dismissGuestNameBanner() {
 
 function switchGuestMainTab(tab) {
   const isPick = tab === "pick";
+  const seg = document.querySelector(".guest-main-seg");
+  if (seg) seg.dataset.active = isPick ? "pick" : "playing";
   document.getElementById("gmain-tab-playing")?.classList.toggle("active", !isPick);
   document.getElementById("gmain-tab-pick")?.classList.toggle("active", isPick);
   const pPlay = document.getElementById("gmain-pane-playing");
@@ -1222,6 +1335,48 @@ function switchGuestMainTab(tab) {
   }
 }
 window.switchGuestMainTab = switchGuestMainTab;
+
+// ================= 8. MICRO-INTERACTIONS (ROLLING NUMBERS) & ARTIST VIBE FX =================
+function fxRollNumber(el, newText, direction = "up") {
+  if (!el) return;
+  el.textContent = newText;
+  if (typeof liteMode !== "undefined" && liteMode) return;
+  const cls = direction === "down" ? "fx-num-roll-down" : "fx-num-roll-up";
+  el.classList.remove("fx-num-roll-up", "fx-num-roll-down");
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
+window.fxRollNumber = fxRollNumber;
+
+const ArtistFX = (() => {
+  const NEON_RE = /\b(?:blackpink|aespa|newjeans|bigbang|g-dragon|rhyder|hieuthuhai|mck|tlinh|low\s*g|binz|karik|suboi|dua\s*lipa|the\s*weeknd|edm|house|remix|vinahouse|rap|hip[\s-]?hop)\b/i;
+  const GOLD_RE = /\b(?:bolero|le\s*quyen|lệ\s*quyên|quang\s*dung|quang\s*dũng|dam\s*vinh\s*hung|đàm\s*vĩnh\s*hưng|phan\s*dinh\s*tung|phan\s*đinh\s*tùng|nhac\s*vang|nhạc\s*vàng|tết|tet|xuân|xuan)\b/i;
+  const ICE_RE = /\b(?:christmas|noel|giáng\s*sinh|giang\s*sinh|jingle\s*bell|winter|snow|xmas)\b/i;
+  const DREAM_RE = /\b(?:vũ\.|taylor\s*swift|billie\s*eilish|yoasobi|kenshi\s*yonezu|iu|lana\s*del\s*rey|ballad|r&b|indie|acoustic|lofi)\b/i;
+
+  function applyForSong(song) {
+    if (!document.body || (typeof liteMode !== "undefined" && liteMode)) {
+      clear();
+      return;
+    }
+    const hay = `${song?.title || ""} ${song?.artist || ""} ${song?.genre || ""}`.toLowerCase();
+    let vibe = "";
+    if (ICE_RE.test(hay)) vibe = "ice";
+    else if (GOLD_RE.test(hay)) vibe = "gold";
+    else if (NEON_RE.test(hay)) vibe = "neon";
+    else if (DREAM_RE.test(hay)) vibe = "dream";
+
+    if (vibe) document.body.dataset.vibe = vibe;
+    else document.body.removeAttribute("data-vibe");
+  }
+
+  function clear() {
+    document.body?.removeAttribute("data-vibe");
+  }
+
+  return { applyForSong, clear };
+})();
+window.ArtistFX = ArtistFX;
 
 function showGuestMicPrompt() {
   let asked = false;
