@@ -1957,6 +1957,84 @@ def admin_batch_refetch_lyrics(req: AdminBatchIdsRequest):
     return {"status": "ok", "found": len(found_vids), "total": len(vids), "results": results}
 
 
+@app.post("/api/admin/batch-itunes-meta")
+def admin_batch_itunes_meta(req: AdminBatchIdsRequest):
+    """Tìm và áp dụng metadata chuẩn (Tên bài, Ca sĩ, Album, Năm, Thể loại) từ iTunes hàng loạt (tối đa 50 bài/lượt)."""
+    _require_pc_admin()
+    from concurrent.futures import ThreadPoolExecutor
+    from server.itunes_meta import lookup_itunes_metadata
+
+    vids = list(dict.fromkeys(str(x).strip() for x in (req.video_ids or []) if str(x).strip()))[:50]
+    targets: list[tuple[str, Path, dict]] = []
+    for raw in vids:
+        try:
+            vid = _require_safe_id(raw)
+        except HTTPException:
+            continue
+        mf = CACHE_DIR / vid / "meta.json"
+        if not mf.exists():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        targets.append((vid, mf, data))
+
+    def _lookup_one(entry: tuple[str, Path, dict]):
+        vid, mf, data = entry
+        title = str(data.get("title") or "")
+        artist = str(data.get("artist") or "")
+        dur = int(data.get("duration") or 0)
+        found = lookup_itunes_metadata(title, artist, duration_sec=dur)
+        return vid, mf, data, found
+
+    updated_vids: list[str] = []
+    results: list[dict] = []
+    now = round(time.time(), 3)
+
+    if targets:
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="itunes") as pool:
+            for vid, mf, data, found in pool.map(_lookup_one, targets):
+                if not found:
+                    results.append({"video_id": vid, "ok": False, "title": str(data.get("title") or "")})
+                    continue
+                old_t = str(data.get("title") or "")
+                old_a = str(data.get("artist") or "")
+                data["title"] = found["title"] or old_t
+                data["artist"] = found["artist"] or old_a
+                if found.get("album"):
+                    data["album"] = found["album"]
+                if found.get("year"):
+                    data["year"] = found["year"]
+                if found.get("genre"):
+                    data["genre"] = found["genre"]
+                new_cat = detect_song_category(
+                    data["title"],
+                    data["artist"],
+                    lrc_sample=str(data.get("ttml") or data.get("lrc") or ""),
+                    saved_category="",
+                    genre=str(data.get("genre") or ""),
+                    album=str(data.get("album") or ""),
+                )
+                data["category"] = new_cat
+                data["updated_at"] = now
+                mf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                updated_vids.append(vid)
+                results.append({
+                    "video_id": vid,
+                    "ok": True,
+                    "old_title": old_t,
+                    "title": data["title"],
+                    "artist": data["artist"],
+                    "album": data.get("album", ""),
+                    "year": data.get("year", 0),
+                })
+
+    if updated_vids:
+        upload_meta_batch_async(updated_vids, "admin-batch-itunes")
+    return {"status": "ok", "updated": len(updated_vids), "total": len(targets), "results": results}
+
+
 @app.post("/api/admin/batch-romanize")
 def admin_batch_romanize(req: AdminBatchIdsRequest):
     """Lấy Romaji chính chủ (Lyrical Nonsense -> MeCab) hàng loạt cho các bài tiếng Nhật đã chọn."""
@@ -2272,6 +2350,14 @@ def api_lookup_itunes_meta(video_id: str, req: ItunesMetaRequest):
             data["year"] = found["year"]
         if found.get("genre"):
             data["genre"] = found["genre"]
+        data["category"] = detect_song_category(
+            data["title"],
+            data["artist"],
+            lrc_sample=str(data.get("ttml") or data.get("lrc") or ""),
+            saved_category="",
+            genre=str(data.get("genre") or ""),
+            album=str(data.get("album") or ""),
+        )
         data["updated_at"] = round(time.time(), 3)
         meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         enrich_meta_urls(CACHE_DIR / vid, data)

@@ -12,7 +12,7 @@
   <link rel="manifest" href="/static/manifest.json" />
   <meta name="theme-color" content="#fa2d48" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261219c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261220b" />
 </head>
 <body>
   <div id="bg-layer">
@@ -879,12 +879,12 @@
   <div id="guest-remote-view" style="display:none;">
     <div class="guest-header">
       <div>
-        <div style="font-weight:700;font-size:15px;">📱 Phòng Karaoke <span id="guest-room-code" style="color:var(--accent);"></span></div>
-        <div id="guest-host-sub" style="font-size:11.5px;color:var(--muted);">Đang kết nối...</div>
+        <div style="font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📱 Phòng <span id="guest-room-code" style="color:var(--accent);"></span></div>
+        <div id="guest-host-sub" style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Đang kết nối...</div>
       </div>
-      <div style="display:flex;gap:6px;align-items:center;">
-        <input id="guest-name-input" type="text" maxlength="20" placeholder="Tên bạn" onchange="saveGuestName()" style="width:92px;padding:5px 8px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;" />
-        <button type="button" onclick="leaveGuestRoom()" style="padding:5px 9px;font-size:12px;">Thoát</button>
+      <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+        <input id="guest-name-input" type="text" maxlength="20" placeholder="Tên bạn" onchange="saveGuestName()" style="width:74px;min-width:0;padding:5px 7px;border-radius:9px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;" />
+        <button type="button" onclick="leaveGuestRoom()" style="padding:5px 8px;font-size:11.5px;flex-shrink:0;">Thoát</button>
       </div>
     </div>
 
@@ -897,16 +897,35 @@
       </div>
     </div>
 
-    <div class="guest-now-card">
-      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
-        <div style="min-width:0;flex:1;">
-          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.6px;color:var(--muted);">Đang phát trên màn hình chính</div>
-          <div id="guest-now-title" style="font-size:15px;font-weight:700;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Chưa phát bài nào</div>
-          <div id="guest-now-artist" style="font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Chọn bài bên dưới để đẩy lên màn hình!</div>
-        </div>
-        <button type="button" id="btn-guest-controls-toggle" class="guest-ctrl-toggle" onclick="toggleGuestControlsCollapse()">🎛 Điều khiển ▴</button>
+    <div id="guest-mic-prompt" class="guest-mic-prompt" style="display:none;">
+      <div class="gmp-title">🎙 Bạn có muốn mở mic chấm điểm không?</div>
+      <div class="gmp-sub">Dùng điện thoại làm mic để hát chuẩn nốt &amp; lên BXH trực tiếp trên TV!</div>
+      <div class="gmp-actions">
+        <button type="button" class="primary" onclick="acceptGuestMicPrompt()">🎙 Mở mic ngay</button>
+        <button type="button" onclick="dismissGuestMicPrompt()">Để sau</button>
       </div>
-      <div id="guest-controls-collapsible">
+    </div>
+
+    <!-- 2 mục chính kiểu Apple Segmented Control -->
+    <div class="guest-main-seg" role="tablist">
+      <button type="button" id="gmain-tab-playing" class="active" onclick="switchGuestMainTab('playing')">🎧 Đang phát</button>
+      <button type="button" id="gmain-tab-pick" onclick="switchGuestMainTab('pick')">🎵 Chọn nhạc</button>
+    </div>
+
+    <!-- MỤC 1: ĐANG PHÁT (trực quan, đầy đủ điều khiển + Mic chấm điểm + cổ vũ) -->
+    <div id="gmain-pane-playing" class="guest-main-pane active">
+      <div class="guest-now-card">
+        <div class="guest-now-hero">
+          <div id="guest-now-cover-wrap" class="guest-now-cover-wrap">
+            <img id="guest-now-cover" class="guest-now-cover" alt="" style="display:none;" />
+            <div id="guest-now-cover-ph" class="guest-now-cover-ph">🎤</div>
+          </div>
+          <div class="guest-now-meta">
+            <div class="guest-now-kicker">Đang phát trên TV</div>
+            <div id="guest-now-title" class="guest-now-title">Chưa phát bài nào</div>
+            <div id="guest-now-artist" class="guest-now-artist">Chuyển sang Chọn nhạc để đẩy bài nhé!</div>
+          </div>
+        </div>
         <div id="guest-timeline-wrap" class="guest-timeline-wrap" style="display:none;">
           <span id="guest-time-cur" class="guest-time-lbl">0:00</span>
           <input id="guest-seek-bar" type="range" min="0" max="100" step="0.5" value="0" class="guest-seek-bar" aria-label="Tiến độ bài hát" />
@@ -916,78 +935,85 @@
           <button type="button" id="guest-btn-playpause" class="primary" onclick="sendGuestCmd('play_pause')">⏯ Phát/Dừng</button>
           <button type="button" onclick="sendGuestCmd('next')">⏭ Bài kế</button>
           <button type="button" onclick="sendGuestCmd('skip_intro')">⏩ Bỏ dạo</button>
-          <button type="button" onclick="sendGuestCmd('toggle_vocal')">✨ Nhắc giọng (3s)</button>
+          <button type="button" onclick="sendGuestCmd('toggle_vocal')">✨ Nhắc 3s</button>
           <button type="button" onclick="sendGuestCmd('pitch_down')">♭ Tone −</button>
           <button type="button" onclick="sendGuestCmd('pitch_up')">♯ Tone +</button>
         </div>
-        <div class="guest-react-bar">
-          <div class="guest-mic-row">
-            <button type="button" id="btn-guest-mic-toggle" class="guest-mic-btn" onclick="RemoteMicScorer.toggle()">🎙 Chấm điểm</button>
-          </div>
-          <div id="guest-mic-panel" class="guest-mic-panel">
-            <div class="gm-top">
-              <div id="guest-mic-ring" class="gm-score-ring">
-                <span id="guest-mic-score">0</span>
+      </div>
+
+      <div id="guest-rap-popup" class="guest-rap-popup" style="display:none;"></div>
+
+      <div class="guest-card-box">
+        <div class="guest-mic-row">
+          <button type="button" id="btn-guest-mic-toggle" class="guest-mic-btn" onclick="RemoteMicScorer.toggle()">🎙 Mở mic chấm điểm</button>
+        </div>
+        <div id="guest-mic-panel" class="guest-mic-panel">
+          <div class="gm-top">
+            <div id="guest-mic-ring" class="gm-score-ring">
+              <span id="guest-mic-score">0</span>
+            </div>
+            <div class="gm-meta">
+              <div class="gm-status" id="guest-mic-status">🎙 Sẵn sàng chấm điểm</div>
+              <div class="gm-badges">
+                <span id="guest-mic-grade" class="gm-grade">—</span>
+                <span class="gm-combo-lbl">Combo <strong id="guest-mic-combo">x0</strong></span>
               </div>
-              <div class="gm-meta">
-                <div class="gm-status" id="guest-mic-status">🎙 Sẵn sàng chấm điểm</div>
-                <div class="gm-badges">
-                  <span id="guest-mic-grade" class="gm-grade">—</span>
-                  <span class="gm-combo-lbl">Combo <strong id="guest-mic-combo">x0</strong></span>
-                </div>
-              </div>
-            </div>
-            <div class="gm-meter-track">
-              <div class="gm-meter-zone"></div>
-              <div id="guest-pitch-needle" class="gm-meter-needle"></div>
-            </div>
-            <div class="gm-latency-row">
-              <span>Độ trễ:</span>
-              <button type="button" onclick="RemoteMicScorer.nudgeLatency(-0.1)">−0.1s</button>
-              <strong id="guest-mic-latency">+0.0s</strong>
-              <button type="button" onclick="RemoteMicScorer.nudgeLatency(0.1)">+0.1s</button>
             </div>
           </div>
-          <div class="guest-react-emojis">
-            <button type="button" onclick="sendGuestReaction('❤️')" title="Thả tim">❤️</button>
-            <button type="button" onclick="sendGuestReaction('🔥')" title="Cháy quá">🔥</button>
-            <button type="button" onclick="sendGuestReaction('👏')" title="Vỗ tay">👏</button>
-            <button type="button" onclick="sendGuestReaction('🎉')" title="Pháo hoa">🎉</button>
-            <button type="button" onclick="sendGuestReaction('🎤')" title="Hát đỉnh">🎤</button>
-            <button type="button" onclick="sendGuestReaction('🌟')" title="Xuất sắc">🌟</button>
+          <div class="gm-meter-track">
+            <div class="gm-meter-zone"></div>
+            <div id="guest-pitch-needle" class="gm-meter-needle"></div>
           </div>
-          <div class="guest-cheer-row">
-            <input id="guest-cheer-input" type="text" maxlength="48" placeholder="Gửi lời cổ vũ lên màn hình TV..." onkeydown="if(event.key==='Enter') sendGuestCheerMessage()" />
-            <button type="button" class="primary" onclick="sendGuestCheerMessage()">Gửi</button>
+          <div class="gm-latency-row">
+            <span>Độ trễ:</span>
+            <button type="button" onclick="RemoteMicScorer.nudgeLatency(-0.1)">−0.1s</button>
+            <strong id="guest-mic-latency">+0.0s</strong>
+            <button type="button" onclick="RemoteMicScorer.nudgeLatency(0.1)">+0.1s</button>
           </div>
+        </div>
+      </div>
+
+      <div class="guest-card-box">
+        <div class="guest-react-emojis">
+          <button type="button" onclick="sendGuestReaction('❤️')" title="Thả tim">❤️</button>
+          <button type="button" onclick="sendGuestReaction('🔥')" title="Cháy quá">🔥</button>
+          <button type="button" onclick="sendGuestReaction('👏')" title="Vỗ tay">👏</button>
+          <button type="button" onclick="sendGuestReaction('🎉')" title="Pháo hoa">🎉</button>
+          <button type="button" onclick="sendGuestReaction('🎤')" title="Hát đỉnh">🎤</button>
+          <button type="button" onclick="sendGuestReaction('🌟')" title="Xuất sắc">🌟</button>
+        </div>
+        <div class="guest-cheer-row" style="margin-top:8px;">
+          <input id="guest-cheer-input" type="text" maxlength="48" placeholder="Gửi lời cổ vũ lên màn hình TV..." onkeydown="if(event.key==='Enter') sendGuestCheerMessage()" />
+          <button type="button" class="primary" onclick="sendGuestCheerMessage()">Gửi</button>
         </div>
       </div>
     </div>
 
-    <div id="guest-rap-popup" class="guest-rap-popup" style="display:none;"></div>
-
-    <div class="guest-tabs">
-      <button type="button" id="gtab-lib" class="active" onclick="switchGuestTab('lib')">📚 Kho nhạc</button>
-      <button type="button" id="gtab-search" onclick="switchGuestTab('search')">🔍 Tìm YT Music</button>
-      <button type="button" id="gtab-queue" onclick="switchGuestTab('queue')">🎶 Hàng chờ (<span id="guest-q-count">0</span>)</button>
-    </div>
-
-    <div id="guest-pane-lib" class="guest-pane">
-      <input id="guest-lib-filter" type="text" placeholder="Lọc nhanh bài trong kho nhạc..." oninput="renderGuestLibrary()" class="modal-input" style="width:100%;margin-bottom:8px;" />
-      <div id="guest-cat-bar" class="playlist-tabs-bar" style="margin-bottom:8px;"></div>
-      <div id="guest-lib-list" class="guest-list"></div>
-    </div>
-
-    <div id="guest-pane-search" class="guest-pane" style="display:none;">
-      <div style="display:flex;gap:6px;margin-bottom:8px;">
-        <input id="guest-search-input" type="text" placeholder="Gõ tên bài hát / ca sĩ để tìm trên YT Music..." class="modal-input" style="flex:1;" onkeydown="if(event.key==='Enter') runGuestSearch()" />
-        <button type="button" class="primary" onclick="runGuestSearch()">Tìm</button>
+    <!-- MỤC 2: CHỌN NHẠC (full màn hình thoáng để tìm & chọn bài) -->
+    <div id="gmain-pane-pick" class="guest-main-pane" style="display:none;">
+      <div class="guest-tabs">
+        <button type="button" id="gtab-lib" class="active" onclick="switchGuestTab('lib')">📚 Kho nhạc</button>
+        <button type="button" id="gtab-search" onclick="switchGuestTab('search')">🔍 Tìm YT</button>
+        <button type="button" id="gtab-queue" onclick="switchGuestTab('queue')">🎶 Hàng chờ (<span id="guest-q-count">0</span>)</button>
       </div>
-      <div id="guest-search-list" class="guest-list"></div>
-    </div>
 
-    <div id="guest-pane-queue" class="guest-pane" style="display:none;">
-      <div id="guest-queue-list" class="guest-list"></div>
+      <div id="guest-pane-lib" class="guest-pane">
+        <input id="guest-lib-filter" type="text" placeholder="Lọc nhanh bài trong kho nhạc..." oninput="renderGuestLibrary()" class="modal-input" style="width:100%;margin-bottom:8px;" />
+        <div id="guest-cat-bar" class="playlist-tabs-bar" style="margin-bottom:8px;"></div>
+        <div id="guest-lib-list" class="guest-list"></div>
+      </div>
+
+      <div id="guest-pane-search" class="guest-pane" style="display:none;">
+        <div style="display:flex;gap:6px;margin-bottom:8px;">
+          <input id="guest-search-input" type="text" placeholder="Gõ tên bài hát / ca sĩ để tìm trên YT Music..." class="modal-input" style="flex:1;min-width:0;" onkeydown="if(event.key==='Enter') runGuestSearch()" />
+          <button type="button" class="primary" onclick="runGuestSearch()">Tìm</button>
+        </div>
+        <div id="guest-search-list" class="guest-list"></div>
+      </div>
+
+      <div id="guest-pane-queue" class="guest-pane" style="display:none;">
+        <div id="guest-queue-list" class="guest-list"></div>
+      </div>
     </div>
   </div>
 
@@ -1140,9 +1166,9 @@
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261211c"></script>
   <script src="/static/library.js?v=20261218e"></script>
-  <script src="/static/app.js?v=20261219e"></script>
-  <script src="/static/party-visuals.js?v=20261219c"></script>
-  <script src="/static/scoring.js?v=20261219d"></script>
-  <script src="/static/i18n.js?v=20261219c"></script>
+  <script src="/static/app.js?v=20261220a"></script>
+  <script src="/static/party-visuals.js?v=20261220a"></script>
+  <script src="/static/scoring.js?v=20261220a"></script>
+  <script src="/static/i18n.js?v=20261220a"></script>
 </body>
 </html>

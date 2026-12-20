@@ -6026,6 +6026,17 @@ function _applyGuestRoomState(st) {
     const pTxt = st.now_playing.pitch ? ` • Tone ${st.now_playing.pitch > 0 ? "+" : ""}${st.now_playing.pitch}` : "";
     const vTxt = st.now_playing.vocal_on ? " • 🎤 Nhắc giọng: Bật" : "";
     if (na) na.textContent = `${st.now_playing.artist || ""}${pTxt}${vTxt}`;
+    const gCov = document.getElementById("guest-now-cover");
+    const gCovPh = document.getElementById("guest-now-cover-ph");
+    if (gCov && st.now_playing.video_id) {
+      gCov.src = `/api/thumb/${encodeURIComponent(st.now_playing.video_id)}`;
+      gCov.style.display = "block";
+      if (gCovPh) gCovPh.style.display = "none";
+      gCov.onerror = () => {
+        gCov.style.display = "none";
+        if (gCovPh) gCovPh.style.display = "block";
+      };
+    }
     if (ppBtn) ppBtn.textContent = st.now_playing.is_playing ? "⏸ Tạm dừng" : "▶ Tiếp tục";
     if (activeGuestRoom) {
       const wasDragging = Boolean(activeGuestRoom.track?.dragging);
@@ -6050,11 +6061,19 @@ function _applyGuestRoomState(st) {
     }
   } else {
     if (nt) nt.textContent = "Chưa phát bài nào";
-    if (na) na.textContent = "Chọn bài bên dưới để đẩy lên màn hình!";
+    if (na) na.textContent = "Chuyển sang Chọn nhạc để đẩy bài nhé!";
     if (ppBtn) ppBtn.textContent = "⏯ Phát/Dừng";
+    const gCov = document.getElementById("guest-now-cover");
+    const gCovPh = document.getElementById("guest-now-cover-ph");
+    if (gCov) gCov.style.display = "none";
+    if (gCovPh) gCovPh.style.display = "block";
     if (activeGuestRoom) {
       activeGuestRoom.track = null;
       activeGuestRoom.rapOptimistic = null;
+      if (!activeGuestRoom._autoTabbed) {
+        activeGuestRoom._autoTabbed = true;
+        window.switchGuestMainTab?.("pick");
+      }
     }
     const grPop = document.getElementById("guest-rap-popup");
     if (grPop) grPop.style.display = "none";

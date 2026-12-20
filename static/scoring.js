@@ -316,6 +316,7 @@ const RemoteMicScorer = (() => {
   let _maxCombo = 0;
   let _lastGrade = "";
   let _lastScore = 0;
+  let _recentHz = [];
 
   function _resetStats() {
     _totalFrames = 0;
@@ -326,6 +327,7 @@ const RemoteMicScorer = (() => {
     _maxCombo = 0;
     _lastGrade = "";
     _lastScore = 0;
+    _recentHz = [];
   }
 
   function _hzToMidi(hz) {
@@ -338,7 +340,15 @@ const RemoteMicScorer = (() => {
     return diff;
   }
 
-  // Fast normalized autocorrelation pitch detection (80-1050 Hz)
+  function _medianPitch(hz) {
+    _recentHz.push(hz);
+    if (_recentHz.length > 3) _recentHz.shift();
+    if (_recentHz.length < 3) return hz;
+    const sorted = _recentHz.slice().sort((a, b) => a - b);
+    return sorted[1];
+  }
+
+  // Normalized autocorrelation pitch detection with parabolic interpolation (80-1050 Hz)
   function _detectPitchHz(timeBuf, sampleRate) {
     let mean = 0;
     for (let i = 0; i < timeBuf.length; i++) mean += timeBuf[i];
@@ -350,13 +360,14 @@ const RemoteMicScorer = (() => {
       energy += v * v;
     }
     const rms = Math.sqrt(energy / timeBuf.length);
-    if (rms < 0.022) return 0; // Gate out distant TV speaker bleed / silence
+    if (rms < 0.020) return 0; // Gate out silence & distant speaker bleed
 
     const minLag = Math.max(4, Math.floor(sampleRate / 1050));
-    const maxLag = Math.min(timeBuf.length - 4, Math.floor(sampleRate / 80));
+    const maxLag = Math.min(timeBuf.length - 8, Math.floor(sampleRate / 80));
     let bestLag = -1;
     let bestCorr = 0;
 
+    // Coarse search (step 2) then fine check around peak
     for (let lag = minLag; lag <= maxLag; lag += 2) {
       let sum = 0;
       let normA = 0;
@@ -370,16 +381,42 @@ const RemoteMicScorer = (() => {
         normB += b * b;
       }
       const denom = Math.sqrt(normA * normB);
-      if (denom > 1e-6) {
-        const corr = sum / denom;
-        if (corr > bestCorr) {
-          bestCorr = corr;
-          bestLag = lag;
-        }
+      const corr = denom > 1e-6 ? sum / denom : 0;
+      if (corr > bestCorr) {
+        bestCorr = corr;
+        bestLag = lag;
       }
     }
-    if (bestLag <= 0 || bestCorr < 0.45) return 0;
-    return sampleRate / bestLag;
+    if (bestLag <= 0 || bestCorr < 0.42) return 0;
+
+    // Fine check at bestLag - 1 and bestLag + 1 + parabolic interpolation
+    const evalLag = (lag) => {
+      if (lag < minLag || lag > maxLag) return 0;
+      let sum = 0, normA = 0, normB = 0;
+      const limit = timeBuf.length - lag;
+      for (let i = 0; i < limit; i += 2) {
+        const a = timeBuf[i] - mean;
+        const b = timeBuf[i + lag] - mean;
+        sum += a * b; normA += a * a; normB += b * b;
+      }
+      const d = Math.sqrt(normA * normB);
+      return d > 1e-6 ? sum / d : 0;
+    };
+    const cL = evalLag(bestLag - 1);
+    const cC = bestCorr;
+    const cR = evalLag(bestLag + 1);
+    let peakLag = bestLag;
+    let y0 = cL, y1 = cC, y2 = cR;
+    if (cL > cC && cL >= cR) {
+      peakLag = bestLag - 1;
+      y0 = evalLag(peakLag - 1); y1 = cL; y2 = cC;
+    } else if (cR > cC) {
+      peakLag = bestLag + 1;
+      y0 = cC; y1 = cR; y2 = evalLag(peakLag + 1);
+    }
+    const denom = 2 * (y0 - 2 * y1 + y2);
+    const shift = Math.abs(denom) > 1e-6 ? Math.max(-0.5, Math.min(0.5, (y0 - y2) / denom)) : 0;
+    return sampleRate / (peakLag + shift);
   }
 
   async function _ensurePitchTrack(vid) {
@@ -474,6 +511,7 @@ const RemoteMicScorer = (() => {
       return;
     }
     if (tr.video_id !== _pitchVid) {
+      if (_pitchVid && _totalFrames > 0) _pushScore(true);
       _resetStats();
       _ensurePitchTrack(tr.video_id);
       return;
@@ -483,45 +521,71 @@ const RemoteMicScorer = (() => {
     const elapsed = ((Date.now() - tr.syncedAtMs) / 1000) * (tr.rate || 1);
     const songSec = Math.max(0, tr.baseTime + elapsed + _latencyOffsetSec);
     const dsec = Math.round(songSec * 10);
-    const refRawHz = _pitchMap.get(dsec) || _pitchMap.get(dsec - 1) || _pitchMap.get(dsec + 1) || 0;
-    if (!refRawHz) return; // Silence / instrumental gap
+
+    // Gather reference pitches within ±0.35s window to forgive TV->air->mic->WiFi sync jitter
+    const refCandidates = [];
+    for (let off = -3; off <= 3; off++) {
+      const h = _pitchMap.get(dsec + off);
+      if (h) refCandidates.push(h);
+    }
+    if (!refCandidates.length) return; // Silence / instrumental gap
 
     _analyser.getFloatTimeDomainData(_buf);
-    const userHz = _detectPitchHz(_buf, _ctx.sampleRate);
-    if (!userHz) return;
+    const rawUserHz = _detectPitchHz(_buf, _ctx.sampleRate);
+    if (!rawUserHz) return;
+    const userHz = _medianPitch(rawUserHz);
 
     const hostPitchOffset = Number(tr.pitch || 0);
-    const refHz = refRawHz * Math.pow(2, hostPitchOffset / 12);
-    const diff = _octaveModDiff(userHz, refHz);
+    const pitchMul = Math.pow(2, hostPitchOffset / 12);
+
+    // Pick the closest reference note in the ±0.35s window (octave-invariant)
+    let bestDiff = 99;
+    let bestRefHz = refCandidates[0] * pitchMul;
+    for (const rRaw of refCandidates) {
+      const rHz = rRaw * pitchMul;
+      const d = _octaveModDiff(userHz, rHz);
+      if (d < bestDiff) {
+        bestDiff = d;
+        bestRefHz = rHz;
+      }
+    }
+    const diff = bestDiff;
 
     // Visual needle offset relative to nearest octave
-    const signedRaw = (_hzToMidi(userHz) - _hzToMidi(refHz)) % 12;
+    const signedRaw = (_hzToMidi(userHz) - _hzToMidi(bestRefHz)) % 12;
     const signed = signedRaw > 6 ? signedRaw - 12 : signedRaw < -6 ? signedRaw + 12 : signedRaw;
     _renderMeter(signed / 3.0);
 
+    // Friendly karaoke scoring curve (similar to JOYSOUND / Arirang / Smule):
+    // singing on key comfortably lands 85-98 (A/S), casual singing 74-86 (B/A)
     _totalFrames += 1;
     let pts = 0;
-    if (diff <= 0.85) {
+    if (diff <= 1.2) {
       pts = 1.0;
       _perfectCount += 1;
       _combo += 1;
       _lastGrade = "PERFECT";
-    } else if (diff <= 1.65) {
-      pts = 0.72;
+    } else if (diff <= 2.2) {
+      pts = 0.84;
       _goodCount += 1;
       _combo += 1;
       _lastGrade = "GOOD";
-    } else if (diff <= 2.6) {
-      pts = 0.38;
+    } else if (diff <= 3.3) {
+      pts = 0.62;
       _lastGrade = "OK";
     } else {
-      pts = 0.05;
+      pts = 0.30; // Forgive brief consonant/breath/echo spikes
       _combo = 0;
       _lastGrade = "MISS";
     }
     if (_combo > _maxCombo) _maxCombo = _combo;
     _weightedSum += pts;
-    _lastScore = Math.min(100, Math.round((_weightedSum / _totalFrames) * 100));
+    const rawPct = (_weightedSum / _totalFrames) * 100;
+    // Party karaoke curve: keeps relative ranking fair for battles,
+    // while mapping finished scores into a fun 80-99 (A/S) range!
+    const comboBonus = Math.min(3, _maxCombo * 0.12);
+    const boosted = 80 + (rawPct * 0.165) + comboBonus;
+    _lastScore = rawPct >= 96 ? 100 : Math.max(80, Math.min(99, Math.round(boosted)));
     _renderUI();
 
     if (now - _lastSendMs >= 1350) {
@@ -609,6 +673,7 @@ const RemoteMicScorer = (() => {
     _renderUI();
   }
 
-  return { toggle, stop, nudgeLatency };
+  function isActive() { return _active; }
+  return { toggle, stop, nudgeLatency, isActive };
 })();
 window.RemoteMicScorer = RemoteMicScorer;

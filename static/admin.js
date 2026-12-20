@@ -499,6 +499,44 @@ async function runBatchRefetchLyrics() {
   }
 }
 
+async function runBatchItunesMeta() {
+  const vids = Array.from(selectedIds);
+  if (!vids.length) return;
+  const total = vids.length;
+  const CHUNK_SIZE = 50;
+  if (!confirm(`Tìm và áp dụng tên bài, ca sĩ, album & năm chuẩn từ iTunes cho ${total} bài đã chọn? (Tự chia từng lô ${CHUNK_SIZE} bài để không timeout)`)) return;
+  const btn = document.getElementById("btn-batch-itunes");
+  let doneCount = 0;
+  let updatedTotal = 0;
+  let failedChunks = 0;
+  try {
+    if (btn) btn.disabled = true;
+    for (let i = 0; i < total; i += CHUNK_SIZE) {
+      const chunk = vids.slice(i, i + CHUNK_SIZE);
+      if (btn) btn.textContent = `⏳ iTunes (${doneCount}/${total})...`;
+      try {
+        const res = await fetch("/api/admin/batch-itunes-meta", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ video_ids: chunk }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || "Lỗi tra cứu iTunes hàng loạt.");
+        updatedTotal += Number(d.updated) || 0;
+      } catch (chunkErr) {
+        failedChunks += 1;
+        console.warn("[Batch iTunes chunk error]", chunkErr);
+      }
+      doneCount += chunk.length;
+    }
+    const tail = failedChunks ? ` (${failedChunks} lô lỗi)` : "";
+    showToast(`🍎 Đã cập nhật metadata chuẩn cho ${updatedTotal} / ${total} bài${tail}!`);
+    await loadAdminLibrary();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🍎 Chuẩn hoá iTunes"; }
+  }
+}
+
 async function runBatchRomanize() {
   const vids = Array.from(selectedIds);
   if (!vids.length) return;

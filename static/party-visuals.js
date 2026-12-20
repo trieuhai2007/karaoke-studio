@@ -1173,21 +1173,16 @@ function replayCurrentSong() {
 }
 
 let _guestControlsCollapsed = false;
-function toggleGuestControlsCollapse() {
-  _guestControlsCollapsed = !_guestControlsCollapsed;
-  const box = document.getElementById("guest-controls-collapsible");
-  const btn = document.getElementById("btn-guest-controls-toggle");
-  if (box) box.style.display = _guestControlsCollapsed ? "none" : "block";
-  if (btn) btn.textContent = _guestControlsCollapsed ? "🎛 Điều khiển ▾" : "🎛 Điều khiển ▴";
-}
-
 function syncGuestNameBanner() {
   const banner = document.getElementById("guest-name-banner");
   if (!banner) return;
   const name = (typeof activeGuestRoom !== "undefined" && activeGuestRoom?.name) ? activeGuestRoom.name : "Khách";
   let dismissed = false;
   try { dismissed = sessionStorage.getItem("ks_guest_name_dismissed") === "1"; } catch (_) {}
-  banner.style.display = (!dismissed && (!name || name === "Khách")) ? "block" : "none";
+  const needName = !dismissed && (!name || name === "Khách");
+  banner.style.display = needName ? "block" : "none";
+  // Returning guests who already have a saved name still get the mic prompt once per session
+  if (!needName) showGuestMicPrompt();
 }
 window.syncGuestNameBanner = syncGuestNameBanner;
 
@@ -1201,10 +1196,55 @@ function applyGuestBannerName() {
   const banner = document.getElementById("guest-name-banner");
   if (banner) banner.style.display = "none";
   if (typeof showToast === "function") showToast(`👋 Xin chào ${v}! Tên của bạn sẽ hiện trên TV khi chọn bài.`);
+  showGuestMicPrompt();
 }
 
 function dismissGuestNameBanner() {
   try { sessionStorage.setItem("ks_guest_name_dismissed", "1"); } catch (_) {}
   const banner = document.getElementById("guest-name-banner");
   if (banner) banner.style.display = "none";
+  showGuestMicPrompt();
+}
+
+function switchGuestMainTab(tab) {
+  const isPick = tab === "pick";
+  document.getElementById("gmain-tab-playing")?.classList.toggle("active", !isPick);
+  document.getElementById("gmain-tab-pick")?.classList.toggle("active", isPick);
+  const pPlay = document.getElementById("gmain-pane-playing");
+  const pPick = document.getElementById("gmain-pane-pick");
+  if (pPlay) {
+    pPlay.style.display = isPick ? "none" : "flex";
+    if (!isPick) pPlay.classList.add("active");
+  }
+  if (pPick) {
+    pPick.style.display = isPick ? "flex" : "none";
+    if (isPick) pPick.classList.add("active");
+  }
+}
+window.switchGuestMainTab = switchGuestMainTab;
+
+function showGuestMicPrompt() {
+  let asked = false;
+  try { asked = sessionStorage.getItem("ks_guest_mic_prompted") === "1"; } catch (_) {}
+  if (asked) return;
+  if (window.RemoteMicScorer?.isActive?.()) return;
+  const el = document.getElementById("guest-mic-prompt");
+  if (el) el.style.display = "block";
+}
+window.showGuestMicPrompt = showGuestMicPrompt;
+
+function acceptGuestMicPrompt() {
+  try { sessionStorage.setItem("ks_guest_mic_prompted", "1"); } catch (_) {}
+  const el = document.getElementById("guest-mic-prompt");
+  if (el) el.style.display = "none";
+  switchGuestMainTab("playing");
+  if (window.RemoteMicScorer?.toggle) {
+    window.RemoteMicScorer.toggle();
+  }
+}
+
+function dismissGuestMicPrompt() {
+  try { sessionStorage.setItem("ks_guest_mic_prompted", "1"); } catch (_) {}
+  const el = document.getElementById("guest-mic-prompt");
+  if (el) el.style.display = "none";
 }

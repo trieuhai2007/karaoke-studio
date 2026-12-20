@@ -112,6 +112,7 @@
         <button type="button" onclick="runBatchUpdate('swap_title_artist')" title="Đảo Tên bài ↔ Ca sĩ cho các bài bị ngược">⇄ Đảo Tên/Ca sĩ</button>
         <button type="button" class="amber" onclick="runBatchUpdate('clean_titles')" title="Tự gỡ rác [Official MV], -MUSiC CLiP, YouTube, Topic...">✨ Dọn tên rác</button>
         <button type="button" id="btn-batch-lyrics" onclick="runBatchRefetchLyrics()" title="Tìm lại lời online cho tối đa 40 bài/lượt">🔍 Tìm lại lời</button>
+        <button type="button" id="btn-batch-itunes" onclick="runBatchItunesMeta()" title="Tìm và áp dụng tên bài, ca sĩ, album & năm chuẩn từ iTunes cho toàn bộ bài đã chọn (tự chia lô 50 bài)">🍎 Chuẩn hoá iTunes</button>
         <button type="button" id="btn-batch-romaji" onclick="runBatchRomanize()" title="Lấy Romaji chính chủ (Lyrical Nonsense -> MeCab) cho các bài Nhật">🌐 Lấy Romaji</button>
         <button type="button" onclick="runBatchRequeueKaggle()" title="Đẩy lại vào hàng chờ Kaggle GPU để tách lại beat">🔥 Đẩy Kaggle</button>
         <button type="button" class="danger" onclick="openBatchDeleteModal()">🗑️ Xóa hàng loạt</button>

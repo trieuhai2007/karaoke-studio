@@ -21,7 +21,7 @@ _VI_UNIQUE_RE = re.compile(
 )
 _KPOP_ARTIST_RE = re.compile(
     r"(?i)(?:^|[\s,&/·•(\-])("
-    r"newjeans|blackpink|jennie|ros[eé]|jisoo|lisa|bts|jungkook|jimin|suga|agust\s*d|j-hope|"
+    r"newjeans|blackpink|jennie|ros[eé]|jisoo|lisa|bts|jung\s*kook|jimin|suga|agust\s*d|j-hope|bangtantv|mave|"
     r"twice|ive|aespa|le\s*sserafim|babymonster|itzy|bigbang|g-dragon|taeyang|enhypen|ateez|"
     r"nct(?:\s*(?:127|dream|u|wish))?|stray\s*kids|seventeen|exo|red\s*velvet|illit|kiss\s*of\s*life|"
     r"fromis_9|apink|aoa|rescene|kiiikiii|cortis|xg|\(g\)i-dle|gidle|i-dle|nmixx|tomorrow\s*x\s*together|"
@@ -34,7 +34,7 @@ _KPOP_ARTIST_RE = re.compile(
     r"jay\s*park|epik\s*high|winner|ikon|btob|vixx|infinite|super\s*junior|tvxq|"
     r"wonder\s*girls|kara|sistar|t-ara|exid|4minute|miss\s*a|f\(x\)|momoland|everglow|dreamcatcher|"
     r"kep1er|billlie|weeekly|purple\s*kiss|lightsum|tri\.be|fifty\s*fifty|qwer|katseye|kickflip|close\s*your\s*eyes"
-    r")(?:$|[\s,&/·•)\-])"
+    r")(?:$|[\s,&/·•)\-:])"
 )
 _VALID_CATEGORIES = {"vi", "jp", "kr", "cn", "en"}
 
@@ -51,40 +51,80 @@ def _strip_lyrics_markup(raw: str) -> str:
     return unicodedata.normalize("NFC", s)
 
 
+def _category_from_genre(genre: str) -> str:
+    g = (genre or "").strip().lower()
+    if not g:
+        return ""
+    if any(k in g for k in ("k-pop", "kpop", "korean", "trot", "k-hiphop", "k-rap", "k-r&b")):
+        return "kr"
+    if any(k in g for k in ("j-pop", "jpop", "japanese", "anime", "enka", "j-rock", "city pop")):
+        return "jp"
+    if any(k in g for k in ("v-pop", "vpop", "vietnamese", "nhạc việt", "nhac viet", "nhạc trẻ", "bolero", "vinahouse")):
+        return "vi"
+    if any(k in g for k in ("c-pop", "cpop", "mandopop", "cantopop", "chinese", "guofeng")):
+        return "cn"
+    return ""
+
+
 def detect_song_category(
     title: str,
     artist: str,
     lrc_sample: str = "",
     saved_category: str = "",
+    genre: str = "",
+    album: str = "",
 ) -> str:
     """Phân loại ngôn ngữ/thể loại chính xác (vi / kr / jp / cn / en):
     - Tôn trọng thể loại chủ shop đã chỉnh thủ công (saved_category) nếu có.
-    - Gỡ sạch thẻ XML TTML trước khi quét toàn bộ lời (tránh lỗi 500 ký tự đầu toàn thẻ <tt>/<head>).
-    - Chuẩn hóa Unicode NFC để bắt chuẩn tiếng Việt (kể cả font NFD trên macOS).
-    - Nhận diện nhóm/ca sĩ K-Pop hát lời tiếng Anh (NewJeans, BLACKPINK, ROSÉ, JENNIE, XG, IVE, BABYMONSTER...)."""
+    - Ưu tiên metadata `genre` từ iTunes/Spotify (V-Pop, K-Pop, J-Pop, Mandopop...).
+    - Gỡ sạch thẻ XML TTML trước khi quét lời & chuẩn hóa Unicode NFC.
+    - Kiểm tra chữ tiếng Việt trên tên bài/ca sĩ/album TRƯỚC chữ Hán lẻ trong lời để tránh phân loại nhầm."""
     sc = (saved_category or "").strip().lower()
     if sc in _VALID_CATEGORIES:
         return sc
 
-    t_nfc = unicodedata.normalize("NFC", title or "")
-    a_nfc = unicodedata.normalize("NFC", artist or "")
+    by_genre = _category_from_genre(genre)
+    if by_genre:
+        return by_genre
+
+    # Loại bỏ '(cùng với ...)' / '(feat. ...)' trước khi dò dấu tiếng Việt (tránh bài US-UK bị nhận nhầm là 'vi'!)
+    t_no_feat, a_with_feat = extract_featured_artists(title or "", artist or "")
+    t_nfc = unicodedata.normalize("NFC", t_no_feat)
+    a_nfc = unicodedata.normalize("NFC", a_with_feat)
+    al_nfc = unicodedata.normalize("NFC", album or "")
+    head_sample = f"{t_nfc} {a_nfc} {al_nfc}"
     plain_lyrics = _strip_lyrics_markup(lrc_sample)
-    full_sample = f"{t_nfc} {a_nfc} {plain_lyrics}"
 
-    if _CAT_HANGUL_RE.search(full_sample):
+    # 1) Chữ đặc trưng rõ ràng trên tên bài / ca sĩ / album
+    if _CAT_HANGUL_RE.search(head_sample):
         return "kr"
-    if _CAT_KANA_RE.search(full_sample):
+    if _CAT_KANA_RE.search(head_sample):
         return "jp"
-    if _CAT_HANZI_RE.search(full_sample):
-        return "cn"
 
-    vi_hits_head = len(_VI_UNIQUE_RE.findall(f"{t_nfc} {a_nfc}"))
-    vi_hits_body = len(_VI_UNIQUE_RE.findall(plain_lyrics))
-    if vi_hits_head >= 1 or vi_hits_body >= 4 or is_vietnamese_song(t_nfc, a_nfc) or is_vietnamese_song(plain_lyrics[:1200], ""):
+    # 2) Tiếng Việt rõ ràng ở tiêu đề / ca sĩ / album (sau khi đã gỡ 'cùng với')
+    vi_hits_head = len(_VI_UNIQUE_RE.findall(head_sample))
+    if vi_hits_head >= 1 or is_vietnamese_song(t_nfc, a_nfc):
         return "vi"
 
+    # 3) Nhận diện K-Pop hát tiếng Anh TRƯỚC chữ Hán trong album (VD: BTS "Love Yourself 結 'Answer'")
     if _KPOP_ARTIST_RE.search(a_nfc):
         return "kr"
+
+    if _CAT_HANZI_RE.search(head_sample):
+        # Phân biệt Kanji Nhật và Hán Trung bằng Kana trong lời
+        if _CAT_KANA_RE.search(plain_lyrics):
+            return "jp"
+        return "cn"
+
+    # 4) Fallback theo nội dung lời (yêu cầu >= 2 ký tự để tránh nhiễu 1 từ ngoại ngữ)
+    if len(_CAT_HANGUL_RE.findall(plain_lyrics)) >= 2:
+        return "kr"
+    if len(_CAT_KANA_RE.findall(plain_lyrics)) >= 2:
+        return "jp"
+    if len(_VI_UNIQUE_RE.findall(plain_lyrics)) >= 4 or is_vietnamese_song(plain_lyrics[:1200], ""):
+        return "vi"
+    if len(_CAT_HANZI_RE.findall(plain_lyrics)) >= 3:
+        return "cn"
 
     return "en"
 
