@@ -49,7 +49,63 @@ def emit(msg: str) -> None:
     print(f"PROGRESS:{msg}", flush=True)
 
 
-def _convert_to_mp3(src: Path, dst: Path, bitrate: str = "160k") -> None:
+_LOSSLESS_EXTS = {".wav", ".flac", ".alac", ".aiff", ".aif"}
+_MP3_BITRATES = (96, 112, 128, 160, 192, 224, 256, 320)
+
+
+def _resolve_inst_bitrate(audio_path: Path, cap_kbps: int = 256, min_kbps: int = 96) -> str:
+    """Giữ bitrate sát nguồn gốc cho instrumental.mp3, tối đa cap_kbps, không upscale nguồn lossy thấp hơn."""
+    if audio_path.suffix.lower() in _LOSSLESS_EXTS:
+        return f"{cap_kbps}k"
+    src_kbps = 0
+    if audio_path.suffix.lower() == ".mp3":
+        try:
+            from mutagen.mp3 import MP3
+            info = MP3(str(audio_path)).info
+            if info and getattr(info, "bitrate", None):
+                src_kbps = int(round(info.bitrate / 1000.0))
+        except Exception:
+            pass
+    if src_kbps <= 0:
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            for cand in ("/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe", "/usr/bin/ffprobe", "/snap/bin/ffprobe"):
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    ffprobe = cand
+                    break
+        if ffprobe:
+            for entry in ("stream=bit_rate", "format=bit_rate"):
+                try:
+                    cmd = [ffprobe, "-v", "error"]
+                    if entry.startswith("stream="):
+                        cmd.extend(["-select_streams", "a:0"])
+                    cmd.extend(["-show_entries", entry, "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)])
+                    raw = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=10).decode("utf-8", errors="ignore").strip()
+                    for line in raw.splitlines():
+                        line = line.strip()
+                        if line.isdigit() and int(line) > 0:
+                            src_kbps = int(round(int(line) / 1000.0))
+                            break
+                except Exception:
+                    continue
+                if src_kbps > 0:
+                    break
+    if src_kbps <= 0:
+        try:
+            from mutagen import File as MutagenFile
+            m = MutagenFile(str(audio_path))
+            if m and m.info and getattr(m.info, "bitrate", None):
+                src_kbps = int(round(m.info.bitrate / 1000.0))
+        except Exception:
+            pass
+    if src_kbps <= 0 or src_kbps >= cap_kbps:
+        return f"{cap_kbps}k"
+    allowed = [b for b in _MP3_BITRATES if min_kbps <= b <= cap_kbps]
+    chosen = min(allowed, key=lambda b: (abs(b - src_kbps), -b)) if allowed else cap_kbps
+    return f"{chosen}k"
+
+
+def _convert_to_mp3(src: Path, dst: Path, bitrate: str = "256k") -> None:
     try:
         subprocess.run(
             ["ffmpeg", "-y", "-i", str(src), "-vn", "-c:a", "libmp3lame", "-b:a", bitrate, str(dst)],
@@ -156,6 +212,7 @@ def main() -> int:
     else:
         emit(f"Đang tải model {model_filename} lần đầu (tự lưu cache cho các lần sau)...")
 
+    inst_bitrate = _resolve_inst_bitrate(input_audio, cap_kbps=256, min_kbps=96)
     with tempfile.TemporaryDirectory(prefix="karaoke_local_sep_") as tmp_dir:
         tmp_path = Path(tmp_dir)
         sig = inspect.signature(Separator.__init__)
@@ -163,7 +220,7 @@ def main() -> int:
             "model_file_dir": str(models_dir),
             "output_dir": str(tmp_path),
             "output_format": "MP3",
-            "output_bitrate": "160k",
+            "output_bitrate": inst_bitrate,
         }
         if "use_autocast" in sig.parameters:
             kwargs["use_autocast"] = has_cuda
@@ -194,11 +251,11 @@ def main() -> int:
             print(f"Không tìm thấy file instrumental sau khi tách (files={out_paths})", file=sys.stderr)
             return 4
 
-        emit("Đang lưu instrumental.mp3 (160k) & vocals.mp3 (96k)...")
+        emit(f"Đang lưu instrumental.mp3 ({inst_bitrate}) & vocals.mp3 (96k)...")
         if inst_file.suffix.lower() == ".mp3":
             shutil.copy2(inst_file, song_dir / "instrumental.mp3")
         else:
-            _convert_to_mp3(inst_file, song_dir / "instrumental.mp3", "160k")
+            _convert_to_mp3(inst_file, song_dir / "instrumental.mp3", inst_bitrate)
         if vocal_file and vocal_file.exists():
             _convert_to_mp3(vocal_file, song_dir / "vocals.mp3", "96k")
 

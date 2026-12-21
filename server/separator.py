@@ -731,10 +731,10 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
         except Exception as _ve:
             logger.warning(f"[MVSep Vocals Warning]: {_ve}")
 
-    # Nén gọn 320k của MVSep về 160k (beat) & 96k (vocals) để tiết kiệm ~55% dung lượng & stream cực nhanh
+    # Hạ nhẹ MVSep 320k về 256k (giữ trong vắt âm sắc, tiết kiệm ~20% dung lượng) & vocals -> 96k
     try:
         from server.audio_utils import compress_audio_mp3
-        compress_audio_mp3(song_dir / "instrumental.mp3", target_kbps=160, threshold_kbps=178)
+        compress_audio_mp3(song_dir / "instrumental.mp3", target_kbps=256, threshold_kbps=272)
         compress_audio_mp3(song_dir / "vocals.mp3", target_kbps=96, threshold_kbps=112)
     except Exception as _ce:
         logger.warning(f"[MVSep Compress Warning]: {_ce}")

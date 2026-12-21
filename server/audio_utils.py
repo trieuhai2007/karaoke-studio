@@ -47,37 +47,28 @@ def find_ffmpeg() -> str | None:
     return None
 
 
-def normalize_audio_loudness(
-    audio_path: Path,
-    target_i: float = -14.0,
-    target_tp: float = -1.5,
-    bitrate: str = "160k",
-) -> bool:
-    """Chuẩn hóa âm lượng MP3 về -14 LUFS ở bitrate gọn nhẹ (mặc định 160k)."""
-    ffmpeg = find_ffmpeg()
-    if not ffmpeg or not audio_path.exists():
-        return False
+LOSSLESS_AUDIO_EXTS = {".wav", ".flac", ".alac", ".aiff", ".aif"}
+MP3_STANDARD_BITRATES_KBPS = (96, 112, 128, 160, 192, 224, 256, 320)
+_RAW_AUDIO_EXTS = (".webm", ".m4a", ".opus", ".ogg", ".aac", ".flac", ".wav", ".alac", ".aiff", ".aif", ".mp3")
+_TEMP_SUFFIXES = (".part", ".ytdl", ".tmp", ".norm.mp3", ".enc.mp3", ".cmp.mp3", ".aligned.mp3")
 
-    tmp_out = audio_path.with_suffix(".norm.mp3")
-    try:
-        cmd = [
-            ffmpeg,
-            "-y",
-            "-i", str(audio_path),
-            "-af", f"loudnorm=I={target_i}:TP={target_tp}:LRA=11",
-            "-c:a", "libmp3lame",
-            "-b:a", bitrate,
-            str(tmp_out),
-        ]
-        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
-        if res.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 10_000:
-            tmp_out.replace(audio_path)
-            return True
-    except Exception as exc:
-        logger.warning(f"[Loudnorm Warning]: {exc}")
-    finally:
-        tmp_out.unlink(missing_ok=True)
-    return False
+
+def find_ffprobe() -> str | None:
+    """Tìm đường dẫn ffprobe đáng tin cậy trên macOS, Linux và Windows."""
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+
+    ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        sibling = Path(ffmpeg).with_name("ffprobe.exe" if sys.platform == "win32" else "ffprobe")
+        if sibling.is_file():
+            return str(sibling)
+
+    for candidate in ("/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe", "/usr/bin/ffprobe", "/snap/bin/ffprobe"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
 
 def _probe_mp3_bitrate_kbps(audio_path: Path) -> int:
@@ -89,6 +80,112 @@ def _probe_mp3_bitrate_kbps(audio_path: Path) -> int:
     except Exception:
         pass
     return 0
+
+
+def probe_audio_bitrate_kbps(audio_path: Path) -> int:
+    """Đọc bitrate thực tế (kbps) của file audio bất kỳ (MP3/M4A/Opus/WebM/OGG/AAC...)."""
+    if not audio_path.exists():
+        return 0
+    if audio_path.suffix.lower() == ".mp3":
+        mp3_kbps = _probe_mp3_bitrate_kbps(audio_path)
+        if mp3_kbps > 0:
+            return mp3_kbps
+
+    ffprobe = find_ffprobe()
+    if ffprobe:
+        for entry in ("stream=bit_rate", "format=bit_rate"):
+            try:
+                cmd = [ffprobe, "-v", "error"]
+                if entry.startswith("stream="):
+                    cmd.extend(["-select_streams", "a:0"])
+                cmd.extend(["-show_entries", entry, "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)])
+                raw = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=10).decode("utf-8", errors="ignore").strip()
+                for line in raw.splitlines():
+                    line = line.strip()
+                    if line.isdigit():
+                        bps = int(line)
+                        if bps > 0:
+                            return int(round(bps / 1000.0))
+            except Exception:
+                continue
+
+    try:
+        from mutagen import File as MutagenFile
+        m = MutagenFile(str(audio_path))
+        if m and m.info and getattr(m.info, "bitrate", None):
+            return int(round(m.info.bitrate / 1000.0))
+    except Exception:
+        pass
+    return 0
+
+
+def snap_mp3_bitrate_kbps(src_kbps: int, cap_kbps: int = 256, min_kbps: int = 96) -> int:
+    """Làm tròn về mức bitrate CBR chuẩn MP3 gần nhất, không vượt cap_kbps (tránh upscale phí dung lượng)."""
+    allowed = [b for b in MP3_STANDARD_BITRATES_KBPS if min_kbps <= b <= cap_kbps]
+    if not allowed:
+        return max(min_kbps, cap_kbps)
+    return min(allowed, key=lambda b: (abs(b - src_kbps), -b))
+
+
+def resolve_target_bitrate_kbps(src_path: Path, cap_kbps: int = 256, min_kbps: int = 96) -> int:
+    """Chọn bitrate MP3 đích: lossless/nguồn cao -> cap_kbps (256k); nguồn lossy thấp hơn -> giữ sát nguồn, KHÔNG upscale."""
+    if src_path.suffix.lower() in LOSSLESS_AUDIO_EXTS:
+        return cap_kbps
+    src_kbps = probe_audio_bitrate_kbps(src_path)
+    if src_kbps <= 0 or src_kbps >= cap_kbps:
+        return cap_kbps
+    return snap_mp3_bitrate_kbps(src_kbps, cap_kbps=cap_kbps, min_kbps=min_kbps)
+
+
+def find_downloaded_raw_audio(song_dir: Path, stem: str) -> Path | None:
+    """Tìm file audio thô yt-dlp vừa tải (ví dụ original.webm / original.m4a / original.opus / original.mp3)."""
+    matches: list[Path] = []
+    for p in song_dir.glob(f"{stem}.*"):
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        if any(low.endswith(sfx) for sfx in _TEMP_SUFFIXES):
+            continue
+        if p.suffix.lower() in _RAW_AUDIO_EXTS and p.stat().st_size > 10_000:
+            matches.append(p)
+    if not matches:
+        return None
+    matches.sort(key=lambda f: (f.suffix.lower() != ".mp3", f.stat().st_mtime), reverse=True)
+    return matches[0]
+
+
+def normalize_audio_loudness(
+    audio_path: Path,
+    target_i: float = -14.0,
+    target_tp: float = -1.5,
+    bitrate: str | None = None,
+) -> bool:
+    """Chuẩn hóa âm lượng MP3 về -14 LUFS, giữ nguyên bitrate nguồn (tối đa 256k, không upscale)."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg or not audio_path.exists():
+        return False
+
+    effective_bitrate = bitrate or f"{resolve_target_bitrate_kbps(audio_path, cap_kbps=256)}k"
+    tmp_out = audio_path.with_suffix(".norm.mp3")
+    try:
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-i", str(audio_path),
+            "-af", f"loudnorm=I={target_i}:TP={target_tp}:LRA=11",
+            "-c:a", "libmp3lame",
+            "-b:a", effective_bitrate,
+            str(tmp_out),
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        if res.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 10_000:
+            tmp_out.replace(audio_path)
+            return True
+    except Exception as exc:
+        logger.warning(f"[Loudnorm Warning]: {exc}")
+    finally:
+        tmp_out.unlink(missing_ok=True)
+    return False
 
 
 def compress_audio_mp3(audio_path: Path, target_kbps: int = 160, threshold_kbps: int | None = None) -> int:
@@ -129,19 +226,21 @@ def compress_audio_mp3(audio_path: Path, target_kbps: int = 160, threshold_kbps:
 
 
 def compress_song_dir_audio(song_dir: Path) -> int:
-    """Nén gọn các file MP3 trong 1 bài hát: instrumental -> 160k, vocals -> 96k, original -> 128k."""
+    """Giữ chất lượng cao cho instrumental.mp3 (chỉ hạ nhẹ về 256k nếu > 272k, tránh nén lại làm méo âm sắc).
+    Nén gọn vocals.mp3 -> 96k (nhắc giọng / căn lời) và original.mp3 -> 160k."""
     freed = 0
-    freed += compress_audio_mp3(song_dir / "instrumental.mp3", target_kbps=160, threshold_kbps=178)
+    freed += compress_audio_mp3(song_dir / "instrumental.mp3", target_kbps=256, threshold_kbps=272)
     freed += compress_audio_mp3(song_dir / "vocals.mp3", target_kbps=96, threshold_kbps=112)
-    freed += compress_audio_mp3(song_dir / "original.mp3", target_kbps=128, threshold_kbps=148)
+    freed += compress_audio_mp3(song_dir / "original.mp3", target_kbps=160, threshold_kbps=178)
     return freed
 
 
-def encode_audio_to_mp3(src_path: Path, dst_path: Path, bitrate_kbps: int = 160) -> bool:
-    """Chuyển đổi file WAV/WebM/MP3 sang MP3 bitrate chuẩn bằng ffmpeg (atomic replace)."""
+def encode_audio_to_mp3(src_path: Path, dst_path: Path, bitrate_kbps: int = 256) -> bool:
+    """Chuyển đổi file WAV/WebM/M4A/MP3 sang MP3 bằng ffmpeg (atomic replace), không upscale nguồn lossy thấp hơn."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg or not src_path.exists():
         return False
+    target_kbps = resolve_target_bitrate_kbps(src_path, cap_kbps=bitrate_kbps, min_kbps=min(96, bitrate_kbps))
     tmp_out = dst_path.with_suffix(".enc.mp3")
     try:
         cmd = [
@@ -150,7 +249,7 @@ def encode_audio_to_mp3(src_path: Path, dst_path: Path, bitrate_kbps: int = 160)
             "-vn",
             "-ar", "44100",
             "-c:a", "libmp3lame",
-            "-b:a", f"{bitrate_kbps}k",
+            "-b:a", f"{target_kbps}k",
             str(tmp_out),
         ]
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
@@ -248,6 +347,7 @@ def verify_and_align_instrumental(
         aligned = False
 
         if matched and abs(lag_sec) >= 0.04:
+            align_bitrate = f"{resolve_target_bitrate_kbps(inst_path, cap_kbps=256)}k"
             tmp_aligned = inst_path.with_suffix(".aligned.mp3")
             try:
                 if lag_sec > 0:
@@ -256,7 +356,7 @@ def verify_and_align_instrumental(
                         ffmpeg, "-y",
                         "-ss", f"{lag_sec:.3f}",
                         "-i", str(inst_path),
-                        "-c:a", "libmp3lame", "-b:a", "192k",
+                        "-c:a", "libmp3lame", "-b:a", align_bitrate,
                         str(tmp_aligned),
                     ]
                 else:
@@ -266,7 +366,7 @@ def verify_and_align_instrumental(
                         ffmpeg, "-y",
                         "-i", str(inst_path),
                         "-af", f"adelay={delay_ms}|{delay_ms}",
-                        "-c:a", "libmp3lame", "-b:a", "192k",
+                        "-c:a", "libmp3lame", "-b:a", align_bitrate,
                         str(tmp_aligned),
                     ]
                 res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)

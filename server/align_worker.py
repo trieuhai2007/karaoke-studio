@@ -841,12 +841,24 @@ def _refine_line_with_boundary_and_rms(
     if not aligned:
         return aligned
 
+    # Câu đã fallback sạch theo LRC (do vocals.mp3 câm/bị tách mất giọng) -> giữ nguyên nhịp mượt, không kéo RMS/boundary!
+    if all(w.get("silent_fallback") for w in aligned):
+        for w in aligned:
+            if w["end"] > max_line_end:
+                w["end"] = max_line_end
+            if w["start"] >= w["end"]:
+                w["start"] = max(0.0, w["end"] - 0.06)
+        return aligned
+
     n = len(aligned)
     mean_sc = sum(float(w.get("score", 0.0)) for w in aligned) / max(1, n)
     line_span = max(0.0, aligned[-1]["end"] - aligned[0]["start"])
+    non_last_durs = [max(0.0, aligned[i]["end"] - aligned[i]["start"]) for i in range(max(0, n - 1))]
+    max_non_last_dur = max(non_last_durs) if non_last_durs else 0.0
 
-    # 0. Cứu nguyên câu bị sập CTC (vd: "Phút giây bình yên qua rồi" toàn bộ score=0.0 dồn cục)
-    if n >= 3 and (mean_sc < 0.09 or line_span < 0.10 * n):
+    # 0. Cứu nguyên câu bị sập CTC (score thấp, dồn cục, hoặc 1 chữ nuốt > 55% cả câu khi hát liền)
+    stuck_whole_line = (n >= 4 and mean_sc < 0.22 and max_non_last_dur > max(1.20, line_span * 0.55))
+    if n >= 3 and (mean_sc < 0.09 or line_span < 0.10 * n or stuck_whole_line):
         vb = _find_voiced_bounds(rms_env, rms_frame_sec, max(0.0, aligned[0]["start"] - 0.55), min(max_line_end, aligned[-1]["end"] + 0.55))
         if vb is not None and (vb[1] - vb[0]) >= max(0.35, 0.12 * n):
             wts = [max(1, int(w.get("tok_len") or len(w["text"]))) for w in aligned]
@@ -911,16 +923,22 @@ def _refine_line_with_boundary_and_rms(
                 if w["end"] < best_t + 0.07:
                     w["end"] = best_t + 0.07
 
-    # 3. Sửa cụm từ hỏng nặng (score < 0.20 hoặc từ giữa câu kéo > 1.8s) giữa 2 neo tin cậy
+    # 3. Sửa cụm từ hỏng nặng (score < 0.20, hoặc từ giữa câu bị dính kẹt hát liền > 1.8s / > 3x median)
     if n >= 3:
+        sorted_durs = sorted(max(0.01, w["end"] - w["start"]) for w in aligned)
+        med_dur = sorted_durs[len(sorted_durs) // 2]
+
         def _is_ok(idx: int) -> bool:
             w = aligned[idx]
             dur = w["end"] - w["start"]
             sc = float(w.get("score", 1.0))
             if sc < 0.20:
                 return False
-            if idx < n - 1 and dur > 1.80:
-                return False
+            if idx < n - 1:
+                if dur > 1.80:
+                    return False
+                if sc < 0.35 and dur > max(0.95, med_dur * 2.8):
+                    return False
             if dur < 0.025:
                 return False
             return True
@@ -1148,8 +1166,13 @@ def align_song_core(
         global_dt, agreement = _estimate_global_lrc_offset(global_per_line, lines)
         mode_used = f"hybrid_anchored (dt={global_dt:+.2f}s, agree={agreement*100:.0f}%)"
 
-        # Bước 3: Căn từng câu chặt theo mốc LRC đã bù global_dt — chống nhảy nhầm giữa các câu điệp khúc lặp
-        #         và chống hiệu ứng domino (1 câu hỏng kéo lệch cả đoạn phía sau)!
+        # Bước 3: Căn từng câu chặt theo mốc LRC đã bù global_dt — chống nhảy nhầm giữa các câu điệp khúc lặp,
+        #         chống hiệu ứng domino và tự động fallback LRC mượt nếu vocals.mp3 câm (bị tách mất giọng live/đồng ca)!
+        import numpy as _np
+        rms_p90 = float(_np.percentile(rms_env, 90)) if len(rms_env) else 0.05
+        silent_thr = max(0.004, min(0.012, rms_p90 * 0.07))
+        silent_fallback_count = 0
+
         prev_line_end_sec = 0.0
         for pos_i, (idx, wl) in enumerate(tokenized_all):
             exp_s = max(0.0, float(lines[idx]["start"] or 0.0) + global_dt)
@@ -1161,6 +1184,29 @@ def align_song_core(
                 next_exp = total_dur
             line_budget = max(0.45, next_exp - exp_s)
             has_next = pos_i + 1 < len(tokenized_all)
+
+            # Kiểm tra năng lượng giọng hát thật trong [exp_s, min(next_exp, exp_s + 5.5)]
+            rf0 = max(0, int(round(exp_s / rms_frame_sec)))
+            rf1 = min(len(rms_env), int(round(min(next_exp, exp_s + 5.5) / rms_frame_sec)))
+            line_rms_mean = float(rms_env[rf0:rf1].mean()) if rf1 > rf0 else 0.0
+            if line_rms_mean < silent_thr:
+                # vocals.mp3 im lặng ở đoạn này (thường do separator cắt mất điệp khúc đồng ca/live/giọng trầm)
+                # -> Rải đều từ mượt mà đúng theo mốc LRC thay vì để CTC bám nhiễu kéo kẹt 1st word 2–3s!
+                nat_dur = max(1.2, min(line_budget - 0.14 if has_next else 5.0, len(wl) * 0.52))
+                if lines[idx].get("end") is not None:
+                    exp_e_raw = float(lines[idx]["end"]) + global_dt
+                    if exp_e_raw > exp_s + 0.6:
+                        nat_dur = min(line_budget - 0.10 if has_next else total_dur - exp_s, exp_e_raw - exp_s)
+                fb_end = min(total_dur, (next_exp - 0.12) if has_next else (exp_s + nat_dur))
+                fb_end = max(exp_s + 0.35, min(fb_end, exp_s + nat_dur))
+                fb_words = _proportional_fallback(wl, exp_s, fb_end)
+                for w in fb_words:
+                    w["silent_fallback"] = True
+                    w["score"] = 0.99
+                final_per_line[idx] = fb_words
+                prev_line_end_sec = max(prev_line_end_sec, fb_end)
+                silent_fallback_count += 1
+                continue
 
             # Cửa sổ chặt: KHÔNG bao giờ tràn sang câu lặp kế tiếp hay bị prev_line_end_sec đẩy vượt mốc hiện tại
             win_start = max(0.0, exp_s - min(0.48, line_budget * 0.35))
@@ -1313,6 +1359,7 @@ def align_song_core(
         "lines": len(aligned_lines),
         "global_dt": round(global_dt, 3),
         "has_boundary": bool(boundary_peaks),
+        "silent_fallback_lines": locals().get("silent_fallback_count", 0),
     }
     return ttml_str, stats
 

@@ -6128,11 +6128,36 @@ function saveGuestName() {
 }
 
 function leaveGuestRoom() {
+  const prevCode = activeGuestRoom?.code || new URLSearchParams(window.location.search).get("room") || "";
   window.RemoteMicScorer?.stop(false);
   if (activeGuestRoom?.timer) clearInterval(activeGuestRoom.timer);
   if (activeGuestRoom?.tickTimer) clearInterval(activeGuestRoom.tickTimer);
   activeGuestRoom = null;
-  window.location.href = window.location.origin + window.location.pathname;
+
+  // Thử đóng thẳng tab trình duyệt (hoạt động với tab mở từ app/link ngoài)
+  try { window.open("", "_self"); } catch (_) {}
+  try { window.close(); } catch (_) {}
+
+  // Safari / Chrome trên điện thoại thường chặn JS tự đóng tab mở từ Camera QR
+  // -> Hiện màn hình "Đã rời phòng" sạch sẽ thay vì chuyển hướng sang trang Host!
+  const view = document.getElementById("guest-remote-view");
+  if (view) {
+    const safeCode = escapeHtml(prevCode);
+    const rejoinBtn = prevCode
+      ? `<button type="button" class="primary" style="padding:10px 18px;font-size:14px;border-radius:12px;" onclick="window.location.href='${escapeHtml(window.location.pathname + "?room=" + encodeURIComponent(prevCode))}'">🔄 Vào lại phòng ${safeCode}</button>`
+      : "";
+    view.innerHTML = `
+      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;gap:14px;">
+        <div style="width:68px;height:68px;border-radius:20px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);display:flex;align-items:center;justify-content:center;font-size:32px;">🚪</div>
+        <div style="font-size:20px;font-weight:800;color:#fff;">Đã thoát phòng hát QR</div>
+        <div style="font-size:13.5px;color:rgba(226,232,240,0.78);max-width:300px;line-height:1.5;">
+          Cảm ơn bạn đã hát cùng mọi người! Bạn có thể đóng tab trình duyệt này lại nhé.
+        </div>
+        ${rejoinBtn}
+      </div>
+    `;
+    view.style.display = "flex";
+  }
 }
 
 function switchGuestTab(tab) {

@@ -218,27 +218,31 @@ def _ensure_reseparate_source(song_dir: Path, video_id: str) -> None:
         try:
             import yt_dlp
             from server.config import YDL_BASE_OPTS
-            from server.audio_utils import normalize_audio_loudness
+            from server.audio_utils import encode_audio_to_mp3, find_downloaded_raw_audio, normalize_audio_loudness
 
             jobs_status[video_id] = {
                 "status": "downloading",
                 "message": "Đang tải lại bản gốc YouTube để tách beat lại...",
             }
+            for stale_orig in song_dir.glob("original.*"):
+                if stale_orig.suffix.lower() not in (".json", ".jpg", ".png", ".webp"):
+                    stale_orig.unlink(missing_ok=True)
             ydl_opts = {
                 **YDL_BASE_OPTS,
                 "format": "bestaudio*/best",
                 "outtmpl": str(song_dir / "original.%(ext)s"),
                 "noplaylist": True,
-                "postprocessors": [{
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                    "preferredquality": "192",
-                }],
+                "postprocessors": [],
             }
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
-            if (song_dir / "original.mp3").exists():
-                normalize_audio_loudness(song_dir / "original.mp3")
+            orig_mp3 = song_dir / "original.mp3"
+            raw_orig = find_downloaded_raw_audio(song_dir, "original")
+            if raw_orig and raw_orig != orig_mp3:
+                encode_audio_to_mp3(raw_orig, orig_mp3, bitrate_kbps=256)
+                raw_orig.unlink(missing_ok=True)
+            if orig_mp3.exists():
+                normalize_audio_loudness(orig_mp3)
                 return
         except Exception as exc:
             logger.info(f"[Reseparate Redownload Fallback] {video_id}: {exc}")
@@ -247,8 +251,9 @@ def _ensure_reseparate_source(song_dir: Path, video_id: str) -> None:
     inst = song_dir / "instrumental.mp3"
     voc = song_dir / "vocals.mp3"
     if inst.exists() and voc.exists():
-        from server.audio_utils import find_ffmpeg
+        from server.audio_utils import find_ffmpeg, resolve_target_bitrate_kbps
         ffmpeg = find_ffmpeg() or "ffmpeg"
+        mix_bitrate = f"{resolve_target_bitrate_kbps(inst, cap_kbps=256)}k"
         jobs_status[video_id] = {
             "status": "separating",
             "message": "Đang ghép lại bản gốc từ stems để tách beat lại...",
@@ -259,7 +264,7 @@ def _ensure_reseparate_source(song_dir: Path, video_id: str) -> None:
                 "-i", str(inst),
                 "-i", str(voc),
                 "-filter_complex", "amix=inputs=2:duration=longest:dropout_transition=0:normalize=0",
-                "-c:a", "libmp3lame", "-b:a", "192k",
+                "-c:a", "libmp3lame", "-b:a", mix_bitrate,
                 str(song_dir / "original.mp3"),
             ],
             stdout=subprocess.DEVNULL,

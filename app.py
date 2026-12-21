@@ -43,6 +43,7 @@ from server.aligner import (
 from server.audio_utils import (
     compress_song_dir_audio,
     encode_audio_to_mp3,
+    find_downloaded_raw_audio,
     get_system_health,
     normalize_audio_loudness,
     start_ytdlp_update,
@@ -565,11 +566,7 @@ def _ensure_downloaded_and_normalized(
             "outtmpl": raw_audio_template,
             "noplaylist": True,
             "progress_hooks": [_ydl_progress_hook],
-            "postprocessors": [{
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
-                "preferredquality": "192",
-            }],
+            "postprocessors": [],
         }
 
         ydl_attempts = build_ydl_download_attempts(ydl_common)
@@ -577,8 +574,9 @@ def _ensure_downloaded_and_normalized(
         info = None
         last_dl_err: Exception | None = None
         for idx, attempt_opts in enumerate(ydl_attempts):
-            for stale_f in song_dir.glob("original_raw*"):
-                stale_f.unlink(missing_ok=True)
+            for stale_f in song_dir.glob("original*"):
+                if stale_f.is_file() and stale_f.suffix.lower() not in (".json", ".jpg", ".png", ".webp"):
+                    stale_f.unlink(missing_ok=True)
             try:
                 if idx > 0 and update_status:
                     check_cancelled(video_id)
@@ -606,6 +604,11 @@ def _ensure_downloaded_and_normalized(
 
         if update_status:
             check_cancelled(video_id)
+        raw_orig = find_downloaded_raw_audio(song_dir, "original")
+        if raw_orig and raw_orig != original_mp3:
+            if not encode_audio_to_mp3(raw_orig, original_mp3, bitrate_kbps=256):
+                raise Exception("Không thể chuyển đổi file âm thanh gốc sang MP3.")
+            raw_orig.unlink(missing_ok=True)
         if not original_mp3.exists():
             raise Exception("Không tìm thấy file âm thanh sau khi tải từ YouTube.")
 
@@ -686,11 +689,7 @@ def _try_download_official_instrumental(
                 "outtmpl": str(song_dir / "inst_cand.%(ext)s"),
                 "noplaylist": True,
                 "progress_hooks": [_hook],
-                "postprocessors": [{
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                    "preferredquality": "192",
-                }],
+                "postprocessors": [],
             }
             cand_attempts = build_ydl_download_attempts(cand_common)
             dl_ok = False
@@ -710,6 +709,12 @@ def _try_download_official_instrumental(
                 continue
 
             check_cancelled(video_id)
+            raw_cand = find_downloaded_raw_audio(song_dir, "inst_cand")
+            if raw_cand and raw_cand != cand_mp3:
+                enc_ok = encode_audio_to_mp3(raw_cand, cand_mp3, bitrate_kbps=256)
+                raw_cand.unlink(missing_ok=True)
+                if not enc_ok:
+                    continue
             if not (cand_mp3.exists() and cand_mp3.stat().st_size > 10_000):
                 continue
 
@@ -737,7 +742,8 @@ def _try_download_official_instrumental(
         cand_mp3.unlink(missing_ok=True)
         log.warning(f"[Official Inst Skip] {video_id}: {exc}")
     finally:
-        cand_mp3.unlink(missing_ok=True)
+        for leftover_c in song_dir.glob("inst_cand*"):
+            leftover_c.unlink(missing_ok=True)
     return None
 
 
@@ -1452,7 +1458,7 @@ async def complete_client_separation(
             has_voc_upload = tmp_voc.stat().st_size >= 10_000
 
         inst_dst = song_dir / "instrumental.mp3"
-        if not encode_audio_to_mp3(tmp_inst, inst_dst, bitrate_kbps=160):
+        if not encode_audio_to_mp3(tmp_inst, inst_dst, bitrate_kbps=256):
             raise HTTPException(status_code=500, detail="Không thể mã hóa instrumental.mp3 bằng ffmpeg.")
 
         voc_dst = song_dir / "vocals.mp3"
