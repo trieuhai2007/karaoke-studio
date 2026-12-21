@@ -101,6 +101,104 @@ async function sendGuestCheerMessage() {
   }
 }
 
+// ================= 0. APPLE-PHYSICS ANCHORED POPOVER ENGINE =================
+const AnchoredPopover = (() => {
+  function _isVisible(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+  }
+
+  function _resolveTrigger(candidates) {
+    const list = Array.isArray(candidates) ? candidates : [candidates];
+    for (const c of list) {
+      const el = typeof c === "string" ? document.getElementById(c) : c;
+      if (_isVisible(el)) return el;
+    }
+    return null;
+  }
+
+  function anchor(boxEl, triggerCandidates, opts = {}) {
+    if (!boxEl) return;
+    const isPhone = document.body.classList.contains("ui-phone");
+    const trigger = _resolveTrigger(triggerCandidates);
+    const pad = opts.pad ?? 12;
+    const gap = opts.gap ?? 10;
+
+    if (!trigger) {
+      boxEl.classList.remove("anchored-from-bottom");
+      boxEl.style.removeProperty("--pop-left");
+      boxEl.style.removeProperty("--pop-top");
+      boxEl.style.removeProperty("--pop-bottom");
+      boxEl.style.removeProperty("--pop-width");
+      boxEl.style.removeProperty("--pop-origin-x");
+      boxEl.style.removeProperty("--tail-x");
+      return;
+    }
+
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const rect = trigger.getBoundingClientRect();
+    const isBottomTrigger = rect.top > vh * 0.65;
+
+    const maxW = opts.width || Math.min(boxEl.offsetWidth || 370, vw - pad * 2);
+    const boxW = Math.min(maxW, vw - pad * 2);
+    const btnCx = rect.left + rect.width / 2;
+
+    const idealLeft = opts.align === "right"
+      ? rect.right - boxW
+      : opts.align === "center"
+        ? btnCx - boxW / 2
+        : btnCx > vw * 0.55
+          ? rect.right - boxW * 0.86
+          : btnCx - boxW * 0.28;
+
+    const left = Math.round(Math.max(pad, Math.min(idealLeft, vw - boxW - pad)));
+    const originX = Math.round(Math.max(20, Math.min(btnCx - left, boxW - 20)));
+
+    boxEl.style.setProperty("--pop-left", `${left}px`);
+    boxEl.style.setProperty("--pop-width", `${Math.round(boxW)}px`);
+    boxEl.style.setProperty("--pop-origin-x", `${originX}px`);
+    boxEl.style.setProperty("--tail-x", `${originX}px`);
+
+    if (isBottomTrigger || (isPhone && opts.preferBottomOnPhone)) {
+      const bottomOffset = Math.max(66, Math.round(vh - rect.top + gap));
+      boxEl.style.setProperty("--pop-bottom", `${bottomOffset}px`);
+      boxEl.style.removeProperty("--pop-top");
+      boxEl.classList.add("anchored-from-bottom");
+    } else {
+      const top = Math.round(Math.max(10, Math.min(rect.bottom + gap, vh - 120)));
+      boxEl.style.setProperty("--pop-top", `${top}px`);
+      boxEl.style.removeProperty("--pop-bottom");
+      boxEl.classList.remove("anchored-from-bottom");
+    }
+
+    if (!opts.skipReplay && !(typeof liteMode !== "undefined" && liteMode)) {
+      boxEl.classList.remove("pop-opening");
+    }
+  }
+
+  function closeOthers(exceptId) {
+    const map = [
+      ["more-menu", () => { if (typeof closeMoreMenu === "function") closeMoreMenu(); }],
+      ["search-results-panel", () => { if (typeof closeSearchPanel === "function") closeSearchPanel(); }],
+      ["explore-modal", () => { if (typeof closeExploreModal === "function") closeExploreModal(); }],
+      ["side-panel", () => { if (typeof closePanel === "function") closePanel(); }],
+      ["roulette-modal", () => { if (typeof closeRouletteModal === "function") closeRouletteModal(); }],
+      ["room-modal", () => { if (typeof closeRoomModal === "function") closeRoomModal(); }],
+      ["shutdown-modal", () => { if (typeof closeShutdownModal === "function") closeShutdownModal(); }],
+    ];
+    for (const [id, fn] of map) {
+      if (id === exceptId) continue;
+      const el = document.getElementById(id);
+      if (el?.classList.contains("open")) fn();
+    }
+  }
+
+  return { anchor, closeOthers };
+})();
+window.AnchoredPopover = AnchoredPopover;
+
 // ================= 2. KARAOKE ROULETTE =================
 let _roulettePool = [];
 let _rouletteWinner = null;
@@ -108,10 +206,21 @@ let _rouletteSpinning = false;
 let _rouletteCategory = "all";
 
 async function openRouletteModal() {
-  if (typeof closeMoreMenu === "function") closeMoreMenu();
   const modal = document.getElementById("roulette-modal");
   if (!modal) return;
+  if (modal.classList.contains("open")) {
+    closeRouletteModal();
+    return;
+  }
+  const fromMenu = document.getElementById("more-menu")?.classList.contains("open");
+  AnchoredPopover.closeOthers("roulette-modal");
+  const box = modal.querySelector(".roulette-box");
+  if (box) {
+    const trigger = fromMenu ? ["btn-menu"] : ["btn-roulette-hdr", "btn-menu"];
+    AnchoredPopover.anchor(box, trigger, { width: 370, gap: 10, align: "right" });
+  }
   modal.classList.add("open");
+  document.getElementById("btn-roulette-hdr")?.classList.add("active");
 
   if (!libraryCache.length && typeof fetchLibraryCached === "function") {
     try { libraryCache = await fetchLibraryCached(); } catch (_) {}
@@ -122,7 +231,10 @@ async function openRouletteModal() {
 }
 
 function closeRouletteModal() {
-  document.getElementById("roulette-modal")?.classList.remove("open");
+  const modal = document.getElementById("roulette-modal");
+  modal?.classList.remove("open");
+  modal?.querySelector(".roulette-box")?.classList.remove("pop-opening");
+  document.getElementById("btn-roulette-hdr")?.classList.remove("active");
 }
 
 function _renderRouletteFilters() {

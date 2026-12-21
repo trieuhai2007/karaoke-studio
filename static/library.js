@@ -529,11 +529,21 @@ function _syncPanelTabButtons(mode) {
 }
 
 function showPanel(title, mode = currentPanelMode, switchingTab = false) {
-  closeMoreMenu();
-  closeSearchPanel();
+  window.AnchoredPopover?.closeOthers("side-panel");
   document.getElementById("panel-title").textContent = title;
   const panel = document.getElementById("side-panel");
-  panel?.classList.add("open");
+  if (panel) {
+    const triggers = mode === "queue" ? ["btn-queue", "mnav-queue"] : ["btn-library", "mnav-library"];
+    const alreadyOpen = panel.classList.contains("open");
+    if (window.AnchoredPopover && !document.body.classList.contains("ui-phone")) {
+      window.AnchoredPopover.anchor(panel, triggers, {
+        width: Math.min(460, window.innerWidth - 28),
+        gap: 10,
+        skipReplay: alreadyOpen,
+      });
+    }
+    panel.classList.add("open");
+  }
   _syncPanelTabButtons(mode);
   if (switchingTab) {
     const list = document.getElementById("panel-list");
@@ -546,7 +556,7 @@ function showPanel(title, mode = currentPanelMode, switchingTab = false) {
 }
 
 function closePanel() {
-  document.getElementById("side-panel")?.classList.remove("open");
+  document.getElementById("side-panel")?.classList.remove("open", "pop-opening");
   _syncPanelTabButtons("");
 }
 

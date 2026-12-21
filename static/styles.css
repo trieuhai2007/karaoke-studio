@@ -9,6 +9,19 @@
   --beat-scale: 1;
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-snappy: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-apple-pop: cubic-bezier(0.22, 1.28, 0.36, 1);
+  --spring-open: cubic-bezier(0.2, 1, 0.3, 1);
+  --spring-close: cubic-bezier(0.4, 0, 0.9, 0.35);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    /* Silky critically-damped Apple SwiftUI spring (ζ ≈ 0.88, max overshoot 1.012 — zero jerk!) */
+    --spring-open: linear(
+      0, 0.04, 0.145, 0.295, 0.46, 0.618, 0.752, 0.856, 0.929, 0.976,
+      1.002, 1.012, 1.012, 1.008, 1.004, 1.001, 1
+    );
+  }
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1371,8 +1384,15 @@ footer {
   background: rgba(255, 255, 255, 0.04);
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
+  min-height: 0;
   transition: transform 0.26s var(--ease-spring), background 0.2s ease, border-color 0.2s ease, box-shadow 0.26s ease;
   animation: itemSlideIn 0.3s var(--ease-spring) both;
+}
+.explore-card > div:first-child {
+  flex-shrink: 0;
+  width: 100%;
+  aspect-ratio: 1 / 1;
 }
 .explore-card:hover {
   transform: translateY(-4px);
@@ -1381,6 +1401,10 @@ footer {
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
 }
 .explore-card img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
   transition: transform 0.36s var(--ease-spring);
 }
 .explore-card:hover img {
@@ -2804,13 +2828,19 @@ body.ui-phone footer .ctrl-pill button {
   min-width: 24px !important;
 }
 
+body.ui-phone main:has(#side-panel.open) {
+  z-index: 75 !important;
+}
 body.ui-phone #side-panel {
   left: 0 !important;
   right: 0 !important;
   width: 100% !important;
   max-width: 100vw !important;
+  top: 0 !important;
   bottom: calc(58px + env(safe-area-inset-bottom, 0px)) !important;
   border-left: none !important;
+  border-radius: 0 !important;
+  z-index: 76 !important;
 }
 
 body.ui-phone #empty-state {
@@ -4059,18 +4089,13 @@ body.ui-phone .qr-popover-box {
   100% { opacity: 1; filter: blur(0px); transform: scale(1); }
 }
 
-/* ================= STATUS / PROGRESS SOFT-BLUR TEXT SWAP + SHIMMER ================= */
+/* ================= STATUS / PROGRESS SOFT-BLUR TEXT SWAP (CRISP READABLE TEXT) ================= */
 .status-job-msg {
-  background: linear-gradient(90deg, rgba(255,255,255,0.68) 0%, rgba(255,255,255,0.98) 45%, rgba(253,186,116,0.9) 55%, rgba(255,255,255,0.68) 100%);
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: fxSoftShimmer 2.4s ease-in-out infinite;
-}
-@keyframes fxSoftShimmer {
-  0% { background-position: 100% 0; }
-  100% { background-position: -120% 0; }
+  color: rgba(255, 255, 255, 0.88);
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  animation: none;
 }
 .fx-text-blur-swap {
   animation: fxTextBlurSwap 0.3s cubic-bezier(0.22, 1, 0.36, 1);
@@ -4814,9 +4839,8 @@ body.is-playing-song header .search-box {
   margin: 0 !important;
   pointer-events: none;
   transform-origin: left center;
-  transform: scaleX(0.55) scaleY(0.75);
-  filter: blur(4px);
-  transition: max-width 0.38s cubic-bezier(0.22, 1.3, 0.36, 1), width 0.38s cubic-bezier(0.22, 1.3, 0.36, 1), transform 0.38s cubic-bezier(0.22, 1.3, 0.36, 1), opacity 0.2s ease, filter 0.22s ease;
+  transform: scaleX(0.88);
+  transition: max-width 0.28s var(--ease-apple), width 0.28s var(--ease-apple), transform 0.28s var(--ease-apple), opacity 0.18s ease;
 }
 body.is-playing-song header.search-expanded .search-box {
   width: min(390px, calc(100vw - 380px)) !important;
@@ -4909,6 +4933,7 @@ body.is-playing-song.ui-phone header.search-expanded > .hdr-spacer {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   min-width: 38px;
   height: 36px;
   padding: 0 10px;
@@ -4958,17 +4983,17 @@ body.is-playing-song #roulette-modal .roulette-box {
   font-weight: 800;
 }
 .modal-backdrop {
-  transition: opacity 0.28s var(--ease-apple), backdrop-filter 0.28s ease;
+  transition: opacity 0.22s ease, visibility 0.22s ease;
 }
 .modal-backdrop .modal-box {
-  transform: translate3d(0, 18px, 0) scale(0.94);
+  transform: translate3d(0, 16px, 0) scale(0.94);
   opacity: 0;
-  transition: transform 0.38s var(--ease-apple), opacity 0.24s ease;
-  will-change: transform, opacity;
+  transition: transform 0.2s var(--spring-close), opacity 0.16s ease;
 }
 .modal-backdrop.open .modal-box {
   transform: translate3d(0, 0, 0) scale(1);
   opacity: 1;
+  transition: transform 0.46s var(--spring-open), opacity 0.18s ease;
 }
 
 /* Guest Remote V2: 2-section Segmented Control + Visual Now Playing + Mic Prompt */
@@ -5132,4 +5157,386 @@ html, body {
   font-size: 12.5px;
   font-weight: 700;
   border-radius: 10px;
+}
+
+/* ================= UNIFIED APPLE SPRING & GOOEY ANCHORED POPOVER SYSTEM ================= */
+
+@keyframes gooeyTailStretch {
+  0% { opacity: 0; transform: translateX(-50%) scaleY(1.3) rotate(45deg); }
+  100% { opacity: 1; transform: translateX(-50%) scaleY(1) rotate(45deg); }
+}
+
+@keyframes gooeyStaggerIn {
+  0% { opacity: 0; transform: translate3d(0, -4px, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* 1. Explore floating window (NEVER fullscreen when singing!) */
+#explore-modal {
+  background: rgba(0, 0, 0, 0.32) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  padding: 0 !important;
+  display: block !important;
+}
+body.is-playing-song #explore-modal {
+  background: rgba(0, 0, 0, 0.12) !important;
+}
+#explore-modal .modal-box.wide {
+  position: fixed !important;
+  left: var(--pop-left, 14px) !important;
+  top: var(--pop-top, 58px) !important;
+  right: auto !important;
+  bottom: auto !important;
+  margin: 0 !important;
+  width: var(--pop-width, min(840px, calc(100vw - 28px))) !important;
+  max-width: calc(100vw - 24px) !important;
+  max-height: min(70dvh, calc(100dvh - var(--pop-top, 58px) - 106px)) !important;
+  overflow: visible !important;
+  display: flex !important;
+  flex-direction: column !important;
+  background: rgba(18, 18, 28, 0.94) !important;
+  backdrop-filter: blur(22px) saturate(1.3) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(1.3) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  border-radius: 18px !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+  contain: layout style;
+}
+#explore-grid {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)) !important;
+  grid-auto-rows: max-content !important;
+  align-items: start !important;
+  align-content: start !important;
+  gap: 10px !important;
+  overscroll-behavior: contain;
+}
+#explore-modal.open #explore-grid > *:nth-child(-n+8) {
+  animation: gooeyStaggerIn 0.34s var(--spring-open) both;
+}
+#explore-modal.open #explore-grid > *:nth-child(2) { animation-delay: 0.02s; }
+#explore-modal.open #explore-grid > *:nth-child(3) { animation-delay: 0.04s; }
+#explore-modal.open #explore-grid > *:nth-child(4) { animation-delay: 0.06s; }
+#explore-modal.open #explore-grid > *:nth-child(5) { animation-delay: 0.08s; }
+#explore-modal.open #explore-grid > *:nth-child(6) { animation-delay: 0.1s; }
+#explore-modal.open #explore-grid > *:nth-child(7) { animation-delay: 0.12s; }
+#explore-modal.open #explore-grid > *:nth-child(8) { animation-delay: 0.14s; }
+
+/* 2. Shared Anchored Spring + Liquid Neck for ALL Header Popups */
+#explore-modal .modal-box,
+#roulette-modal .roulette-box,
+#room-modal .qr-popover-box,
+#shutdown-modal .shutdown-popover-box,
+#side-panel {
+  transform-origin: var(--pop-origin-x, 82%) -8px !important;
+  contain: layout style;
+}
+
+/* Position anchored modal boxes at exact button-derived coordinates (width ALWAYS matches JS --pop-width!) */
+body.is-playing-song #roulette-modal .roulette-box,
+#roulette-modal .roulette-box,
+#room-modal .qr-popover-box,
+#shutdown-modal .shutdown-popover-box {
+  position: fixed !important;
+  left: var(--pop-left, auto) !important;
+  top: var(--pop-top, 58px) !important;
+  right: auto !important;
+  bottom: auto !important;
+  margin: 0 !important;
+  width: var(--pop-width, 370px) !important;
+  max-width: calc(100vw - 24px) !important;
+  box-sizing: border-box !important;
+  overflow: visible !important;
+  background: rgba(18, 18, 28, 0.94) !important;
+  backdrop-filter: blur(22px) saturate(1.3) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(1.3) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  border-radius: 18px !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+#shutdown-modal .shutdown-popover-box {
+  border-color: rgba(248, 113, 113, 0.45) !important;
+}
+#roulette-modal .roulette-box > * {
+  min-width: 0;
+  max-width: 100%;
+}
+#roulette-modal,
+body.is-playing-song #roulette-modal {
+  background: rgba(0, 0, 0, 0.16) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  padding: 0 !important;
+  display: block !important;
+}
+#room-modal,
+#shutdown-modal {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  padding: 0 !important;
+  display: block !important;
+}
+
+/* Clean GPU-only closed -> open asymmetry (silky Apple transition ONLY, zero double-bounce keyframes!) */
+#roulette-modal .roulette-box,
+#room-modal .qr-popover-box,
+#shutdown-modal .shutdown-popover-box {
+  opacity: 0;
+  filter: none !important;
+  transform: translate3d(0, -8px, 0) scale(0.9) !important;
+  transition: transform 0.18s var(--spring-close), opacity 0.14s ease !important;
+  will-change: transform, opacity;
+}
+#explore-modal .modal-box {
+  opacity: 0;
+  filter: none !important;
+  transform: translate3d(0, -10px, 0) scale(0.95) !important;
+  transition: transform 0.18s var(--spring-close), opacity 0.14s ease !important;
+  will-change: transform, opacity;
+}
+#explore-modal.open .modal-box,
+#roulette-modal.open .roulette-box,
+#room-modal.open .qr-popover-box,
+#shutdown-modal.open .shutdown-popover-box {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1) !important;
+  transition: transform 0.34s var(--spring-open), opacity 0.2s ease !important;
+}
+
+/* Side Panel (Library / Queue): silky GPU scale 0.95 -> 1, NO left layout thrashing, NO double-overshoot! */
+body:not(.ui-phone) #side-panel {
+  left: var(--pop-left, auto);
+  top: var(--pop-top, 58px);
+  right: auto;
+  bottom: 102px;
+  width: var(--pop-width, min(460px, calc(100vw - 28px)));
+  overflow: visible;
+  filter: none !important;
+  opacity: 0;
+  transform: translate3d(0, -10px, 0) scale(0.95);
+  transition: transform 0.18s var(--spring-close), opacity 0.14s ease, visibility 0.2s ease !important;
+  will-change: transform, opacity;
+}
+body:not(.ui-phone) #side-panel.open {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: transform 0.34s var(--spring-open), opacity 0.2s ease, visibility 0.2s ease !important;
+}
+#side-panel .panel-header {
+  border-radius: 17px 17px 0 0;
+}
+#side-panel .panel-list {
+  border-radius: 0 0 17px 17px;
+}
+
+/* More Menu: matching silky Apple transition (zero fighting keyframes!) */
+#more-menu {
+  transform-origin: var(--pop-origin-x, calc(100% - 19px)) -8px !important;
+  filter: none !important;
+  transform: translate3d(0, -8px, 0) scale(0.9) !important;
+  transition: transform 0.18s var(--spring-close), opacity 0.14s ease, visibility 0.2s ease !important;
+  will-change: transform, opacity;
+}
+#more-menu.open {
+  transform: translate3d(0, 0, 0) scale(1) !important;
+  transition: transform 0.34s var(--spring-open), opacity 0.2s ease, visibility 0.2s ease !important;
+}
+
+/* Liquid droplet neck connecting every popup directly into the button bottom! */
+#explore-modal .modal-box::before,
+#roulette-modal .roulette-box::before,
+#room-modal .qr-popover-box::before,
+#shutdown-modal .shutdown-popover-box::before,
+body:not(.ui-phone) #side-panel::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: var(--tail-x, 82%);
+  width: 13px;
+  height: 13px;
+  transform: translateX(-50%) rotate(45deg);
+  border-radius: 2px 0 0 0;
+  background: #14141f;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+  border-right: none;
+  border-bottom: none;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+  pointer-events: none;
+  z-index: 2;
+}
+#shutdown-modal .shutdown-popover-box::before {
+  border-left-color: rgba(248, 113, 113, 0.45);
+  border-top-color: rgba(248, 113, 113, 0.45);
+}
+#explore-modal.open .modal-box::before,
+#roulette-modal.open .roulette-box::before,
+#room-modal.open .qr-popover-box::before,
+#shutdown-modal.open .shutdown-popover-box::before,
+body:not(.ui-phone) #side-panel.open::before {
+  animation: gooeyTailStretch 0.28s ease-out both;
+}
+
+/* Unclipped liquid neck for #more-menu (since #more-menu scrolls internally) */
+.menu-wrap:has(#more-menu.open)::after {
+  content: "";
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  width: 13px;
+  height: 13px;
+  transform: translateX(-50%) rotate(45deg);
+  border-radius: 2px 0 0 0;
+  background: #14141f;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+  pointer-events: none;
+  z-index: 41;
+  animation: gooeyTailStretch 0.28s ease-out both;
+}
+
+/* 3. Library Tools silky expand + subtle staggered child reveal */
+.library-toolbar-collapsible {
+  transform-origin: top right;
+  transform: translate3d(0, -4px, 0) scaleY(0.94);
+  transition: max-height 0.22s ease, opacity 0.14s ease, transform 0.2s ease, margin-top 0.18s ease;
+}
+.library-toolbar-collapsible.open {
+  transform: translate3d(0, 0, 0) scaleY(1);
+  transition: max-height 0.3s var(--spring-open), opacity 0.2s ease, transform 0.3s var(--spring-open), margin-top 0.2s ease;
+}
+.library-toolbar-collapsible.open > button {
+  animation: gooeyStaggerIn 0.24s ease-out both;
+}
+.library-toolbar-collapsible.open > button:nth-child(2) { animation-delay: 0.02s; }
+.library-toolbar-collapsible.open > button:nth-child(3) { animation-delay: 0.04s; }
+.library-toolbar-collapsible.open > button:nth-child(4) { animation-delay: 0.06s; }
+.library-toolbar-collapsible.open > button:nth-child(5) { animation-delay: 0.08s; }
+.library-toolbar-collapsible.open > button:nth-child(6) { animation-delay: 0.1s; }
+.library-toolbar-collapsible.open > button:nth-child(7) { animation-delay: 0.12s; }
+.library-toolbar-collapsible.open > button:nth-child(8) { animation-delay: 0.14s; }
+
+/* 4. Tone & Vocal popovers: matching silky Apple transition upward */
+.tone-popover,
+.vocal-popover {
+  transition: transform 0.18s var(--spring-close), opacity 0.14s ease, visibility 0.18s ease !important;
+}
+@media (hover: hover) {
+  .tone-popover-wrap:hover .tone-popover,
+  .tone-popover-wrap:focus-within .tone-popover,
+  .vocal-popover-wrap:hover .vocal-popover,
+  .vocal-popover-wrap:focus-within .vocal-popover {
+    transition: transform 0.32s var(--spring-open), opacity 0.18s ease, visibility 0.18s ease !important;
+  }
+}
+.tone-popover-wrap.open .tone-popover,
+.vocal-popover-wrap.open .vocal-popover {
+  transition: transform 0.32s var(--spring-open), opacity 0.18s ease, visibility 0.18s ease !important;
+}
+
+/* 5. Phone overrides: anchor Explore & QR cleanly upward from bottom nav */
+body.ui-phone #explore-modal .modal-box.wide {
+  left: 8px !important;
+  right: 8px !important;
+  top: auto !important;
+  bottom: var(--pop-bottom, calc(66px + env(safe-area-inset-bottom, 0px))) !important;
+  width: auto !important;
+  max-width: none !important;
+  max-height: calc(100dvh - 134px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+  transform-origin: var(--pop-origin-x, 50%) calc(100% + 8px) !important;
+}
+body.ui-phone #explore-modal .modal-box::before,
+body.ui-phone #room-modal .qr-popover-box::before {
+  top: auto;
+  bottom: -7px;
+  border-radius: 0 0 2px 0;
+  border-left: none;
+  border-top: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+body.ui-phone #explore-modal .modal-box.wide {
+  transform: translate3d(0, 12px, 0) scale(0.95) !important;
+}
+body.ui-phone #explore-modal.open .modal-box.wide {
+  transform: translate3d(0, 0, 0) scale(1) !important;
+}
+body.ui-phone #room-modal .qr-popover-box {
+  transform: translate3d(0, 10px, 0) scale(0.92) !important;
+}
+body.ui-phone #room-modal.open .qr-popover-box {
+  transform: translate3d(0, 0, 0) scale(1) !important;
+}
+body.ui-phone #roulette-modal .roulette-box {
+  left: 50% !important;
+  top: calc(58px + env(safe-area-inset-top, 0px)) !important;
+  width: min(370px, calc(100vw - 24px)) !important;
+  margin-left: calc(min(370px, calc(100vw - 24px)) / -2) !important;
+  transform-origin: 85% -8px !important;
+}
+body.ui-phone #room-modal .qr-popover-box {
+  left: 50% !important;
+  top: auto !important;
+  bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+  width: min(336px, calc(100vw - 24px)) !important;
+  background: rgba(18, 18, 28, 0.98) !important;
+  transform-origin: center calc(100% + 8px) !important;
+  margin-left: calc(min(336px, calc(100vw - 24px)) / -2) !important;
+}
+body.ui-phone #room-modal .qr-popover-box::before {
+  left: calc(100% - 26px);
+}
+body.ui-phone #shutdown-modal .shutdown-popover-box {
+  background: rgba(18, 18, 28, 0.98) !important;
+}
+
+/* 6. Header button tactile press feedback (Apple micro-spring!) */
+header > button:active,
+header .menu-wrap > button:active,
+#mobile-bottom-nav button:active {
+  transform: scale(0.9) !important;
+  transition: transform 0.08s ease-out !important;
+}
+
+/* 7. Performance guard: disable heavy springs & tails in Lite Mode / Reduced Motion */
+body.lite-mode #explore-modal .modal-box,
+body.lite-mode #roulette-modal .roulette-box,
+body.lite-mode #room-modal .qr-popover-box,
+body.lite-mode #shutdown-modal .shutdown-popover-box,
+body.lite-mode #side-panel,
+body.lite-mode #more-menu,
+body.lite-mode .library-toolbar-collapsible,
+body.lite-mode .tone-popover,
+body.lite-mode .vocal-popover {
+  animation: none !important;
+  transition: opacity 0.12s ease, visibility 0.12s ease !important;
+  transform: none !important;
+}
+body.lite-mode .menu-wrap:has(#more-menu.open)::after,
+body.lite-mode #explore-modal .modal-box::before,
+body.lite-mode #roulette-modal .roulette-box::before,
+body.lite-mode #room-modal .qr-popover-box::before,
+body.lite-mode #shutdown-modal .shutdown-popover-box::before,
+body.lite-mode #side-panel::before {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #explore-modal .modal-box,
+  #roulette-modal .roulette-box,
+  #room-modal .qr-popover-box,
+  #shutdown-modal .shutdown-popover-box,
+  #side-panel,
+  #more-menu,
+  .library-toolbar-collapsible,
+  .tone-popover,
+  .vocal-popover {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
 }

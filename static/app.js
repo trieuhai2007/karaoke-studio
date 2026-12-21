@@ -2626,14 +2626,29 @@ async function pasteLinkToQueue() {
 function openExploreModal() {
   const modal = document.getElementById("explore-modal");
   if (!modal) return;
-  closeMoreMenu();
-  closeSearchPanel();
+  if (modal.classList.contains("open")) {
+    closeExploreModal();
+    return;
+  }
+  window.AnchoredPopover?.closeOthers("explore-modal");
+  const box = modal.querySelector(".modal-box");
+  if (box && window.AnchoredPopover) {
+    const isPhone = document.body.classList.contains("ui-phone");
+    const targetW = isPhone ? Math.min(window.innerWidth - 16, 460) : Math.min(840, window.innerWidth - 28);
+    window.AnchoredPopover.anchor(box, ["btn-explore", "mnav-explore"], {
+      width: targetW,
+      gap: 10,
+      preferBottomOnPhone: true,
+    });
+  }
   modal.classList.add("open");
   document.getElementById("btn-explore")?.classList.add("active");
   loadExploreFeed(currentExploreCategory, false);
 }
 function closeExploreModal() {
-  document.getElementById("explore-modal")?.classList.remove("open");
+  const modal = document.getElementById("explore-modal");
+  modal?.classList.remove("open");
+  modal?.querySelector(".modal-box")?.classList.remove("pop-opening");
   document.getElementById("btn-explore")?.classList.remove("active");
 }
 
@@ -2895,11 +2910,21 @@ function resetOffset() {
 function toggleMoreMenu(e) {
   e.stopPropagation();
   const menu = document.getElementById("more-menu");
-  const opened = menu?.classList.toggle("open");
-  document.getElementById("btn-menu")?.classList.toggle("active", Boolean(opened));
+  if (!menu) return;
+  const willOpen = !menu.classList.contains("open");
+  if (willOpen) {
+    window.AnchoredPopover?.closeOthers("more-menu");
+    const menuW = document.body.classList.contains("ui-phone") ? Math.min(320, window.innerWidth - 16) : Math.min(290, window.innerWidth - 24);
+    window.AnchoredPopover?.anchor(menu, "btn-menu", { width: menuW, gap: 10, align: "right" });
+    menu.classList.add("open");
+  } else {
+    menu.classList.remove("open");
+  }
+  document.getElementById("btn-menu")?.classList.toggle("active", willOpen);
 }
 function closeMoreMenu() {
-  document.getElementById("more-menu")?.classList.remove("open");
+  const menu = document.getElementById("more-menu");
+  menu?.classList.remove("open", "pop-opening");
   document.getElementById("btn-menu")?.classList.remove("active");
 }
 
@@ -4085,7 +4110,13 @@ document.addEventListener("keydown", (e) => {
 // ================= SHUTDOWN & BOOTSTRAP =================
 
 function openShutdownModal() {
-  closeMoreMenu();
+  const modal = document.getElementById("shutdown-modal");
+  if (!modal) return;
+  if (modal.classList.contains("open")) {
+    closeShutdownModal();
+    return;
+  }
+  window.AnchoredPopover?.closeOthers("shutdown-modal");
   const warn = document.getElementById("shutdown-active-warn");
   const busyCount = activeJobs.size + activeAlignJobs.size + (manualTracker ? 1 : 0);
   if (warn) {
@@ -4097,11 +4128,17 @@ function openShutdownModal() {
       warn.textContent = "";
     }
   }
-  document.getElementById("shutdown-modal")?.classList.add("open");
+  const box = modal.querySelector(".shutdown-popover-box");
+  if (box && window.AnchoredPopover) {
+    window.AnchoredPopover.anchor(box, "btn-power", { width: Math.min(370, window.innerWidth - 24), gap: 10, align: "right" });
+  }
+  modal.classList.add("open");
 }
 
 function closeShutdownModal() {
-  document.getElementById("shutdown-modal")?.classList.remove("open");
+  const modal = document.getElementById("shutdown-modal");
+  modal?.classList.remove("open");
+  modal?.querySelector(".shutdown-popover-box")?.classList.remove("pop-opening");
 }
 
 function confirmShutdownServer() {
@@ -5658,12 +5695,24 @@ function openRoomModal() {
     closeRoomModal();
     return;
   }
+  window.AnchoredPopover?.closeOthers("room-modal");
+  const box = modal.querySelector(".qr-popover-box");
+  if (box && window.AnchoredPopover) {
+    window.AnchoredPopover.anchor(box, ["btn-room-qr", "mnav-room"], {
+      width: Math.min(336, window.innerWidth - 24),
+      gap: 10,
+      align: "right",
+      preferBottomOnPhone: true,
+    });
+  }
   modal.classList.add("open");
   _renderHostRoomModalUI();
 }
 
 function closeRoomModal() {
-  document.getElementById("room-modal")?.classList.remove("open");
+  const modal = document.getElementById("room-modal");
+  modal?.classList.remove("open");
+  modal?.querySelector(".qr-popover-box")?.classList.remove("pop-opening");
 }
 
 function _buildRoomJoinUrl(code, lanIp = "") {

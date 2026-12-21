@@ -97,10 +97,60 @@ def _romanize_korean(text: str) -> str:
     return "".join(out)
 
 
+_VI_STOP_CODA_RE = re.compile(r"(?:ch|[ptc])[,.;!?…—–\"'”’)\]]*$", re.IGNORECASE)
+_VI_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    re.IGNORECASE,
+)
+_DIGIT_WORDS = ["khong", "mot", "hai", "ba", "bon", "nam", "sau", "bay", "tam", "chin"]
+
+
+def _vi_number_to_ctc(token: str) -> str:
+    """Đọc số nguyên tiếng Việt tự nhiên hơn cho CTC (vd: 10->muoi, 25->haimuoilam, 100->mottram)."""
+    if not token.isdigit():
+        return "".join(_DIGIT_WORDS[int(c)] if c.isdigit() else c for c in token)
+    if len(token) == 1:
+        return "o" if token == "0" else _DIGIT_WORDS[int(token)]
+    n = int(token)
+    if n == 10:
+        return "muoi"
+    if 11 <= n <= 19:
+        u = n % 10
+        return "muoi" + ("lam" if u == 5 else _DIGIT_WORDS[u])
+    if 20 <= n <= 99:
+        t, u = divmod(n, 10)
+        head = _DIGIT_WORDS[t] + "muoi"
+        if u == 0:
+            return head
+        if u == 1:
+            return head + "mot"
+        if u == 5:
+            return head + "lam"
+        return head + _DIGIT_WORDS[u]
+    if 100 <= n <= 999:
+        h, rem = divmod(n, 100)
+        head = _DIGIT_WORDS[h] + "tram"
+        if rem == 0:
+            return head
+        if rem < 10:
+            return head + "linh" + _DIGIT_WORDS[rem]
+        return head + _vi_number_to_ctc(str(rem))
+    return "".join(_DIGIT_WORDS[int(c)] for c in token)
+
+
+def _is_vi_stop_coda(text: str) -> bool:
+    """Từ tiếng Việt kết thúc bằng phụ âm tắc (-p, -t, -c, -ch) -> ngắt gọn, không kéo đuôi dài."""
+    clean = (text or "").strip().lower()
+    if not clean:
+        return False
+    return bool(_VI_STOP_CODA_RE.search(clean))
+
+
 def _normalize_word_for_ctc(word: str, is_chinese_ctx: bool = False) -> str:
     s = (word or "").strip()
     if not s:
         return ""
+    has_vi_mark = bool(_VI_DIACRITIC_RE.search(s))
     if _HANGUL_RE.search(s):
         s = _romanize_korean(s)
     elif is_chinese_ctx and _HANZI_RE.search(s) and not _KANA_RE.search(s) and _lazy_pinyin is not None:
@@ -118,9 +168,12 @@ def _normalize_word_for_ctc(word: str, is_chinese_ctx: bool = False) -> str:
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
     s = s.lower()
     if any(ch.isdigit() for ch in s):
-        s = "".join(_DIGIT_MAP.get(ch, ch) for ch in s)
+        s = re.sub(r"\d+", lambda m: _vi_number_to_ctc(m.group(0)), s)
     s = _VALID_CTC_RE.sub("", s)
     s = s.strip("'")
+    # G2P Việt hóa nhẹ cho TuneStudio: `ph` -> `f` (khớp âm /f/ thực tế, đã đo tăng độ chuẩn)
+    if has_vi_mark or s.startswith("ph"):
+        s = s.replace("ph", "f")
     return s
 
 
@@ -753,6 +806,23 @@ def _extract_boundary_peaks(boundary_probs, frame_sec: float, min_prob: float = 
     return peaks
 
 
+def _find_voiced_bounds(rms_env, rms_frame_sec: float, t0: float, t1: float, rel_thresh: float = 0.22) -> tuple[float, float] | None:
+    """Tìm ranh giới có giọng hát thật (RMS > ngưỡng) trong [t0, t1] để cứu các câu bị CTC sập score=0."""
+    f0 = max(0, int(round(t0 / rms_frame_sec)))
+    f1 = min(len(rms_env), int(round(t1 / rms_frame_sec)))
+    if f1 <= f0 + 2:
+        return None
+    seg = rms_env[f0:f1]
+    peak = float(seg.max())
+    if peak < 0.015:
+        return None
+    thr = peak * rel_thresh
+    voiced = [i for i in range(len(seg)) if float(seg[i]) >= thr]
+    if len(voiced) < 2:
+        return None
+    return (f0 + voiced[0]) * rms_frame_sec, (f0 + voiced[-1] + 1) * rms_frame_sec
+
+
 def _refine_line_with_boundary_and_rms(
     aligned: list[dict],
     boundary_peaks: list[tuple[float, float]],
@@ -761,24 +831,66 @@ def _refine_line_with_boundary_and_rms(
     max_line_end: float,
     lead_sec: float = 0.032,
 ) -> list[dict]:
-    """Hậu xử lý chuẩn Karaoke Studio v3:
-    1. Sửa các từ có CTC score thấp bằng đỉnh âm tiết neural (boundary.onnx) hoặc nội suy giữa 2 neo tin cậy.
-    2. Bù trễ thị giác karaoke (-32ms) để chữ sáng vừa khít nhịp miệng ca sĩ.
-    3. Kéo ngân thông minh theo năng lượng giọng hát thật (RMS), giữ sạch khoảng nghỉ thở giữa cụm từ.
+    """Hậu xử lý chuẩn Karaoke Studio v4 (tối ưu riêng cho tiếng Việt — Ballad & Rap Việt):
+    1. Cứu cả câu bị sập CTC (all score < 0.10 hoặc dồn cục < 0.11s/từ) theo vùng giọng hát RMS thật.
+    2. Chặn lỗi từ đầu câu (pos=0/1, score < 0.08) bị kéo vào khoảng lặng > 0.55s.
+    3. Sửa các từ có CTC score thấp bằng đỉnh âm tiết neural (boundary.onnx) với bán kính thích ứng theo tốc độ hát.
+    4. Bù trễ thị giác karaoke (-32ms) khớp bias thực nghiệm của TuneStudio trên tiếng Việt.
+    5. Kéo ngân thông minh theo phụ âm cuối tiếng Việt (âm tắc -p/-t/-c/-ch cắt gọn; âm mở/mũi ngân theo RMS).
     """
     if not aligned:
         return aligned
 
     n = len(aligned)
+    mean_sc = sum(float(w.get("score", 0.0)) for w in aligned) / max(1, n)
+    line_span = max(0.0, aligned[-1]["end"] - aligned[0]["start"])
 
-    # 1. Cứu các từ CTC score thấp (< 0.38) bằng đỉnh ranh giới âm tiết từ boundary.onnx
+    # 0. Cứu nguyên câu bị sập CTC (vd: "Phút giây bình yên qua rồi" toàn bộ score=0.0 dồn cục)
+    if n >= 3 and (mean_sc < 0.09 or line_span < 0.10 * n):
+        vb = _find_voiced_bounds(rms_env, rms_frame_sec, max(0.0, aligned[0]["start"] - 0.55), min(max_line_end, aligned[-1]["end"] + 0.55))
+        if vb is not None and (vb[1] - vb[0]) >= max(0.35, 0.12 * n):
+            wts = [max(1, int(w.get("tok_len") or len(w["text"]))) for w in aligned]
+            tot = float(sum(wts))
+            cur_t = vb[0]
+            span = vb[1] - vb[0]
+            for w, wt in zip(aligned, wts):
+                nxt_t = min(vb[1], cur_t + span * (wt / tot))
+                w["start"] = cur_t
+                w["end"] = max(cur_t + 0.05, nxt_t)
+                cur_t = nxt_t
+
+    # 1. Cứu các từ đầu câu (score < 0.08) bị kéo nhảy xa > 0.55s vào khoảng lặng/nhiễu (vd "(Em", "Là", "Giờ")
+    if n >= 2:
+        first_good = next((i for i in range(n) if float(aligned[i].get("score", 0.0)) >= 0.22), None)
+        if first_good is not None and first_good > 0:
+            anchor_s = aligned[first_good]["start"]
+            est_step = 0.26
+            gap_to_anchor = anchor_s - aligned[0]["start"]
+            if gap_to_anchor > max(0.95, first_good * 0.65) and all(float(aligned[k].get("score", 0.0)) < 0.12 for k in range(first_good)):
+                vb = _find_voiced_bounds(rms_env, rms_frame_sec, max(0.0, anchor_s - max(0.65, first_good * 0.42)), anchor_s)
+                est_start = vb[0] if vb is not None else max(0.0, anchor_s - first_good * est_step)
+                step = max(0.08, (anchor_s - est_start) / first_good)
+                for k in range(first_good):
+                    ks = est_start + k * step
+                    aligned[k]["start"] = ks
+                    aligned[k]["end"] = max(ks + 0.06, ks + step)
+
+    # 2. Cứu các từ CTC score thấp (< 0.38) bằng đỉnh ranh giới âm tiết từ boundary.onnx
+    #    Bán kính tìm kiếm thích ứng theo mật độ câu (rap nhanh co gọn -> không nhảy nhầm sang chữ bên cạnh!)
     if boundary_peaks:
         for i, w in enumerate(aligned):
             if float(w.get("score", 1.0)) >= 0.38:
                 continue
             orig_s = w["start"]
-            lo = orig_s - 0.22
-            hi = orig_s + 0.22
+            local_gaps = []
+            if i > 0:
+                local_gaps.append(max(0.06, orig_s - aligned[i - 1]["start"]))
+            if i + 1 < n:
+                local_gaps.append(max(0.06, aligned[i + 1]["start"] - orig_s))
+            win_r = min(0.22, min(local_gaps) * 0.46) if local_gaps else 0.20
+            win_r = max(0.065, win_r)
+            lo = orig_s - win_r
+            hi = orig_s + win_r
             min_allowed = (aligned[i - 1]["start"] + 0.05) if i > 0 else 0.0
             max_allowed = (aligned[i + 1]["start"] - 0.04) if i + 1 < n else (max_line_end - 0.05)
             best_t = None
@@ -790,7 +902,7 @@ def _refine_line_with_boundary_and_rms(
                     break
                 if pt < min_allowed or pt > max_allowed:
                     continue
-                val = pp * math.exp(-abs(pt - orig_s) / 0.12)
+                val = pp * math.exp(-abs(pt - orig_s) / 0.11)
                 if val > best_val:
                     best_val = val
                     best_t = pt
@@ -799,7 +911,7 @@ def _refine_line_with_boundary_and_rms(
                 if w["end"] < best_t + 0.07:
                     w["end"] = best_t + 0.07
 
-    # 2. Sửa cụm từ hỏng nặng (score < 0.20 hoặc từ giữa câu kéo > 1.8s) giữa 2 neo tin cậy
+    # 3. Sửa cụm từ hỏng nặng (score < 0.20 hoặc từ giữa câu kéo > 1.8s) giữa 2 neo tin cậy
     if n >= 3:
         def _is_ok(idx: int) -> bool:
             w = aligned[idx]
@@ -837,7 +949,7 @@ def _refine_line_with_boundary_and_rms(
                         cur_t = nxt_t
                 i = j
 
-    # 3. Bù nhẹ lead karaoke (-32ms) để sáng chữ đúng phách
+    # 4. Bù nhẹ lead karaoke (-32ms) để sáng chữ đúng phách
     for i, w in enumerate(aligned):
         min_s = (aligned[i - 1]["start"] + 0.045) if i > 0 else 0.0
         w["start"] = max(min_s, w["start"] - lead_sec)
@@ -849,7 +961,7 @@ def _refine_line_with_boundary_and_rms(
         f1 = min(len(rms_env), int(round(max(t0 + 0.05, t1) / rms_frame_sec)))
         return float(rms_env[f0:f1].max()) if f1 > f0 else 0.04
 
-    # 4. Nối mượt thông minh giữa các từ theo đường bao RMS thực tế
+    # 5. Nối mượt thông minh giữa các từ theo đường bao RMS + phụ âm cuối tiếng Việt
     for i in range(n - 1):
         cur = aligned[i]
         nxt = aligned[i + 1]
@@ -867,12 +979,14 @@ def _refine_line_with_boundary_and_rms(
             continue
 
         word_peak = _slice_peak(cur["start"], cur["end"])
-        has_punct = bool(re.search(r"[,.;!?…—–]$", (cur.get("text") or "").strip()))
+        cur_txt = (cur.get("text") or "").strip()
+        has_punct = bool(re.search(r"[,.;!?…—–]$", cur_txt))
+        is_stop = _is_vi_stop_coda(cur_txt)
 
         g0 = max(0, int(round(cur["end"] / rms_frame_sec)))
         g1 = min(len(rms_env), int(round(nxt["start"] / rms_frame_sec)))
         continuous_voice = False
-        if not has_punct and gap <= 0.50 and g1 > g0 + 2:
+        if not has_punct and not is_stop and gap <= 0.50 and g1 > g0 + 2:
             g_slice = rms_env[g0:g1]
             if float(g_slice.min()) >= word_peak * 0.30 and float(g_slice.mean()) >= word_peak * 0.42:
                 continuous_voice = True
@@ -880,17 +994,21 @@ def _refine_line_with_boundary_and_rms(
         if continuous_voice:
             cur["end"] = nxt["start"]
         else:
-            tail_cap = min(nxt["start"] - 0.03, cur["end"] + (0.14 if has_punct else 0.65))
-            sustained = _find_sustain_end(rms_env, rms_frame_sec, cur["end"], tail_cap, word_peak, ratio=0.28)
+            max_tail = 0.11 if (is_stop or has_punct) else 0.65
+            tail_cap = min(nxt["start"] - 0.03, cur["end"] + max_tail)
+            ratio = 0.40 if is_stop else 0.28
+            sustained = _find_sustain_end(rms_env, rms_frame_sec, cur["end"], tail_cap, word_peak, ratio=ratio)
             min_nat = min(nxt["start"] - 0.03, cur["end"] + 0.05)
             cur["end"] = max(sustained, min_nat)
 
-    # 5. Chữ cuối câu: theo độ ngân thật (tối đa 2.8s cho ballad ngân dài, cắt gọn ngay khi giọng dứt)
+    # 6. Chữ cuối câu: âm tắc (-p/-t/-c/-ch) ngắt gọn, âm mở/mũi ngân theo giọng thật (tối đa 2.8s)
     last = aligned[-1]
     last_peak = _slice_peak(last["start"], last["end"])
-    sustain_cap = min(max_line_end, last["start"] + 2.80)
+    last_is_stop = _is_vi_stop_coda(last.get("text") or "")
+    sustain_cap = min(max_line_end, last["start"] + (0.65 if last_is_stop else 2.80))
     if sustain_cap > last["end"] + 0.03:
-        sustained_last = _find_sustain_end(rms_env, rms_frame_sec, last["end"], sustain_cap, last_peak, ratio=0.25)
+        last_ratio = 0.38 if last_is_stop else 0.25
+        sustained_last = _find_sustain_end(rms_env, rms_frame_sec, last["end"], sustain_cap, last_peak, ratio=last_ratio)
         min_nat_last = min(sustain_cap, last["end"] + 0.07)
         last["end"] = max(sustained_last, min_nat_last)
 
@@ -1030,29 +1148,35 @@ def align_song_core(
         global_dt, agreement = _estimate_global_lrc_offset(global_per_line, lines)
         mode_used = f"hybrid_anchored (dt={global_dt:+.2f}s, agree={agreement*100:.0f}%)"
 
-        # Bước 3: Căn từng câu trên lát cắt rộng của emission toàn bài đã tính sẵn (~1ms/câu):
-        # -> Đã có ngữ cảnh nhạc 30s từ lần chạy emission toàn bài + bù sẵn global_dt (±15s intro/MV)
-        # -> Khung rộng [-0.80s .. +0.55s] quanh mốc đã bù, KHÔNG cắt gắt VAD giữa câu (giữ trọn ngân/nghỉ thở)
-        # -> KHÔNG BAO GIỜ bị nhảy nhầm giữa 2 câu điệp khúc lặp giống hệt nhau!
+        # Bước 3: Căn từng câu chặt theo mốc LRC đã bù global_dt — chống nhảy nhầm giữa các câu điệp khúc lặp
+        #         và chống hiệu ứng domino (1 câu hỏng kéo lệch cả đoạn phía sau)!
         prev_line_end_sec = 0.0
         for pos_i, (idx, wl) in enumerate(tokenized_all):
             exp_s = max(0.0, float(lines[idx]["start"] or 0.0) + global_dt)
             if pos_i + 1 < len(tokenized_all):
                 nxt_idx = tokenized_all[pos_i + 1][0]
-                next_exp = max(exp_s + 0.5, float(lines[nxt_idx]["start"] or total_dur) + global_dt)
+                raw_next = float(lines[nxt_idx]["start"] or total_dur) + global_dt
+                next_exp = max(exp_s + 0.35, raw_next)
             else:
                 next_exp = total_dur
+            line_budget = max(0.45, next_exp - exp_s)
+            has_next = pos_i + 1 < len(tokenized_all)
 
-            win_start = max(0.0, exp_s - 0.80)
+            # Cửa sổ chặt: KHÔNG bao giờ tràn sang câu lặp kế tiếp hay bị prev_line_end_sec đẩy vượt mốc hiện tại
+            win_start = max(0.0, exp_s - min(0.48, line_budget * 0.35))
             if pos_i > 0:
-                win_start = max(win_start, max(0.0, prev_line_end_sec - 0.18))
-            word_budget = max(5.0, min(14.0, len(wl) * 1.15 + 2.5))
-            win_end = min(total_dur, min(next_exp + 0.55, exp_s + word_budget))
+                win_start = max(win_start, min(exp_s + 0.10, prev_line_end_sec - 0.10))
+            if has_next:
+                win_end = min(total_dur, next_exp + min(0.24, line_budget * 0.20))
+            else:
+                word_budget = max(3.5, min(10.0, len(wl) * 1.1 + 2.0))
+                win_end = min(total_dur, exp_s + word_budget)
             if lines[idx].get("end") is not None:
                 exp_e = float(lines[idx]["end"]) + global_dt
-                win_end = min(total_dur, max(win_end, min(next_exp + 0.35, exp_e + 0.45)))
-            if win_end <= win_start + 0.45:
-                win_end = min(total_dur, max(win_start + 1.5, next_exp + 0.25))
+                cap_e = (next_exp + 0.20) if has_next else total_dur
+                win_end = min(total_dur, max(win_end, min(cap_e, exp_e + 0.25)))
+            if win_end <= win_start + 0.30:
+                win_end = min(total_dur, max(win_start + 0.55, (next_exp + 0.15) if has_next else total_dur))
 
             f0 = max(0, int(math.floor(win_start / frame_sec)))
             f1 = min(total_frames, int(math.ceil(win_end / frame_sec)))
@@ -1061,23 +1185,57 @@ def align_song_core(
             )
 
             cand_line = line_res.get(idx)
+            # Chỉ nới nhẹ cửa sổ khi câu DÀI (>= 2.6s), không bao giờ nới tràn sang câu điệp khúc kế cận
+            if cand_line and line_budget >= 2.6:
+                sc_now = sum(w.get("score", 0.0) for w in cand_line) / max(1, len(cand_line))
+                if sc_now < 0.16:
+                    w_lo = max(0.0, exp_s - 0.90)
+                    w_hi = min(total_dur, next_exp + 0.30) if has_next else min(total_dur, win_end + 1.0)
+                    wf0 = max(0, int(math.floor(w_lo / frame_sec)))
+                    wf1 = min(total_frames, int(math.ceil(w_hi / frame_sec)))
+                    wide_res = _align_lines_on_emission_slice(
+                        emissions[wf0:wf1], wf0 * frame_sec, frame_sec, vocab, blank_id, star_id, [(idx, wl)]
+                    ).get(idx)
+                    if wide_res:
+                        sc_wide = sum(w.get("score", 0.0) for w in wide_res) / max(1, len(wide_res))
+                        if sc_wide > sc_now + 0.10 and abs(wide_res[0]["start"] - exp_s) <= min(0.75, line_budget * 0.45):
+                            cand_line = wide_res
+
+            # Chặn tuyệt đối global pass nhảy sang lần hát lặp khác của cùng 1 câu
+            max_glob_drift = min(0.60, max(0.28, line_budget * 0.38))
             cand_glob = global_per_line.get(idx)
+            glob_in_bounds = bool(
+                cand_glob
+                and abs(cand_glob[0]["start"] - exp_s) <= max_glob_drift
+                and cand_glob[-1]["end"] <= (next_exp + 0.25 if has_next else total_dur)
+            )
+
             chosen = cand_line
             if not chosen:
-                if cand_glob and abs(cand_glob[0]["start"] - exp_s) <= 2.0:
+                if glob_in_bounds:
                     chosen = cand_glob
                 else:
-                    chosen = _proportional_fallback(wl, exp_s, max(exp_s + 0.6, min(total_dur, next_exp)))
-            elif cand_glob:
-                # Chỉ ưu tiên Global nếu cùng nằm rất gần mốc mong đợi (<= 0.9s) và điểm CTC vượt trội hẳn
-                sc_line = sum(w.get("score", 0.0) for w in chosen) / len(chosen)
-                sc_glob = sum(w.get("score", 0.0) for w in cand_glob) / len(cand_glob)
-                if abs(cand_glob[0]["start"] - exp_s) <= 0.9 and sc_glob > sc_line + 0.18:
+                    chosen = _proportional_fallback(wl, exp_s, max(exp_s + 0.32, min(total_dur, next_exp - 0.03)))
+            elif glob_in_bounds:
+                sc_line = sum(w.get("score", 0.0) for w in chosen) / max(1, len(chosen))
+                sc_glob = sum(w.get("score", 0.0) for w in cand_glob) / max(1, len(cand_glob))
+                if sc_glob > sc_line + 0.18:
                     chosen = cand_glob
+
+            # Rào chắn cuối cho từng câu: nếu kết quả vẫn nhảy khỏi khung [exp_s - 0.60, next_exp + 0.25] -> fallback sạch
+            if has_next and chosen:
+                if (
+                    chosen[0]["start"] < exp_s - 0.60
+                    or chosen[0]["start"] > next_exp - 0.10
+                    or chosen[-1]["end"] > next_exp + 0.30
+                ):
+                    chosen = _proportional_fallback(wl, exp_s, max(exp_s + 0.32, next_exp - 0.03))
 
             final_per_line[idx] = chosen
             if chosen:
-                prev_line_end_sec = max(prev_line_end_sec, chosen[-1]["end"])
+                # Khóa trần prev_line_end_sec theo next_exp để 1 câu lỗi không bao giờ kéo domino cả bài!
+                safe_end = min(chosen[-1]["end"], next_exp + 0.08) if has_next else chosen[-1]["end"]
+                prev_line_end_sec = max(prev_line_end_sec, safe_end)
 
     # Bước 4: Hậu xử lý từng câu (cứu từ score thấp bằng boundary.onnx + bù lead -32ms + RMS sustain mượt)
     emit("Đang tinh chỉnh ranh giới từng âm tiết & độ ngân giọng hát...")
@@ -1098,25 +1256,49 @@ def align_song_core(
         for nxt_i in range(idx + 1, n_total):
             n_wl = final_per_line.get(nxt_i)
             if n_wl:
-                next_line_start = max(wl[0]["start"] + 0.25, n_wl[0]["start"] - 0.04)
+                next_line_start = max(wl[0]["start"] + 0.20, n_wl[0]["start"] - 0.03)
                 break
 
-        # Bảo đảm thứ tự đơn điệu giữa các câu liên tiếp
-        if aligned_lines and wl[0]["start"] < aligned_lines[-1]["end"] - 0.05:
-            prev_end = aligned_lines[-1]["end"]
-            if wl[0]["start"] < aligned_lines[-1]["start"] + 0.15:
-                # Câu bị đè nhẹ -> giữ gọn
-                aligned_lines[-1]["end"] = max(aligned_lines[-1]["start"] + 0.15, wl[0]["start"] - 0.02)
-            elif prev_end > wl[0]["start"] - 0.02:
-                aligned_lines[-1]["end"] = max(aligned_lines[-1]["start"] + 0.15, wl[0]["start"] - 0.02)
-                if aligned_lines[-1]["words"]:
-                    aligned_lines[-1]["words"][-1]["end"] = min(
-                        aligned_lines[-1]["words"][-1]["end"], aligned_lines[-1]["end"]
-                    )
+        # Bảo đảm thứ tự thời gian đơn điệu tuyệt đối — không bao giờ xếp chồng hay quay ngược!
+        if aligned_lines:
+            prev_l = aligned_lines[-1]
+            if wl[0]["start"] < prev_l["start"] + 0.12:
+                # Nếu vẫn còn câu trùng mốc -> đặt sạch ngay sau câu trước theo độ dài thật của LRC
+                new_st = prev_l["end"] + 0.02
+                target_en = next_line_start if next_line_start > new_st + 0.25 else min(total_dur, new_st + 0.80)
+                if item.get("start") is not None:
+                    lrc_s = float(item["start"]) + global_dt
+                    if lrc_s > prev_l["start"] + 0.20:
+                        new_st = max(new_st, lrc_s)
+                        target_en = max(new_st + 0.25, target_en)
+                raw_wl = tokenized_by_idx.get(idx)
+                if raw_wl:
+                    wl = _proportional_fallback(raw_wl, new_st, target_en)
+            elif prev_l["end"] > wl[0]["start"] - 0.02:
+                prev_l["end"] = max(prev_l["start"] + 0.12, wl[0]["start"] - 0.02)
+                if prev_l["words"]:
+                    prev_l["words"][-1]["end"] = min(prev_l["words"][-1]["end"], prev_l["end"])
 
         refined = _refine_line_with_boundary_and_rms(
             wl, boundary_peaks, rms_env, rms_frame_sec, next_line_start, lead_sec=0.032
         )
+        # Bảo đảm sau bước hậu xử lý (RMS / cứu câu sập / lead -32ms), câu trước không bao giờ đè lên câu sau!
+        if aligned_lines:
+            prev_l = aligned_lines[-1]
+            min_gap_start = prev_l["start"] + 0.14
+            if refined[0]["start"] < min_gap_start:
+                shift = min_gap_start - refined[0]["start"]
+                for w in refined:
+                    w["start"] = min(next_line_start - 0.05, w["start"] + shift)
+                    w["end"] = max(w["start"] + 0.05, min(next_line_start, w["end"] + shift))
+            if prev_l["end"] > refined[0]["start"] - 0.02:
+                prev_l["end"] = max(prev_l["start"] + 0.12, refined[0]["start"] - 0.02)
+                if prev_l["words"]:
+                    for w in prev_l["words"]:
+                        if w["end"] > prev_l["end"]:
+                            w["end"] = prev_l["end"]
+                        if w["start"] >= w["end"]:
+                            w["start"] = max(prev_l["start"], w["end"] - 0.05)
         aligned_lines.append({
             "start": refined[0]["start"],
             "end": refined[-1]["end"],
