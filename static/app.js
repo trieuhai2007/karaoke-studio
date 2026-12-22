@@ -3303,6 +3303,10 @@ function exportCurrentTTML() {
 }
 
 async function exportCurrentVideo() {
+  if (cloudModeActive) {
+    showToast("ℹ️ Xuất video karaoke chỉ hỗ trợ trên bản Local.");
+    return;
+  }
   if (!currentSong) {
     showToast("ℹ️ Hãy chọn 1 bài hát trước.");
     return;
@@ -3319,18 +3323,18 @@ async function exportCurrentVideo() {
   const btn = document.getElementById("btn-export-video");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ Đang tạo video...";
+    btn.textContent = "⏳ Đang xuất MP4...";
   }
 
   try {
-    const formData = new FormData();
-    formData.append("video_id", currentSong.video_id);
-    formData.append("include_vocals", "false");
-    formData.append("include_guide_vocal", "false");
-
     const res = await fetch("/api/export/video", {
       method: "POST",
-      body: formData,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        video_id: currentSong.video_id,
+        include_vocals: false,
+        include_guide_vocal: false,
+      }),
     });
 
     if (!res.ok) {
@@ -4410,6 +4414,7 @@ function applyCloudModeUI(authInfo) {
     "btn-batch-run-kaggle",
     "btn-shop-badge",
     "btn-review-quick",
+    "btn-export-video",
   ];
   for (const id of webHiddenIds) {
     const el = document.getElementById(id);
