@@ -45,11 +45,11 @@ const PartyMode = (() => {
       p.textContent = cleanEmoji;
       // Keep particles mostly on left/right edges so center lyrics stay readable
       const onLeft = Math.random() < 0.5;
-      const xPct = onLeft ? (4 + Math.random() * 20) : (76 + Math.random() * 20);
-      const driftPx = Math.round((Math.random() - 0.5) * 70);
-      const durMs = 2200 + Math.round(Math.random() * 900);
-      const delayMs = i * 95;
-      const scale = (0.85 + Math.random() * 0.55).toFixed(2);
+      const xPct = onLeft ? (6 + Math.random() * 20) : (74 + Math.random() * 20);
+      const driftPx = Math.round((Math.random() - 0.5) * 64);
+      const durMs = 2300 + Math.round(Math.random() * 800);
+      const delayMs = i * 110;
+      const scale = (0.85 + Math.random() * 0.5).toFixed(2);
       p.style.left = `${xPct.toFixed(1)}%`;
       p.style.setProperty("--rx-drift", `${driftPx}px`);
       p.style.setProperty("--rx-scale", scale);
@@ -80,6 +80,119 @@ const PartyMode = (() => {
   return { spawnReaction };
 })();
 window.PartyMode = PartyMode;
+
+// Lightweight one-shot falling confetti burst (for Roulette / random song selection)
+const ConfettiBurst = (() => {
+  const COLORS = ["#ff4d8d", "#fbbf24", "#34d399", "#60a5fa", "#a855f7", "#fb7185", "#f8fafc"];
+  let _pieces = [];
+  let _rafId = 0;
+  let _lastMs = 0;
+  let _ctx = null;
+  let _w = 0;
+  let _h = 0;
+
+  function _ensureCanvas() {
+    let cv = document.getElementById("fx-confetti-canvas");
+    if (!cv) {
+      cv = document.createElement("canvas");
+      cv.id = "fx-confetti-canvas";
+      cv.setAttribute("aria-hidden", "true");
+      document.body.appendChild(cv);
+    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+      cv.style.width = `${w}px`;
+      cv.style.height = `${h}px`;
+    }
+    _ctx = cv.getContext("2d");
+    if (_ctx) _ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    _w = w;
+    _h = h;
+    return Boolean(_ctx);
+  }
+
+  function _tick(now) {
+    if (!_ctx || !_pieces.length) {
+      if (_ctx) _ctx.clearRect(0, 0, _w, _h);
+      _rafId = 0;
+      return;
+    }
+    const dt = Math.min(2.2, (now - (_lastMs || now)) / 16.67);
+    _lastMs = now;
+    _ctx.clearRect(0, 0, _w, _h);
+
+    const alive = [];
+    for (let i = 0; i < _pieces.length; i++) {
+      const p = _pieces[i];
+      p.age += dt;
+      if (p.age >= p.life || p.y > _h + 30) continue;
+      p.wobble += p.wobbleSpeed * dt;
+      p.x += (p.vx + Math.sin(p.wobble) * p.sway) * dt;
+      p.y += p.vy * dt;
+      p.vy += p.gravity * dt;
+      p.angle += p.spin * dt;
+      p.flip += p.flipSpeed * dt;
+
+      const fadeT = p.age / p.life;
+      const alpha = fadeT > 0.62 ? Math.max(0, 1 - (fadeT - 0.62) / 0.38) : 1;
+      _ctx.save();
+      _ctx.globalAlpha = alpha * p.alpha;
+      _ctx.translate(p.x, p.y);
+      _ctx.rotate(p.angle);
+      _ctx.scale(1, Math.max(0.18, Math.abs(Math.cos(p.flip))));
+      _ctx.fillStyle = p.color;
+      _ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      _ctx.restore();
+      alive.push(p);
+    }
+    _pieces = alive;
+    if (_pieces.length) {
+      _rafId = requestAnimationFrame(_tick);
+    } else {
+      _ctx.clearRect(0, 0, _w, _h);
+      _rafId = 0;
+    }
+  }
+
+  function fire({ count = 78 } = {}) {
+    if (!_ensureCanvas()) return;
+    const isLite = typeof liteMode !== "undefined" && liteMode;
+    const total = isLite ? Math.min(36, count) : count;
+    for (let i = 0; i < total; i++) {
+      _pieces.push({
+        x: Math.random() * _w,
+        y: -14 - Math.random() * _h * 0.22,
+        vx: (Math.random() - 0.5) * 1.9,
+        vy: 2.2 + Math.random() * 3.1,
+        gravity: 0.045 + Math.random() * 0.025,
+        sway: 0.6 + Math.random() * 1.0,
+        w: 6 + Math.random() * 5.5,
+        h: 10 + Math.random() * 7,
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 0.14,
+        flip: Math.random() * Math.PI * 2,
+        flipSpeed: 0.08 + Math.random() * 0.11,
+        wobble: Math.random() * Math.PI * 2,
+        wobbleSpeed: 0.035 + Math.random() * 0.045,
+        color: COLORS[Math.floor(Math.random() * COLORS.length)],
+        alpha: 0.88 + Math.random() * 0.12,
+        age: 0,
+        life: 130 + Math.random() * 65,
+      });
+    }
+    if (!_rafId) {
+      _lastMs = performance.now();
+      _rafId = requestAnimationFrame(_tick);
+    }
+  }
+
+  return { fire };
+})();
+window.ConfettiBurst = ConfettiBurst;
 
 let _guestReactCooldownUntil = 0;
 async function sendGuestReaction(emoji) {
@@ -367,7 +480,7 @@ function spinRoulette() {
       spinBtn.textContent = "🔄 Quay lại";
     }
     if (acts) acts.style.display = "flex";
-    PartyMode.spawnReaction({ emoji: "🎉" });
+    if (typeof ConfettiBurst !== "undefined") ConfettiBurst.fire({ count: 80 });
   }, durationMs + 60);
 }
 

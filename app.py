@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+from contextlib import asynccontextmanager
 import datetime
 import json
 import os
@@ -70,6 +71,8 @@ from server.auth import (
     check_rate_limited,
     clear_failed_attempts,
     get_client_ip,
+    is_admin_authenticated,
+    is_admin_pin_required,
     is_pin_required,
     is_request_authenticated,
     make_session_token,
@@ -183,7 +186,20 @@ from server.ytmusic import (
     search_songs_audio_first,
 )
 
-app = FastAPI(title="Karaoke Studio Server")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Khởi động đồng bộ 2 chiều từ HF Private Dataset (lúc mở app + định kỳ mỗi 2 phút) & vòng lặp Mac Autopilot."""
+    register_song_processor(process_song_pipeline)
+    sync_metadata_async()
+    warm_library_index_async()
+    start_periodic_cloud_sync_loop(interval_sec=120)
+    start_shop_autopilot_loop()
+    _start_keep_alive_loop()
+    _prewarm_recent_audio_async()
+    yield
+
+
+app = FastAPI(title="Karaoke Studio Server", lifespan=_lifespan)
 
 
 class _TextOnlyGZipMiddleware:
@@ -225,21 +241,53 @@ async def static_no_stale_cache_middleware(request: Request, call_next):
     return response
 
 
+_ADMIN_PROTECTED_EXACT = {
+    ("POST", "/api/library/normalize"),
+    ("POST", "/api/library/recover"),
+    ("POST", "/api/system/cookies"),
+    ("POST", "/api/system/cleanup-storage"),
+    ("POST", "/api/cache/clean"),
+    ("POST", "/api/batch-queue/import"),
+}
+
+
+def _is_destructive_admin_route(method: str, path: str) -> bool:
+    m = method.upper()
+    if (m, path) in _ADMIN_PROTECTED_EXACT:
+        return True
+    if m in ("POST", "DELETE", "PUT") and path.startswith("/api/admin/"):
+        return True
+    if m == "DELETE" and (
+        path.startswith("/api/library/")
+        or path.startswith("/api/shop-requests/")
+        or path.startswith("/api/batch-queue/")
+    ):
+        return True
+    return False
+
+
 @app.middleware("http")
 async def cloud_pin_auth_middleware(request: Request, call_next):
-    """Chỉ bật khóa mã PIN khi chạy trên Cloud (CLOUD_MODE=1 & có KARAOKE_PIN); Local Mac đi thẳng 0 ma sát.
-    Khách quét mã QR phòng hát hợp lệ (header X-Room-Code) được phép xem thư viện/tìm bài và gửi lệnh phòng hát mà không cần nhập PIN quản trị."""
+    """Khóa các route quản trị/xóa dữ liệu khi chạy Cloud có KARAOKE_PIN (hoặc toàn bộ nếu bật is_pin_required()).
+    Khách quét QR & dùng app bình thường vẫn đi thẳng 0 ma sát."""
+    path = request.url.path or "/"
+    method = request.method.upper()
+    if is_admin_pin_required() and _is_destructive_admin_route(method, path):
+        if not is_admin_authenticated(request):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Cần mã PIN quản trị để thực hiện thao tác này trên Cloud.", "admin_pin_required": True},
+            )
     if is_pin_required():
-        path = request.url.path or "/"
         is_protected = path.startswith("/api/") or path.startswith("/cache/")
         if is_protected and not any(path.startswith(p) for p in _PUBLIC_API_PREFIXES):
             if not is_request_authenticated(request):
                 room_code = (request.headers.get("x-room-code") or request.query_params.get("room") or "").strip().upper()
                 guest_allowed = False
                 if room_code and is_valid_room_code(room_code):
-                    if request.method == "GET" and any(path.startswith(p) for p in _ROOM_GUEST_SAFE_GET):
+                    if method == "GET" and any(path.startswith(p) for p in _ROOM_GUEST_SAFE_GET):
                         guest_allowed = True
-                    elif request.method == "POST" and path == f"/api/rooms/{room_code}/command":
+                    elif method == "POST" and path == f"/api/rooms/{room_code}/command":
                         guest_allowed = True
                 if not guest_allowed:
                     return JSONResponse(
@@ -247,18 +295,6 @@ async def cloud_pin_auth_middleware(request: Request, call_next):
                         content={"detail": "Vui lòng nhập mã PIN để sử dụng Karaoke Studio.", "pin_required": True},
                     )
     return await call_next(request)
-
-
-@app.on_event("startup")
-def _on_startup_cloud_sync():
-    """Khởi động đồng bộ 2 chiều từ HF Private Dataset (lúc mở app + định kỳ mỗi 2 phút) & vòng lặp Mac Autopilot."""
-    register_song_processor(process_song_pipeline)
-    sync_metadata_async()
-    warm_library_index_async()
-    start_periodic_cloud_sync_loop(interval_sec=120)
-    start_shop_autopilot_loop()
-    _start_keep_alive_loop()
-    _prewarm_recent_audio_async()
 
 
 _vocal_prewarm_lock = threading.Lock()
@@ -3278,16 +3314,44 @@ class ExportVideoRequest(BaseModel):
     include_vocals: bool = False
     include_guide_vocal: bool = False
     background_image: str = ""  # custom image URL, defaults to thumbnail
+    quality: str = "1080p"  # "1080p" | "720p" | "9:16"
+    fps: int = 30  # 30 | 60
+    include_romanization: bool = True
+    start_sec: float = 0.0
+    end_sec: float | None = None
 
 
-@app.post("/api/export/video")
-def export_video(req: ExportVideoRequest, background_tasks: BackgroundTasks):
-    """Xuất video karaoke MP4 (Local Only): nền ảnh bìa mờ + nhạc nền + chữ chạy karaoke (Pillow -> ffmpeg)."""
-    if CLOUD_MODE:
-        raise HTTPException(status_code=403, detail="Tính năng xuất video chỉ hỗ trợ trên bản Local.")
+_video_export_lock = threading.Lock()
+_video_export_jobs: dict[str, dict] = {}
+_VIDEO_EXPORT_TTL_SEC = 900.0
 
-    from server.video_export import render_karaoke_video
 
+def _cleanup_video_export_job(job_id: str) -> None:
+    with _video_export_lock:
+        job = _video_export_jobs.pop(job_id, None)
+    if not job:
+        return
+    for key in ("output_path", "tmp_bg"):
+        p = job.get(key)
+        if p:
+            try:
+                Path(p).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _prune_old_video_export_jobs() -> None:
+    now = time.time()
+    stale: list[str] = []
+    with _video_export_lock:
+        for jid, info in _video_export_jobs.items():
+            if info.get("status") != "running" and (now - float(info.get("updated_at") or 0)) > _VIDEO_EXPORT_TTL_SEC:
+                stale.append(jid)
+    for jid in stale:
+        _cleanup_video_export_job(jid)
+
+
+def _prepare_video_export(req: ExportVideoRequest) -> tuple[str, Path, dict, Path | None, Path | None]:
     vid = _require_safe_id(req.video_id)
     song_dir = CACHE_DIR / vid
     meta_file = song_dir / "meta.json"
@@ -3307,12 +3371,172 @@ def export_video(req: ExportVideoRequest, background_tasks: BackgroundTasks):
         try:
             resp = requests.get(req.background_image, timeout=10)
             if resp.ok and len(resp.content) > 1000:
-                tmp_bg = song_dir / ".export_bg.jpg"
+                tmp_bg = song_dir / f".export_bg_{int(time.time() * 1000)}.jpg"
                 tmp_bg.write_bytes(resp.content)
                 bg_path = tmp_bg
         except Exception:
             pass
+    return vid, song_dir, meta, bg_path, tmp_bg
 
+
+@app.post("/api/export/video/start")
+def start_export_video(req: ExportVideoRequest):
+    """Khởi chạy tác vụ xuất video MP4 ở nền (Local Only) để giao diện hiển thị thanh tiến độ theo thời gian thực."""
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Tính năng xuất video chỉ hỗ trợ trên bản Local.")
+
+    _prune_old_video_export_jobs()
+    vid, song_dir, meta, bg_path, tmp_bg = _prepare_video_export(req)
+
+    import uuid
+    job_id = uuid.uuid4().hex[:12]
+    output_path = song_dir / f".export_{vid}_{job_id}.mp4"
+    safe_title = re.sub(r'[\\/:*?"<>|]+', "_", str(meta.get("title") or vid)).strip() or vid
+    filename = f"{safe_title}_karaoke.mp4"
+    cancel_event = threading.Event()
+    now = time.time()
+
+    with _video_export_lock:
+        _video_export_jobs[job_id] = {
+            "job_id": job_id,
+            "video_id": vid,
+            "status": "running",
+            "progress": 1,
+            "message": "Đang khởi tạo tác vụ xuất video...",
+            "error": "",
+            "filename": filename,
+            "output_path": str(output_path),
+            "tmp_bg": str(tmp_bg) if tmp_bg else "",
+            "cancel_event": cancel_event,
+            "started_at": now,
+            "updated_at": now,
+        }
+
+    def _on_progress(pct: int, msg: str) -> None:
+        with _video_export_lock:
+            j = _video_export_jobs.get(job_id)
+            if j and j["status"] == "running":
+                j["progress"] = pct
+                j["message"] = msg
+                j["updated_at"] = time.time()
+
+    def _worker() -> None:
+        from server.video_export import ExportCancelledError, render_karaoke_video
+        try:
+            render_karaoke_video(
+                song_dir=song_dir,
+                meta=meta,
+                output_path=output_path,
+                include_vocals=req.include_vocals,
+                include_guide_vocal=req.include_guide_vocal,
+                background_path=bg_path,
+                quality=req.quality,
+                fps=req.fps,
+                include_romanization=req.include_romanization,
+                start_sec=req.start_sec,
+                end_sec=req.end_sec,
+                on_progress=_on_progress,
+                cancel_event=cancel_event,
+            )
+            with _video_export_lock:
+                j = _video_export_jobs.get(job_id)
+                if j:
+                    j["status"] = "done"
+                    j["progress"] = 100
+                    j["message"] = "Xuất video hoàn tất!"
+                    j["updated_at"] = time.time()
+        except ExportCancelledError:
+            output_path.unlink(missing_ok=True)
+            with _video_export_lock:
+                j = _video_export_jobs.get(job_id)
+                if j:
+                    j["status"] = "cancelled"
+                    j["message"] = "Đã hủy xuất video."
+                    j["updated_at"] = time.time()
+        except Exception as exc:
+            output_path.unlink(missing_ok=True)
+            log.warning(f"[Video Export Error] {vid}: {exc}")
+            with _video_export_lock:
+                j = _video_export_jobs.get(job_id)
+                if j:
+                    j["status"] = "error"
+                    j["error"] = str(exc)
+                    j["message"] = f"Lỗi: {exc}"
+                    j["updated_at"] = time.time()
+        finally:
+            if tmp_bg:
+                tmp_bg.unlink(missing_ok=True)
+
+    threading.Thread(target=_worker, daemon=True, name=f"video-export-{job_id}").start()
+    return {"job_id": job_id, "filename": filename}
+
+
+@app.get("/api/export/video/status/{job_id}")
+def get_export_video_status(job_id: str):
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Tính năng xuất video chỉ hỗ trợ trên bản Local.")
+    with _video_export_lock:
+        j = _video_export_jobs.get(job_id)
+        if not j:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ xuất video.")
+        return {
+            "job_id": j["job_id"],
+            "status": j["status"],
+            "progress": int(j.get("progress") or 0),
+            "message": str(j.get("message") or ""),
+            "error": str(j.get("error") or ""),
+            "filename": str(j.get("filename") or ""),
+            "elapsed_sec": round(max(0.0, time.time() - float(j.get("started_at") or time.time())), 1),
+        }
+
+
+@app.post("/api/export/video/cancel/{job_id}")
+def cancel_export_video(job_id: str):
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Tính năng xuất video chỉ hỗ trợ trên bản Local.")
+    with _video_export_lock:
+        j = _video_export_jobs.get(job_id)
+        if not j:
+            return {"status": "missing"}
+        ev = j.get("cancel_event")
+        if ev is not None:
+            ev.set()
+        return {"status": "cancelling"}
+
+
+@app.get("/api/export/video/download/{job_id}")
+def download_export_video(job_id: str, background_tasks: BackgroundTasks):
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Tính năng xuất video chỉ hỗ trợ trên bản Local.")
+    with _video_export_lock:
+        j = _video_export_jobs.get(job_id)
+        if not j:
+            raise HTTPException(status_code=404, detail="File video đã hết hạn hoặc không tồn tại.")
+        if j.get("status") != "done":
+            raise HTTPException(status_code=409, detail="Video chưa xuất xong.")
+        out_path = Path(str(j.get("output_path") or ""))
+        filename = str(j.get("filename") or "karaoke.mp4")
+    if not out_path.exists():
+        _cleanup_video_export_job(job_id)
+        raise HTTPException(status_code=404, detail="Không tìm thấy file video đã xuất.")
+    background_tasks.add_task(_cleanup_video_export_job, job_id)
+    return FileResponse(
+        str(out_path),
+        media_type="video/mp4",
+        filename=filename,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/export/video")
+def export_video(req: ExportVideoRequest, background_tasks: BackgroundTasks):
+    """Xuất video karaoke MP4 trực tiếp (Local Only): nền ảnh bìa mờ + nhạc nền + chữ chạy karaoke."""
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Tính năng xuất video chỉ hỗ trợ trên bản Local.")
+
+    from server.video_export import render_karaoke_video
+
+    vid, song_dir, meta, bg_path, tmp_bg = _prepare_video_export(req)
     output_path = song_dir / f".export_{vid}.mp4"
     try:
         render_karaoke_video(
@@ -3322,6 +3546,11 @@ def export_video(req: ExportVideoRequest, background_tasks: BackgroundTasks):
             include_vocals=req.include_vocals,
             include_guide_vocal=req.include_guide_vocal,
             background_path=bg_path,
+            quality=req.quality,
+            fps=req.fps,
+            include_romanization=req.include_romanization,
+            start_sec=req.start_sec,
+            end_sec=req.end_sec,
         )
     except FileNotFoundError as exc:
         output_path.unlink(missing_ok=True)

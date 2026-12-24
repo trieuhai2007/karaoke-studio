@@ -24,6 +24,35 @@ def is_pin_required() -> bool:
     return False
 
 
+def is_admin_pin_required() -> bool:
+    """Chỉ bật khóa cho các route quản trị/xóa dữ liệu khi chạy Cloud (CLOUD_MODE=1) và có đặt KARAOKE_PIN."""
+    return bool(CLOUD_MODE and KARAOKE_PIN)
+
+
+def verify_admin_pin(candidate: str) -> bool:
+    if not is_admin_pin_required():
+        return True
+    return hmac.compare_digest((candidate or "").strip(), KARAOKE_PIN)
+
+
+def is_admin_authenticated(request: Request) -> bool:
+    if not is_admin_pin_required():
+        return True
+    header_pin = (request.headers.get("x-admin-pin") or "").strip()
+    if header_pin and hmac.compare_digest(header_pin, KARAOKE_PIN):
+        return True
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        token = auth_hdr[7:].strip()
+        if token and hmac.compare_digest(token, KARAOKE_PIN):
+            return True
+    cookie_val = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
+    if not cookie_val:
+        return False
+    expected = _compute_session_token(KARAOKE_PIN)
+    return hmac.compare_digest(cookie_val, expected)
+
+
 def _compute_session_token(pin: str) -> str:
     key = f"{AUTH_SALT}:{pin}".encode("utf-8")
     return hmac.new(key, b"karaoke-studio-authenticated-session", hashlib.sha256).hexdigest()

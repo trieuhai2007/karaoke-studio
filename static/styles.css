@@ -3013,7 +3013,7 @@ body.lyric-tv-focus #amll-container {
   padding: 0 5vw;
 }
 body.lyric-tv-focus #amll-container .FmKaba_lyricLineWrapper:not(.FmKaba_bottomLineWrapper) {
-  transition: opacity 0.32s ease, filter 0.32s ease, transform 0.32s ease;
+  transition: opacity 0.25s ease;
 }
 body.lyric-tv-focus #amll-container .FmKaba_lyricLineWrapper[data-tv-dist="0"] {
   opacity: 1 !important;
@@ -3240,6 +3240,31 @@ body.lyric-tv-focus #amll-container .FmKaba_lyricLineWrapper[data-tv-dist="far"]
 }
 body.lite-mode #bg-viz-aura { display: none; }
 
+/* Crisp readability for Romaji / Pinyin subtitle lines */
+#amll-container .FmKaba_lyricSubLine {
+  opacity: 0.48;
+  font-size: max(0.46em, 14px);
+  font-weight: 600;
+  line-height: 1.35em;
+}
+#amll-container .FmKaba_lyricLine.FmKaba_active .FmKaba_lyricSubLine,
+#amll-container .FmKaba_lyricLine.FmKaba_gradientMask .FmKaba_lyricSubLine {
+  opacity: 0.8;
+}
+#amll-container .FmKaba_romanWord {
+  font-weight: 600;
+}
+
+/* ================= CONFETTI BURST OVERLAY (ROULETTE / RANDOM) ================= */
+#fx-confetti-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1500;
+}
+
 /* ================= PARTY MODE: REACTIONS, CHEERS & REQUESTER BADGE ================= */
 #reaction-stage {
   position: fixed;
@@ -3251,33 +3276,32 @@ body.lite-mode #bg-viz-aura { display: none; }
 }
 .rx-particle {
   position: absolute;
-  top: -48px;
+  bottom: 78px;
   font-size: clamp(26px, 3.6vw, 40px);
   line-height: 1;
-  will-change: transform, opacity, filter;
-  animation: rxFallDown 2.8s cubic-bezier(0.25, 0.65, 0.35, 1) forwards;
-  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.45));
+  will-change: transform, opacity;
+  animation: rxFloatUp 2.6s cubic-bezier(0.22, 0.72, 0.32, 1) forwards;
 }
-@keyframes rxFallDown {
+@keyframes rxFloatUp {
   0% {
     opacity: 0;
-    filter: blur(2px) drop-shadow(0 4px 12px rgba(0, 0, 0, 0.4));
-    transform: translate3d(0, 0, 0) scale(0.7);
+    transform: translate3d(0, 14px, 0) scale(0.55);
   }
   14% {
     opacity: 1;
-    filter: blur(0px) drop-shadow(0 4px 12px rgba(0, 0, 0, 0.45));
-    transform: translate3d(calc(var(--rx-drift, 0px) * -0.18), 16vh, 0) scale(var(--rx-scale, 1));
+    transform: translate3d(calc(var(--rx-drift, 0px) * -0.15), -7vh, 0) scale(var(--rx-scale, 1));
   }
-  65% {
-    opacity: 0.92;
-    filter: blur(0.5px);
-    transform: translate3d(calc(var(--rx-drift, 0px) * 0.65), 62vh, 0) scale(var(--rx-scale, 1));
+  48% {
+    opacity: 0.9;
+    transform: translate3d(calc(var(--rx-drift, 0px) * 0.42), -26vh, 0) scale(var(--rx-scale, 1));
+  }
+  76% {
+    opacity: 0.36;
+    transform: translate3d(calc(var(--rx-drift, 0px) * 0.78), -40vh, 0) scale(calc(var(--rx-scale, 1) * 0.94));
   }
   100% {
     opacity: 0;
-    filter: blur(6px);
-    transform: translate3d(var(--rx-drift, 0px), 96vh, 0) scale(calc(var(--rx-scale, 1) * 0.88));
+    transform: translate3d(var(--rx-drift, 0px), -52vh, 0) scale(calc(var(--rx-scale, 1) * 0.86));
   }
 }
 
@@ -3682,29 +3706,29 @@ body.lite-mode #bg-viz-aura { display: none; }
   top: -52px;
   font-size: clamp(24px, 3.2vw, 38px);
   line-height: 1;
-  will-change: transform, opacity, filter;
-  animation: bdayEmojiFall 5.2s ease-in forwards;
-  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.38));
+  will-change: transform, opacity;
+  animation: bdayEmojiFall 5.2s linear forwards;
 }
 @keyframes bdayEmojiFall {
   0% {
     opacity: 0;
-    filter: blur(2px);
-    transform: translate3d(0, 0, 0) scale(0.75) rotate(-8deg);
+    transform: translate3d(0, 0, 0) scale(0.78) rotate(-8deg);
   }
   12% {
-    opacity: 0.94;
-    filter: blur(0px);
-    transform: translate3d(calc(var(--bd-drift, 0px) * 0.25), 14vh, 0) scale(var(--bd-scale, 1)) rotate(5deg);
+    opacity: 0.92;
+    transform: translate3d(calc(var(--bd-drift, 0px) * 0.2), 14vh, 0) scale(var(--bd-scale, 1)) rotate(5deg);
   }
-  70% {
-    opacity: 0.82;
-    filter: blur(1px);
+  58% {
+    opacity: 0.78;
+    transform: translate3d(calc(var(--bd-drift, 0px) * 0.6), 58vh, 0) scale(var(--bd-scale, 1)) rotate(2deg);
+  }
+  84% {
+    opacity: 0.26;
+    transform: translate3d(calc(var(--bd-drift, 0px) * 0.85), 84vh, 0) scale(calc(var(--bd-scale, 1) * 0.92)) rotate(-4deg);
   }
   100% {
     opacity: 0;
-    filter: blur(7px);
-    transform: translate3d(var(--bd-drift, 0px), 104vh, 0) scale(calc(var(--bd-scale, 1) * 0.85)) rotate(-6deg);
+    transform: translate3d(var(--bd-drift, 0px), 102vh, 0) scale(calc(var(--bd-scale, 1) * 0.85)) rotate(-6deg);
   }
 }
 

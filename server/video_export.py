@@ -4,21 +4,60 @@ import logging
 import math
 import re
 import subprocess
-import sys
+import threading
+import time
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import numpy as np
 
 from server.audio_utils import find_ffmpeg, find_ffprobe
 
 logger = logging.getLogger(__name__)
 
-VIDEO_WIDTH = 1280
-VIDEO_HEIGHT = 720
-VIDEO_FPS = 20
+# Mặc định Full HD 1080p @ 30fps
+VIDEO_WIDTH = 1920
+VIDEO_HEIGHT = 1080
+VIDEO_FPS = 30
 MAX_DURATION_SEC = 1200.0  # 20 phút
 
+_QUALITY_PRESETS: dict[str, tuple[int, int]] = {
+    "1080p": (1920, 1080),
+    "720p": (1280, 720),
+    "9:16": (1080, 1920),
+    "portrait": (1080, 1920),
+}
+
+_vt_encoder_checked = False
+_vt_encoder_available = False
+
+
+def has_videotoolbox_h264(ffmpeg: str) -> bool:
+    """Kiểm tra xem ffmpeg hiện tại có encoder phần cứng h264_videotoolbox (Apple Silicon / Mac) không."""
+    global _vt_encoder_checked, _vt_encoder_available
+    if _vt_encoder_checked:
+        return _vt_encoder_available
+    _vt_encoder_checked = True
+    try:
+        out = subprocess.check_output(
+            [ffmpeg, "-hide_banner", "-encoders"],
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+        ).decode("utf-8", errors="ignore")
+        _vt_encoder_available = "h264_videotoolbox" in out
+    except Exception:
+        _vt_encoder_available = False
+    return _vt_encoder_available
+
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_KANA_RE = re.compile(r"[\u3040-\u30ff]")
+_KR_JP_ZH_RE = re.compile(r"[\uac00-\ud7a3\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+
+
+class ExportCancelledError(RuntimeError):
+    """Người dùng đã hủy quá trình xuất video."""
 
 
 @dataclass
@@ -36,6 +75,12 @@ class LyricLine:
     text: str
     words: list[LyricWord] = field(default_factory=list)
     is_bg: bool = False
+
+
+def _ease_out_cubic(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    inv = 1.0 - t
+    return 1.0 - inv * inv * inv
 
 
 def _parse_ttml_time_ms(ts: str | None) -> int | None:
@@ -95,15 +140,11 @@ def parse_lyrics_to_lines(text: str, offset_ms: int = 0) -> list[LyricLine]:
                 p_end = _parse_ttml_time_ms(elem.get("end"))
 
                 words: list[LyricWord] = []
-                # Duyệt các thẻ span con trực tiếp hoặc lồng (bỏ qua translation/roman)
                 for child in elem:
                     if _local_tag(child.tag) != "span":
                         continue
                     c_role = _attr_role(child)
-                    if c_role in ("x-translation", "x-roman"):
-                        continue
-                    if c_role == "x-bg":
-                        # Bỏ qua bè nền trong bản xuất video cơ bản để dòng chữ gọn rõ
+                    if c_role in ("x-translation", "x-roman", "x-bg"):
                         continue
                     w_text = "".join(child.itertext()).strip()
                     if not w_text:
@@ -111,14 +152,12 @@ def parse_lyrics_to_lines(text: str, offset_ms: int = 0) -> list[LyricLine]:
                     w_start = _parse_ttml_time_ms(child.get("begin"))
                     w_end = _parse_ttml_time_ms(child.get("end"))
                     tail_has_space = bool(child.tail and any(ch.isspace() for ch in child.tail))
-                    # Nếu TTML không ghi tail nhưng không phải CJK, tự thêm khoảng trắng nhẹ giữa từ
                     if w_start is not None:
                         ws = max(0, w_start + offset_ms)
                         we = max(ws + 40, (w_end + offset_ms) if w_end is not None else ws + 250)
                         words.append(LyricWord(text=w_text, start_ms=ws, end_ms=we, space_after=tail_has_space))
 
                 if words:
-                    # Nếu không có khoảng trắng tail nào và toàn bộ là Latin/Việt -> chèn space
                     has_cjk = bool(_CJK_RE.search("".join(w.text for w in words)))
                     if not has_cjk and not any(w.space_after for w in words[:-1]):
                         for w in words[:-1]:
@@ -132,7 +171,6 @@ def parse_lyrics_to_lines(text: str, offset_ms: int = 0) -> list[LyricLine]:
                     if line_text:
                         lines.append(LyricLine(start_ms=ls, end_ms=le, text=line_text, words=words))
                 else:
-                    # Fallback text thuần trong <p>
                     parts: list[str] = []
                     if elem.text and elem.text.strip():
                         parts.append(elem.text.strip())
@@ -182,7 +220,6 @@ def parse_lyrics_to_lines(text: str, offset_ms: int = 0) -> list[LyricLine]:
             lines.append(LyricLine(start_ms=ms, end_ms=end_ms, text=txt))
 
     lines.sort(key=lambda ln: ln.start_ms)
-    # Đảm bảo end_ms hợp lý cho câu chưa có end hoặc chồng quá mức
     for i, ln in enumerate(lines):
         if i + 1 < len(lines) and ln.end_ms > lines[i + 1].start_ms + 80:
             ln.end_ms = max(ln.start_ms + 250, lines[i + 1].start_ms)
@@ -222,7 +259,7 @@ def _probe_audio_duration_sec(audio_path: Path) -> float:
 
 def _pick_font_path(has_cjk: bool, bold: bool = True) -> str | None:
     if has_cjk:
-        cjk_candidates = (
+        for p in (
             "/Library/Fonts/Arial Unicode.ttf",
             "/System/Library/Fonts/Hiragino Sans GB.ttc",
             "/System/Library/Fonts/STHeiti Medium.ttc",
@@ -230,13 +267,12 @@ def _pick_font_path(has_cjk: bool, bold: bool = True) -> str | None:
             "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
             r"C:\Windows\Fonts\msyhbd.ttc",
             r"C:\Windows\Fonts\YuGothB.ttc",
-        )
-        for p in cjk_candidates:
+        ):
             if Path(p).is_file():
                 return p
 
     if bold:
-        bold_candidates = (
+        for p in (
             "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
             "/System/Library/Fonts/SFNS.ttf",
             "/System/Library/Fonts/HelveticaNeue.ttc",
@@ -244,19 +280,17 @@ def _pick_font_path(has_cjk: bool, bold: bool = True) -> str | None:
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             r"C:\Windows\Fonts\arialbd.ttf",
-        )
-        for p in bold_candidates:
+        ):
             if Path(p).is_file():
                 return p
 
-    regular_candidates = (
+    for p in (
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/System/Library/Fonts/SFNS.ttf",
         "/Library/Fonts/Arial Unicode.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         r"C:\Windows\Fonts\arial.ttf",
-    )
-    for p in regular_candidates:
+    ):
         if Path(p).is_file():
             return p
     return None
@@ -265,118 +299,10 @@ def _pick_font_path(has_cjk: bool, bold: bool = True) -> str | None:
 def _load_font(ImageFont, path: str | None, size: int):
     if path:
         try:
-            return ImageFont.truetype(path, size)
+            return ImageFont.truetype(path, max(10, int(round(size))))
         except Exception:
             pass
     return ImageFont.load_default()
-
-
-def _build_background(
-    Image,
-    ImageDraw,
-    ImageEnhance,
-    ImageFilter,
-    bg_path: Path | None,
-    title: str,
-    artist: str,
-    font_title,
-    font_artist,
-):
-    w, h = VIDEO_WIDTH, VIDEO_HEIGHT
-    base = None
-    cover_thumb = None
-
-    if bg_path and bg_path.exists() and bg_path.stat().st_size > 500:
-        try:
-            src = Image.open(bg_path).convert("RGB")
-            sw, sh = src.size
-            if sw > 0 and sh > 0:
-                # Center-crop fill 1280x720
-                scale = max(w / sw, h / sh)
-                nw, nh = int(round(sw * scale)), int(round(sh * scale))
-                resized = src.resize((nw, nh), Image.Resampling.LANCZOS)
-                left = (nw - w) // 2
-                top = (nh - h) // 2
-                cropped = resized.crop((left, top, left + w, top + h))
-                blurred = cropped.filter(ImageFilter.GaussianBlur(radius=30))
-                dark = ImageEnhance.Brightness(blurred).enhance(0.32)
-                base = ImageEnhance.Color(dark).enhance(1.15).convert("RGBA")
-
-                # Square cover thumbnail (1:1)
-                side = min(sw, sh)
-                cl = (sw - side) // 2
-                ct = (sh - side) // 2
-                sq = src.crop((cl, ct, cl + side, ct + side)).resize((84, 84), Image.Resampling.LANCZOS)
-                cover_thumb = sq.convert("RGBA")
-        except Exception as exc:
-            logger.warning(f"[Video Export] Background image load warning: {exc}")
-
-    if base is None:
-        base = Image.new("RGBA", (w, h), (13, 14, 28, 255))
-        grad = ImageDraw.Draw(base)
-        for y in range(h):
-            t = y / max(1, h - 1)
-            r = int(13 + 22 * t)
-            g = int(14 + 6 * t)
-            b = int(30 + 28 * t)
-            grad.line([(0, y), (w, y)], fill=(r, g, b, 255))
-
-    # Overlay vignette tối nhẹ để chữ karaoke luôn nổi bật
-    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
-    for y in range(h):
-        t = y / max(1, h - 1)
-        alpha = int(110 - 35 * math.sin(math.pi * t) + 60 * max(0.0, t - 0.65) / 0.35)
-        od.line([(0, y), (w, y)], fill=(8, 8, 16, max(0, min(200, alpha))))
-    base = Image.alpha_composite(base, overlay)
-
-    # Header card: ảnh bìa vuông nhỏ + tên bài hát + nghệ sĩ
-    pad_x, pad_y = 48, 38
-    text_x = pad_x
-    if cover_thumb is not None:
-        mask = Image.new("L", (84, 84), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, 84, 84), radius=14, fill=255)
-        base.paste(cover_thumb, (pad_x, pad_y), mask)
-        text_x = pad_x + 84 + 20
-
-    td_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    td = ImageDraw.Draw(td_layer)
-    max_title_w = w - text_x - 210
-    disp_title = title.strip() or "Karaoke"
-    while len(disp_title) > 4 and font_title.getlength(disp_title) > max_title_w:
-        disp_title = disp_title[:-2].rstrip() + "…"
-    disp_artist = artist.strip()
-    while len(disp_artist) > 4 and font_artist.getlength(disp_artist) > max_title_w:
-        disp_artist = disp_artist[:-2].rstrip() + "…"
-
-    td.text((text_x, pad_y + 10), disp_title, font=font_title, fill=(255, 255, 255, 240))
-    if disp_artist:
-        td.text((text_x, pad_y + 50), disp_artist, font=font_artist, fill=(255, 255, 255, 165))
-    base = Image.alpha_composite(base, td_layer)
-
-    # Nhãn nhỏ góc phải
-    badge_txt = "KARAOKE STUDIO"
-    bw = font_artist.getlength(badge_txt)
-    bx0 = w - 48 - bw - 28
-    by0 = pad_y + 22
-    bd = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    bdd = ImageDraw.Draw(bd)
-    bdd.rounded_rectangle((bx0, by0, w - 48, by0 + 38), radius=19, fill=(255, 77, 141, 45), outline=(255, 130, 180, 120), width=1)
-    bdd.text((bx0 + 14, by0 + 8), badge_txt, font=font_artist, fill=(255, 210, 228, 220))
-    base = Image.alpha_composite(base, bd)
-
-    # Track nền cho progress bar ở đáy
-    bar_margin = 56
-    bar_y = h - 42
-    bar_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ImageDraw.Draw(bar_layer).rounded_rectangle(
-        (bar_margin, bar_y, w - bar_margin, bar_y + 6),
-        radius=3,
-        fill=(255, 255, 255, 48),
-    )
-    base = Image.alpha_composite(base, bar_layer)
-
-    return base
 
 
 def _wrap_text(font, text: str, max_width: int) -> list[str]:
@@ -385,7 +311,6 @@ def _wrap_text(font, text: str, max_width: int) -> list[str]:
     if font.getlength(text) <= max_width:
         return [text]
     if " " not in text:
-        # CJK không khoảng trắng: bẻ theo ký tự
         rows: list[str] = []
         cur = ""
         for ch in text:
@@ -413,8 +338,196 @@ def _wrap_text(font, text: str, max_width: int) -> list[str]:
     return rows
 
 
-def _layout_active_words(font, line: LyricLine, max_width: int, center_y: int, line_height: int) -> list[list[dict]]:
-    """Tính tọa độ x/y từng từ cho dòng active (hỗ trợ cả TTML có word timings và wrap nhiều dòng)."""
+def _alpha_composite_region(dst_rgb: np.ndarray, src_rgba: np.ndarray, y0: int, x0: int = 0, opacity: float = 1.0) -> None:
+    """Alpha-blend nhanh một mảng RGBA lên vùng (y0, x0) của ảnh RGB (uint8) bằng NumPy."""
+    if opacity <= 0.004:
+        return
+    h, w = dst_rgb.shape[:2]
+    sh, sw = src_rgba.shape[:2]
+    dy0 = max(0, y0)
+    dx0 = max(0, x0)
+    dy1 = min(h, y0 + sh)
+    dx1 = min(w, x0 + sw)
+    if dy1 <= dy0 or dx1 <= dx0:
+        return
+    sy0 = dy0 - y0
+    sx0 = dx0 - x0
+    src_crop = src_rgba[sy0:sy0 + (dy1 - dy0), sx0:sx0 + (dx1 - dx0)]
+    alpha = (src_crop[:, :, 3:4].astype(np.float32) * (opacity / 255.0))
+    if not np.any(alpha):
+        return
+    dst_slice = dst_rgb[dy0:dy1, dx0:dx1].astype(np.float32)
+    blended = src_crop[:, :, :3].astype(np.float32) * alpha + dst_slice * (1.0 - alpha)
+    dst_rgb[dy0:dy1, dx0:dx1] = np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def _alpha_composite_karaoke_row(
+    dst_rgb: np.ndarray,
+    lit_rgba: np.ndarray,
+    y0: int,
+    lead_x: float,
+    feather_px: float,
+    opacity: float = 1.0,
+) -> None:
+    """Quét mượt kiểu Apple Music Sing: mép dẫn có dải mờ cosine mềm (sub-pixel smooth, không cắt cứng)."""
+    if opacity <= 0.004 or lead_x <= -feather_px * 0.5:
+        return
+    h, w = dst_rgb.shape[:2]
+    sh, sw = lit_rgba.shape[:2]
+    dy0 = max(0, y0)
+    dy1 = min(h, y0 + sh)
+    if dy1 <= dy0:
+        return
+    sy0 = dy0 - y0
+    sy1 = sy0 + (dy1 - dy0)
+
+    # Nếu đã quét vượt toàn bộ chiều rộng -> fast path
+    if lead_x >= sw + feather_px * 0.5:
+        _alpha_composite_region(dst_rgb, lit_rgba, y0, 0, opacity=opacity)
+        return
+
+    half_f = max(1.0, feather_px * 0.5)
+    x_end = min(w, sw, int(math.ceil(lead_x + half_f)))
+    if x_end <= 0:
+        return
+
+    # Xây mặt nạ ngang 1D với dải chuyển tiếp cosine siêu mượt
+    xs = np.arange(x_end, dtype=np.float32)
+    t = np.clip((lead_x + half_f - xs) / max(1.0, feather_px), 0.0, 1.0)
+    # Cosine ease giúp mép sáng tan cực mềm giống Apple Music Sing
+    sweep_mask = (0.5 - 0.5 * np.cos(np.pi * t))[None, :, None]
+
+    src_crop = lit_rgba[sy0:sy1, :x_end]
+    alpha = (src_crop[:, :, 3:4].astype(np.float32) * (opacity / 255.0)) * sweep_mask
+    dst_slice = dst_rgb[dy0:dy1, :x_end].astype(np.float32)
+    blended = src_crop[:, :, :3].astype(np.float32) * alpha + dst_slice * (1.0 - alpha)
+    dst_rgb[dy0:dy1, :x_end] = np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def _build_background(
+    Image,
+    ImageDraw,
+    ImageEnhance,
+    ImageFilter,
+    bg_path: Path | None,
+    title: str,
+    artist: str,
+    font_title,
+    font_artist,
+    width: int,
+    height: int,
+    scale: float,
+) -> np.ndarray:
+    base = None
+    cover_thumb = None
+    thumb_sz = int(round(86 * scale))
+
+    if bg_path and bg_path.exists() and bg_path.stat().st_size > 500:
+        try:
+            src = Image.open(bg_path).convert("RGB")
+            sw, sh = src.size
+            if sw > 0 and sh > 0:
+                fill_s = max(width / sw, height / sh)
+                nw, nh = int(round(sw * fill_s)), int(round(sh * fill_s))
+                resized = src.resize((nw, nh), Image.Resampling.LANCZOS)
+                left = (nw - width) // 2
+                top = (nh - height) // 2
+                cropped = resized.crop((left, top, left + width, top + height))
+                blurred = cropped.filter(ImageFilter.GaussianBlur(radius=int(round(44 * scale))))
+                dark = ImageEnhance.Brightness(blurred).enhance(0.36)
+                base = ImageEnhance.Color(dark).enhance(1.32).convert("RGBA")
+
+                side = min(sw, sh)
+                cl = (sw - side) // 2
+                ct = (sh - side) // 2
+                sq = src.crop((cl, ct, cl + side, ct + side)).resize((thumb_sz, thumb_sz), Image.Resampling.LANCZOS)
+                cover_thumb = sq.convert("RGBA")
+        except Exception as exc:
+            logger.warning(f"[Video Export] Background image load warning: {exc}")
+
+    if base is None:
+        arr = np.zeros((height, width, 4), dtype=np.uint8)
+        ty = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+        tx = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
+        arr[:, :, 0] = np.clip(12 + 28 * ty + 14 * (1 - tx), 0, 255).astype(np.uint8)
+        arr[:, :, 1] = np.clip(13 + 8 * ty + 4 * tx, 0, 255).astype(np.uint8)
+        arr[:, :, 2] = np.clip(28 + 38 * ty + 18 * tx, 0, 255).astype(np.uint8)
+        arr[:, :, 3] = 255
+        base = Image.fromarray(arr, mode="RGBA")
+
+    # Vignette dọc tinh tế giúp chữ trung tâm nổi bật mà nền vẫn có chiều sâu
+    vig_y = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+    vig_a = (95.0 - 40.0 * np.sin(np.pi * vig_y) + 65.0 * np.clip((vig_y - 0.65) / 0.35, 0.0, 1.0))
+    vig_arr = np.zeros((height, width, 4), dtype=np.uint8)
+    vig_arr[:, :, 0] = 6
+    vig_arr[:, :, 1] = 6
+    vig_arr[:, :, 2] = 14
+    vig_arr[:, :, 3] = np.clip(vig_a, 0, 190).astype(np.uint8)
+    base = Image.alpha_composite(base, Image.fromarray(vig_arr, mode="RGBA"))
+
+    pad_x = int(round(52 * scale))
+    pad_y = int(round(40 * scale))
+    text_x = pad_x
+    if cover_thumb is not None:
+        mask = Image.new("L", (thumb_sz, thumb_sz), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, thumb_sz, thumb_sz),
+            radius=int(round(16 * scale)),
+            fill=255,
+        )
+        base.paste(cover_thumb, (pad_x, pad_y), mask)
+        text_x = pad_x + thumb_sz + int(round(22 * scale))
+
+    td_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    td = ImageDraw.Draw(td_layer)
+    max_title_w = width - text_x - int(round(230 * scale))
+    disp_title = title.strip() or "Karaoke"
+    while len(disp_title) > 4 and font_title.getlength(disp_title) > max_title_w:
+        disp_title = disp_title[:-2].rstrip() + "…"
+    disp_artist = artist.strip()
+    while len(disp_artist) > 4 and font_artist.getlength(disp_artist) > max_title_w:
+        disp_artist = disp_artist[:-2].rstrip() + "…"
+
+    td.text((text_x, pad_y + int(round(11 * scale))), disp_title, font=font_title, fill=(255, 255, 255, 245))
+    if disp_artist:
+        td.text((text_x, pad_y + int(round(51 * scale))), disp_artist, font=font_artist, fill=(255, 255, 255, 168))
+
+    # Badge góc phải
+    badge_txt = "KARAOKE STUDIO"
+    bw = font_artist.getlength(badge_txt)
+    bx1 = width - pad_x
+    bx0 = bx1 - bw - int(round(32 * scale))
+    by0 = pad_y + int(round(22 * scale))
+    bh = int(round(40 * scale))
+    td.rounded_rectangle(
+        (bx0, by0, bx1, by0 + bh),
+        radius=bh // 2,
+        fill=(255, 77, 141, 40),
+        outline=(255, 140, 190, 115),
+        width=max(1, int(round(scale))),
+    )
+    td.text(
+        (bx0 + int(round(16 * scale)), by0 + int(round(9 * scale))),
+        badge_txt,
+        font=font_artist,
+        fill=(255, 220, 234, 225),
+    )
+
+    # Track nền progress bar đáy
+    bar_margin = int(round(56 * scale))
+    bar_y = height - int(round(42 * scale))
+    bar_h = max(4, int(round(6 * scale)))
+    td.rounded_rectangle(
+        (bar_margin, bar_y, width - bar_margin, bar_y + bar_h),
+        radius=bar_h // 2,
+        fill=(255, 255, 255, 48),
+    )
+
+    base = Image.alpha_composite(base, td_layer)
+    return np.array(base.convert("RGB"), dtype=np.uint8)
+
+
+def _layout_active_words(font, line: LyricLine, width: int, max_width: int, center_y: int, line_height: int) -> list[dict]:
     rows: list[list[dict]] = []
     cur_row: list[LyricWord] = []
     cur_str = ""
@@ -438,11 +551,11 @@ def _layout_active_words(font, line: LyricLine, max_width: int, center_y: int, l
     total_h = len(rows) * line_height
     start_y = int(round(center_y - total_h / 2))
 
-    laid_out: list[list[dict]] = []
+    laid_out: list[dict] = []
     for r_idx, row in enumerate(rows):
         full_text = "".join(_piece(it["word"], it["is_last"]) for it in row)
         row_w = font.getlength(full_text)
-        x0 = (VIDEO_WIDTH - row_w) / 2.0
+        x0 = (width - row_w) / 2.0
         y = start_y + r_idx * line_height
         prefix = ""
         row_items: list[dict] = []
@@ -454,45 +567,308 @@ def _layout_active_words(font, line: LyricLine, max_width: int, center_y: int, l
                 "word": w,
                 "x_start": px_start,
                 "x_end": px_end,
-                "y": y,
             })
             prefix += _piece(w, it["is_last"])
-        laid_out.append([{
+        laid_out.append({
             "text": full_text,
             "x": x0,
             "y": y,
             "words": row_items,
             "row_w": row_w,
-        }])
+        })
     return laid_out
 
 
-def _render_active_line_layers(Image, ImageDraw, text: str, font_active, max_width: int, line_height: int, rows_data):
-    """Pre-render 2 layer cho dòng active: dim (chưa hát) và lit (đang/đã hát)."""
-    band_h = 300
-    dim_img = Image.new("RGBA", (VIDEO_WIDTH, band_h), (0, 0, 0, 0))
-    lit_img = Image.new("RGBA", (VIDEO_WIDTH, band_h), (0, 0, 0, 0))
-    dd = ImageDraw.Draw(dim_img)
-    ld = ImageDraw.Draw(lit_img)
+def _render_row_rgba(Image, ImageDraw, ImageFilter, text: str, x: float, font, width: int, row_h: int, pad_top: int, mode: str, scale: float) -> np.ndarray:
+    """Vẽ 1 dòng text riêng thành mảng RGBA (compact theo chiều cao row_h để composite cực nhanh)."""
+    img = Image.new("RGBA", (width, row_h), (0, 0, 0, 0))
+    if mode == "dim":
+        dd = ImageDraw.Draw(img)
+        dd.text((x + 2 * scale, pad_top + 3 * scale), text, font=font, fill=(0, 0, 0, 145))
+        dd.text((x, pad_top), text, font=font, fill=(255, 255, 255, 118))
+    elif mode == "lit":
+        # Glow hồng-trắng mềm kiểu Apple Music Sing (blur thực sự thay vì stroke cứng)
+        glow = Image.new("RGBA", (width, row_h), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow)
+        gd.text((x, pad_top), text, font=font, fill=(255, 105, 165, 155))
+        glow = glow.filter(ImageFilter.GaussianBlur(radius=max(2, int(round(7 * scale)))))
+        img = Image.alpha_composite(img, glow)
+        ld = ImageDraw.Draw(img)
+        ld.text((x + 1 * scale, pad_top + 2 * scale), text, font=font, fill=(0, 0, 0, 130))
+        ld.text((x, pad_top), text, font=font, fill=(255, 252, 254, 255))
+    elif mode == "next":
+        nd = ImageDraw.Draw(img)
+        nd.text((x + 1 * scale, pad_top + 2 * scale), text, font=font, fill=(0, 0, 0, 115))
+        nd.text((x, pad_top), text, font=font, fill=(255, 255, 255, 128))
+    elif mode == "prev":
+        pd = ImageDraw.Draw(img)
+        pd.text((x, pad_top), text, font=font, fill=(255, 255, 255, 76))
+    return np.array(img, dtype=np.uint8)
 
-    # Dịch y vào bên trong band_h (center ở band_h // 2)
-    band_offset_y = (VIDEO_HEIGHT // 2) - (band_h // 2)
 
-    for row_wrap in rows_data:
-        row = row_wrap[0]
-        rx = row["x"]
-        ry = row["y"] - band_offset_y
-        rtxt = row["text"]
-        # Shadow tối sắc nét để dễ đọc trên mọi nền
-        dd.text((rx + 2, ry + 3), rtxt, font=font_active, fill=(0, 0, 0, 150))
-        dd.text((rx, ry), rtxt, font=font_active, fill=(255, 255, 255, 118))
+def _compute_row_lead_x(row: dict, t_ms: int, feather_px: float) -> float:
+    """Tính tọa độ dẫn (sub-pixel float) cho mép quét mềm của 1 dòng."""
+    words = row["words"]
+    if not words:
+        return -feather_px
+    # Trước từ đầu tiên
+    if t_ms <= words[0]["word"].start_ms:
+        return words[0]["x_start"] - feather_px * 0.6
+    # Quét liên tục từ đầu đến cuối từng từ
+    for idx, wi in enumerate(words):
+        w = wi["word"]
+        if t_ms < w.start_ms:
+            # Khoảng nghỉ ngắn giữa từ trước và từ hiện tại -> giữ ở cuối từ trước
+            return words[idx - 1]["x_end"]
+        if t_ms <= w.end_ms:
+            frac = (t_ms - w.start_ms) / max(1.0, float(w.end_ms - w.start_ms))
+            # Nội suy nhẹ để chuyển tiếp mượt ở từng từ
+            return wi["x_start"] + (wi["x_end"] - wi["x_start"]) * frac
+    # Đã qua từ cuối cùng
+    return words[-1]["x_end"] + feather_px * 0.8
 
-        # Lit layer: glow hồng nhẹ + chữ trắng rực rỡ + viền tối mảnh
-        ld.text((rx, ry), rtxt, font=font_active, fill=(255, 77, 141, 140), stroke_width=4, stroke_fill=(255, 77, 141, 95))
-        ld.text((rx + 1, ry + 2), rtxt, font=font_active, fill=(0, 0, 0, 140))
-        ld.text((rx, ry), rtxt, font=font_active, fill=(255, 245, 248, 255), stroke_width=1, stroke_fill=(255, 210, 228, 200))
 
-    return dim_img, lit_img, band_offset_y
+def _find_node() -> str | None:
+    import os
+    import shutil
+    found = shutil.which("node")
+    if found:
+        return found
+    for cand in ("/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def _find_playwright_path() -> str | None:
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates = [
+        repo_root / "node_modules" / "playwright",
+        Path.home() / "node_modules" / "playwright",
+    ]
+    for p in candidates:
+        if p.exists():
+            return str(p)
+    return None
+
+
+def _build_export_romanization(
+    meta: dict,
+    lines: list[LyricLine],
+    include_romanization: bool,
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """Chuẩn bị romanization/pinyin cho xuất video:
+    - saved_roman_lines: roman_lines đã lưu sẵn trong meta.json (ưu tiên cao nhất, ví dụ Lyrical Nonsense/Manual/MeCab).
+    - auto_roman_lines: tự sinh theo từng câu bằng server.lyrics.romanize_lines_list (Nhật/Hàn/Trung).
+    - word_roman_map: map từng từ đơn -> pinyin/romanization để AMLL tô sáng theo từng từ (Trung/Hàn)."""
+    if not include_romanization or not lines:
+        return [], [], {}
+
+    saved_raw = meta.get("roman_lines")
+    saved_lines = [str(x or "").strip() for x in saved_raw] if isinstance(saved_raw, list) else []
+    has_saved = any(saved_lines)
+
+    line_texts = [ln.text for ln in lines]
+    has_cjk = any(bool(_KR_JP_ZH_RE.search(t)) for t in line_texts)
+    if not has_saved and not has_cjk:
+        return [], [], {}
+
+    try:
+        from server.lyrics import romanize_lines_list
+    except Exception as exc:
+        logger.warning("[Video Export] Cannot import romanize_lines_list: %s", exc)
+        return saved_lines, [], {}
+
+    auto_lines: list[str] = []
+    if has_cjk:
+        try:
+            auto_lines = romanize_lines_list(line_texts)
+        except Exception as exc:
+            logger.warning("[Video Export] Auto romanize lines failed: %s", exc)
+            auto_lines = []
+
+    song_has_kana = any(bool(_KANA_RE.search(t)) for t in line_texts)
+    word_map: dict[str, str] = {}
+    if has_cjk and not song_has_kana:
+        # Trung (Pinyin) & Hàn (Hangul): romanize theo từng từ để AMLL đồng bộ quét màu từng âm tiết
+        unique_words: list[str] = []
+        seen: set[str] = set()
+        for ln in lines:
+            for w in ln.words:
+                wt = w.text.strip()
+                if wt and _KR_JP_ZH_RE.search(wt) and wt not in seen:
+                    seen.add(wt)
+                    unique_words.append(wt)
+        if unique_words:
+            try:
+                rom_words = romanize_lines_list(unique_words)
+                for orig_w, rom_w in zip(unique_words, rom_words):
+                    rw = (rom_w or "").strip()
+                    if rw:
+                        word_map[orig_w] = rw
+            except Exception as exc:
+                logger.warning("[Video Export] Auto romanize words failed: %s", exc)
+
+    return saved_lines, auto_lines, word_map
+
+
+def _render_karaoke_video_amll(
+    song_dir: Path,
+    meta: dict,
+    output_path: Path,
+    include_vocals: bool,
+    include_guide_vocal: bool,
+    background_path: Path | None,
+    width: int,
+    height: int,
+    fps: int,
+    duration_sec: float,
+    ffmpeg: str,
+    on_progress: Callable[[int, str], None] | None,
+    cancel_event: threading.Event | None,
+    include_romanization: bool = True,
+    saved_roman_lines: list[str] | None = None,
+    auto_roman_lines: list[str] | None = None,
+    word_roman_map: dict[str, str] | None = None,
+    clip_start_sec: float = 0.0,
+    clip_duration_sec: float | None = None,
+    use_hw_encoder: bool = True,
+) -> Path | None:
+    """Chạy worker Playwright + static/amll-bundle.js để xuất video giống hệt 100% giao diện Apple Music trên app.
+    Trả về None nếu môi trường không có Node/Playwright để fallback về Pillow."""
+    import json
+    import tempfile
+
+    repo_root = Path(__file__).resolve().parent.parent
+    worker_js = repo_root / "scripts" / "amll_export_worker.js"
+    amll_bundle = repo_root / "static" / "amll-bundle.js"
+    amll_css = repo_root / "static" / "amll-bundle.css"
+    node_bin = _find_node()
+    pw_path = _find_playwright_path()
+
+    if not node_bin or not pw_path or not worker_js.exists() or not amll_bundle.exists():
+        logger.info("[Video Export] AMLL worker unavailable (node=%s, pw=%s) -> fallback Pillow", node_bin, pw_path)
+        return None
+
+    inst_path = song_dir / "instrumental.mp3"
+    voc_path = song_dir / "vocals.mp3"
+    bg_file = background_path if (background_path and background_path.exists()) else (song_dir / "thumb.jpg")
+    if not bg_file.exists():
+        legacy = song_dir / "thumbnail.jpg"
+        bg_file = legacy if legacy.exists() else None
+
+    cfg = {
+        "amll_bundle_path": str(amll_bundle),
+        "amll_css_path": str(amll_css) if amll_css.exists() else "",
+        "output_path": str(output_path),
+        "ffmpeg_path": ffmpeg,
+        "inst_path": str(inst_path),
+        "voc_path": str(voc_path) if voc_path.exists() else "",
+        "include_vocals": bool(include_vocals),
+        "include_guide_vocal": bool(include_guide_vocal),
+        "cover_path": str(bg_file) if bg_file else "",
+        "title": str(meta.get("title") or song_dir.name),
+        "artist": str(meta.get("artist") or ""),
+        "ttml": str(meta.get("ttml") or ""),
+        "lrc": str(meta.get("lrc") or ""),
+        "include_romanization": bool(include_romanization),
+        "roman_lines": list(saved_roman_lines if saved_roman_lines is not None else (meta.get("roman_lines") or [])),
+        "auto_roman_lines": list(auto_roman_lines or []),
+        "word_roman_map": dict(word_roman_map or {}),
+        "offset_ms": int(meta.get("offset_ms") or 0),
+        "duration_sec": float(clip_duration_sec if clip_duration_sec else duration_sec),
+        "full_duration_sec": float(duration_sec),
+        "start_sec": float(max(0.0, clip_start_sec or 0.0)),
+        "width": int(width),
+        "height": int(height),
+        "fps": int(fps),
+        "use_hw_encoder": bool(use_hw_encoder and has_videotoolbox_h264(ffmpeg)),
+        "playwright_path": pw_path,
+    }
+
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+        json.dump(cfg, tf, ensure_ascii=False)
+        cfg_path = Path(tf.name)
+
+    proc = None
+    stderr_lines: list[str] = []
+
+    try:
+        proc = subprocess.Popen(
+            [node_bin, str(worker_js), str(cfg_path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+
+        def _drain_stderr() -> None:
+            if not proc or not proc.stderr:
+                return
+            for line in proc.stderr:
+                if len(stderr_lines) < 40:
+                    stderr_lines.append(line.rstrip("\n"))
+
+        t_err = threading.Thread(target=_drain_stderr, daemon=True)
+        t_err.start()
+
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=4)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                output_path.unlink(missing_ok=True)
+                raise ExportCancelledError("Đã hủy xuất video.")
+
+            s = line.strip()
+            if s.startswith("PROGRESS:") and on_progress:
+                parts = s.split(":", 2)
+                if len(parts) == 3:
+                    try:
+                        pct = int(parts[1])
+                        on_progress(max(0, min(100, pct)), parts[2])
+                    except ValueError:
+                        pass
+
+        # Double check cancel after stdout closes
+        if cancel_event is not None and cancel_event.is_set():
+            output_path.unlink(missing_ok=True)
+            raise ExportCancelledError("Đã hủy xuất video.")
+
+        rc = proc.wait(timeout=60)
+        t_err.join(timeout=2)
+
+        if rc == 0 and output_path.exists() and output_path.stat().st_size > 10_000:
+            return output_path
+
+        err_txt = "\n".join(stderr_lines).strip()
+        if "CANCELLED" in err_txt or rc == 130:
+            output_path.unlink(missing_ok=True)
+            raise ExportCancelledError("Đã hủy xuất video.")
+        logger.warning("[Video Export] AMLL worker failed (rc=%s): %s -> fallback Pillow", rc, err_txt[:400])
+        output_path.unlink(missing_ok=True)
+        return None
+    except ExportCancelledError:
+        raise
+    except Exception as exc:
+        if proc and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        logger.warning("[Video Export] AMLL worker exception: %s -> fallback Pillow", exc)
+        output_path.unlink(missing_ok=True)
+        return None
+    finally:
+        cfg_path.unlink(missing_ok=True)
 
 
 def render_karaoke_video(
@@ -502,13 +878,24 @@ def render_karaoke_video(
     include_vocals: bool = False,
     include_guide_vocal: bool = False,
     background_path: Path | None = None,
+    quality: str = "1080p",
     fps: int = VIDEO_FPS,
+    on_progress: Callable[[int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    engine: str = "auto",  # "auto" (AMLL -> Pillow fallback) | "amll" | "pillow"
+    include_romanization: bool = True,
+    start_sec: float = 0.0,
+    end_sec: float | None = None,
 ) -> Path:
-    """Xuất video karaoke MP4 bằng Pillow + ffmpeg rawvideo pipe (không cần libass/libfreetype)."""
-    try:
-        from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
-    except ImportError as exc:
-        raise RuntimeError("Thiếu thư viện Pillow để vẽ chữ karaoke. Chạy: pip install pillow") from exc
+    """Xuất video karaoke MP4 Full HD (ưu tiên engine Apple Music AMLL thật qua Playwright, fallback Pillow)."""
+    def _report(pct: int, msg: str) -> None:
+        if on_progress:
+            try:
+                on_progress(max(0, min(100, int(pct))), msg)
+            except Exception:
+                pass
+
+    _report(2, "Đang chuẩn bị tài nguyên & lời bài hát...")
 
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
@@ -523,10 +910,67 @@ def render_karaoke_video(
     if not lyrics_raw:
         raise ValueError("Bài hát chưa có lời để xuất video.")
 
+    q_key = (quality or "1080p").lower().strip()
+    width, height = _QUALITY_PRESETS.get(q_key, (VIDEO_WIDTH, VIDEO_HEIGHT))
+    fps = int(max(15, min(60, fps or VIDEO_FPS)))
+
     offset_ms = int(meta.get("offset_ms") or 0)
+    duration_sec = _probe_audio_duration_sec(inst_path)
     lines = parse_lyrics_to_lines(lyrics_raw, offset_ms=offset_ms)
+    if duration_sec <= 0 and lines:
+        duration_sec = max(10.0, (lines[-1].end_ms + 3000) / 1000.0)
+    duration_sec = min(max(1.0, duration_sec or 10.0), MAX_DURATION_SEC)
+
+    clip_start = max(0.0, min(float(start_sec or 0.0), max(0.0, duration_sec - 1.0)))
+    if end_sec is not None and float(end_sec) > clip_start + 0.5:
+        clip_end = min(duration_sec, float(end_sec))
+    else:
+        clip_end = duration_sec
+    clip_duration = max(1.0, clip_end - clip_start)
+
+    saved_rom, auto_rom, word_rom_map = _build_export_romanization(meta, lines, include_romanization)
+
+    # Ưu tiên engine Apple Music (AMLL) thật bằng Playwright
+    if engine in ("auto", "amll"):
+        amll_out = _render_karaoke_video_amll(
+            song_dir=song_dir,
+            meta=meta,
+            output_path=output_path,
+            include_vocals=include_vocals,
+            include_guide_vocal=include_guide_vocal,
+            background_path=background_path,
+            width=width,
+            height=height,
+            fps=fps,
+            duration_sec=duration_sec,
+            ffmpeg=ffmpeg,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+            include_romanization=include_romanization,
+            saved_roman_lines=saved_rom,
+            auto_roman_lines=auto_rom,
+            word_roman_map=word_rom_map,
+            clip_start_sec=clip_start,
+            clip_duration_sec=clip_duration,
+        )
+        if amll_out is not None:
+            return amll_out
+        if engine == "amll":
+            raise RuntimeError("Không thể khởi chạy engine Apple Music (AMLL) qua Playwright.")
+
+    try:
+        from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+    except ImportError as exc:
+        raise RuntimeError("Thiếu thư viện Pillow để vẽ chữ karaoke. Chạy: pip install pillow") from exc
+
     if not lines:
         raise ValueError("Không thể phân tích mốc thời gian của lời bài hát.")
+
+    q_key = (quality or "1080p").lower().strip()
+    width, height = _QUALITY_PRESETS.get(q_key, (VIDEO_WIDTH, VIDEO_HEIGHT))
+    fps = int(max(15, min(60, fps or VIDEO_FPS)))
+    scale = width / 1280.0
+    feather_px = 46.0 * scale
 
     duration_sec = _probe_audio_duration_sec(inst_path)
     if duration_sec <= 0:
@@ -538,35 +982,38 @@ def render_karaoke_video(
     font_bold_path = _pick_font_path(has_cjk=has_cjk, bold=True)
     font_reg_path = _pick_font_path(has_cjk=has_cjk, bold=False)
 
-    font_title = _load_font(ImageFont, font_bold_path, 30)
-    font_artist = _load_font(ImageFont, font_reg_path, 20)
-    font_active_lg = _load_font(ImageFont, font_bold_path, 52)
-    font_active_md = _load_font(ImageFont, font_bold_path, 42)
-    font_active_sm = _load_font(ImageFont, font_bold_path, 34)
-    font_sub = _load_font(ImageFont, font_bold_path, 30)
-    font_prev = _load_font(ImageFont, font_reg_path, 26)
+    font_title = _load_font(ImageFont, font_bold_path, round(30 * scale))
+    font_artist = _load_font(ImageFont, font_reg_path, round(20 * scale))
+    font_active_lg = _load_font(ImageFont, font_bold_path, round(54 * scale))
+    font_active_md = _load_font(ImageFont, font_bold_path, round(44 * scale))
+    font_active_sm = _load_font(ImageFont, font_bold_path, round(35 * scale))
+    font_sub = _load_font(ImageFont, font_bold_path, round(31 * scale))
+    font_prev = _load_font(ImageFont, font_reg_path, round(27 * scale))
 
     bg_file = background_path if (background_path and background_path.exists()) else (song_dir / "thumb.jpg")
     if not bg_file.exists():
         legacy = song_dir / "thumbnail.jpg"
         bg_file = legacy if legacy.exists() else None
 
-    base_bg = _build_background(
+    _report(5, f"Đang dựng nền {width}×{height} & khởi động ffmpeg...")
+    base_bg_rgb = _build_background(
         Image, ImageDraw, ImageEnhance, ImageFilter,
         bg_file,
         str(meta.get("title") or song_dir.name),
         str(meta.get("artist") or ""),
         font_title,
         font_artist,
+        width=width,
+        height=height,
+        scale=scale,
     )
 
-    # Xây lệnh ffmpeg nhận rawvideo rgb24 từ stdin
     cmd = [
         ffmpeg, "-y",
         "-f", "rawvideo",
         "-vcodec", "rawvideo",
         "-pix_fmt", "rgb24",
-        "-s", f"{VIDEO_WIDTH}x{VIDEO_HEIGHT}",
+        "-s", f"{width}x{height}",
         "-r", str(fps),
         "-i", "pipe:0",
         "-i", str(inst_path),
@@ -588,7 +1035,7 @@ def render_karaoke_video(
     cmd.extend([
         "-c:v", "libx264",
         "-preset", "veryfast",
-        "-crf", "22",
+        "-crf", "20",
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",
         "-c:a", "aac",
@@ -597,99 +1044,160 @@ def render_karaoke_video(
         str(output_path),
     ])
 
-    max_text_w = VIDEO_WIDTH - 140
-    center_y = VIDEO_HEIGHT // 2 - 4
-    bar_margin = 56
-    bar_y = VIDEO_HEIGHT - 42
-    bar_w = VIDEO_WIDTH - bar_margin * 2
+    max_text_w = int(round(width - 150 * scale))
+    center_y = int(round(height * 0.50))
+    prev_y = int(round(height * 0.255))
+    next_y = int(round(height * 0.685))
+    bar_margin = int(round(56 * scale))
+    bar_y = height - int(round(42 * scale))
+    bar_h = max(4, int(round(6 * scale)))
+    bar_w = width - bar_margin * 2
+    slide_px = 16.0 * scale
 
-    # Cache tĩnh theo active_idx
+    # Pre-cache render assets cho scene hiện tại
     cached_scene_idx: int | None = None
-    scene_frame = None
-    active_dim_img = None
-    active_lit_img = None
-    active_band_y = 0
-    active_lh = 68
-    active_rows_data: list[list[dict]] = []
-    active_has_words = False
+    scene_static_rgb: np.ndarray = base_bg_rgb
+    cached_active_rows: list[dict] = []
+    cached_has_words = False
+    cached_up_rows: list[tuple[np.ndarray, int]] = []
     cached_frame_key = None
     cached_rgb_bytes = b""
 
     def _choose_active_font(ln: LyricLine):
         if len(_wrap_text(font_active_lg, ln.text, max_text_w)) <= 2:
-            return font_active_lg, 68
+            return font_active_lg, int(round(72 * scale)), int(round(108 * scale)), int(round(20 * scale))
         if len(_wrap_text(font_active_md, ln.text, max_text_w)) <= 2:
-            return font_active_md, 56
-        return font_active_sm, 46
+            return font_active_md, int(round(59 * scale)), int(round(92 * scale)), int(round(18 * scale))
+        return font_active_sm, int(round(48 * scale)), int(round(76 * scale)), int(round(15 * scale))
 
-    def _build_scene(idx: int):
-        """Pre-render nền + câu trước + câu sau (+ layer dim/lit nếu idx >= 0)."""
-        nonlocal cached_scene_idx, scene_frame, active_dim_img, active_lit_img, active_band_y, active_lh, active_rows_data, active_has_words
-        frame = base_bg.copy()
-        text_layer = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(text_layer)
-
-        prev_idx = idx - 1 if idx > 0 else -1
-        next_idx = idx + 1 if (idx >= 0 and idx + 1 < len(lines)) else (-1)
-
-        if 0 <= prev_idx < len(lines):
-            prev_rows = _wrap_text(font_prev, lines[prev_idx].text, max_text_w)[:1]
-            if prev_rows:
-                pw = font_prev.getlength(prev_rows[0])
-                draw.text(((VIDEO_WIDTH - pw) / 2, 190), prev_rows[0], font=font_prev, fill=(255, 255, 255, 80))
-
-        if 0 <= next_idx < len(lines):
-            next_rows = _wrap_text(font_sub, lines[next_idx].text, max_text_w)[:2]
-            ny = 492
-            for row in next_rows:
-                nw = font_sub.getlength(row)
-                draw.text(((VIDEO_WIDTH - nw) / 2 + 1, ny + 2), row, font=font_sub, fill=(0, 0, 0, 120))
-                draw.text(((VIDEO_WIDTH - nw) / 2, ny), row, font=font_sub, fill=(255, 255, 255, 128))
-                ny += 42
-        frame = Image.alpha_composite(frame, text_layer)
-
-        active_dim_img = None
-        active_lit_img = None
-        active_rows_data = []
-        active_has_words = False
+    def _prepare_scene(idx: int, up_idx: int) -> None:
+        nonlocal scene_static_rgb, cached_active_rows, cached_has_words, cached_up_rows
+        scene_static_rgb = base_bg_rgb.copy()
+        cached_active_rows = []
+        cached_has_words = False
+        cached_up_rows = []
 
         if 0 <= idx < len(lines):
+            # Previous line
+            if idx - 1 >= 0:
+                prev_rows = _wrap_text(font_prev, lines[idx - 1].text, max_text_w)[:1]
+                if prev_rows:
+                    pw = font_prev.getlength(prev_rows[0])
+                    p_rgba = _render_row_rgba(
+                        Image, ImageDraw, ImageFilter,
+                        prev_rows[0], (width - pw) / 2.0, font_prev, width,
+                        int(round(56 * scale)), int(round(10 * scale)), "prev", scale,
+                    )
+                    _alpha_composite_region(scene_static_rgb, p_rgba, prev_y)
+
+            # Next line
+            if idx + 1 < len(lines):
+                next_rows = _wrap_text(font_sub, lines[idx + 1].text, max_text_w)[:2]
+                ny = next_y
+                for nr in next_rows:
+                    nw = font_sub.getlength(nr)
+                    n_rgba = _render_row_rgba(
+                        Image, ImageDraw, ImageFilter,
+                        nr, (width - nw) / 2.0, font_sub, width,
+                        int(round(62 * scale)), int(round(10 * scale)), "next", scale,
+                    )
+                    _alpha_composite_region(scene_static_rgb, n_rgba, ny)
+                    ny += int(round(44 * scale))
+
+            # Active line rows (dim + soft-glow lit)
             ln = lines[idx]
-            f_act, lh = _choose_active_font(ln)
-            active_lh = lh
+            f_act, lh, row_h, pad_top = _choose_active_font(ln)
             if ln.words:
-                active_has_words = True
-                active_rows_data = _layout_active_words(f_act, ln, max_text_w, center_y, lh)
+                cached_has_words = True
+                raw_rows = _layout_active_words(f_act, ln, width, max_text_w, center_y, lh)
             else:
                 wrapped = _wrap_text(f_act, ln.text, max_text_w)[:3]
                 start_y = int(round(center_y - (len(wrapped) * lh) / 2))
+                raw_rows = []
                 for r_i, r_txt in enumerate(wrapped):
                     rw = f_act.getlength(r_txt)
-                    active_rows_data.append([{
+                    raw_rows.append({
                         "text": r_txt,
-                        "x": (VIDEO_WIDTH - rw) / 2.0,
+                        "x": (width - rw) / 2.0,
                         "y": start_y + r_i * lh,
                         "words": [],
                         "row_w": rw,
-                    }])
-            active_dim_img, active_lit_img, active_band_y = _render_active_line_layers(
-                Image, ImageDraw, ln.text, f_act, max_text_w, lh, active_rows_data
-            )
-            if not active_has_words:
-                # LRC: hiển thị sáng luôn toàn dòng active
-                frame.alpha_composite(active_lit_img, (0, active_band_y))
-        scene_frame = frame
-        cached_scene_idx = idx
+                    })
+
+            for r in raw_rows:
+                dim_rgba = _render_row_rgba(
+                    Image, ImageDraw, ImageFilter,
+                    r["text"], r["x"], f_act, width, row_h, pad_top, "dim", scale,
+                )
+                lit_rgba = _render_row_rgba(
+                    Image, ImageDraw, ImageFilter,
+                    r["text"], r["x"], f_act, width, row_h, pad_top, "lit", scale,
+                )
+                cached_active_rows.append({
+                    **r,
+                    "dim_rgba": dim_rgba,
+                    "lit_rgba": lit_rgba,
+                    "draw_y": int(round(r["y"] - pad_top)),
+                })
+        elif 0 <= up_idx < len(lines):
+            # Intro / interlude upcoming line preview
+            up_rows = _wrap_text(font_sub, lines[up_idx].text, max_text_w)[:2]
+            uy = int(round(center_y + 6 * scale))
+            for ur in up_rows:
+                uw = font_sub.getlength(ur)
+                u_rgba = _render_row_rgba(
+                    Image, ImageDraw, ImageFilter,
+                    ur, (width - uw) / 2.0, font_sub, width,
+                    int(round(62 * scale)), int(round(10 * scale)), "next", scale,
+                )
+                cached_up_rows.append((u_rgba, uy))
+                uy += int(round(44 * scale))
+
+    # Pre-render dot sprites cho intro/interlude (1 lần duy nhất)
+    dot_r = int(round(11 * scale))
+    dot_gap = int(round(36 * scale))
+    dot_strip_w = dot_gap * 2 + dot_r * 4
+    dot_strip_h = dot_r * 4
+    dot_sprites: dict[int, np.ndarray] = {}
+    for d_lit in range(1, 4):
+        sp = Image.new("RGBA", (dot_strip_w, dot_strip_h), (0, 0, 0, 0))
+        spd = ImageDraw.Draw(sp)
+        cy = dot_strip_h // 2
+        cx0 = dot_strip_w // 2 - dot_gap
+        for d_i in range(3):
+            dx = cx0 + d_i * dot_gap
+            if d_i < d_lit:
+                spd.ellipse((dx - dot_r - 3, cy - dot_r - 3, dx + dot_r + 3, cy + dot_r + 3), fill=(255, 94, 156, 75))
+                spd.ellipse((dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r), fill=(255, 110, 165, 255))
+            else:
+                spd.ellipse((dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r), fill=(255, 255, 255, 68))
+        dot_sprites[d_lit] = np.array(sp, dtype=np.uint8)
+
+    dot_x0 = (width - dot_strip_w) // 2
+    dot_y0 = int(round(center_y - 44 * scale)) - dot_strip_h // 2
+
+    def _draw_progress_bar(rgb: np.ndarray, prog_px: int) -> None:
+        if prog_px <= 0:
+            return
+        x1 = min(width - bar_margin, bar_margin + prog_px)
+        # Gradient tím → hồng mịn giống nút app
+        span = max(1, x1 - bar_margin)
+        ts = np.linspace(0.0, 1.0, span, dtype=np.float32)
+        c_r = (168 + (255 - 168) * ts).astype(np.uint8)
+        c_g = (85 + (94 - 85) * ts).astype(np.uint8)
+        c_b = (247 + (156 - 247) * ts).astype(np.uint8)
+        rgb[bar_y:bar_y + bar_h, bar_margin:x1, 0] = c_r[None, :]
+        rgb[bar_y:bar_y + bar_h, bar_margin:x1, 1] = c_g[None, :]
+        rgb[bar_y:bar_y + bar_h, bar_margin:x1, 2] = c_b[None, :]
 
     def _find_line_state(t_ms: int) -> tuple[int, int, int]:
-        """Trả về (active_idx, upcoming_idx, dots_lit_0_to_3)."""
         while cursor[0] + 1 < len(lines) and t_ms >= lines[cursor[0] + 1].start_ms:
             cursor[0] += 1
         cur = cursor[0]
-        if 0 <= cur < len(lines) and lines[cur].start_ms <= t_ms <= lines[cur].end_ms + 220:
+        if 0 <= cur < len(lines) and lines[cur].start_ms <= t_ms <= lines[cur].end_ms + 240:
             return cur, cur + 1 if cur + 1 < len(lines) else -1, 0
 
-        up = cur + 1 if (cur >= 0) else 0
+        up = cur + 1 if cur >= 0 else 0
         if 0 <= up < len(lines):
             delta = lines[up].start_ms - t_ms
             if 0 < delta <= 3800:
@@ -707,94 +1215,89 @@ def render_karaoke_video(
 
     cursor = [-1]
     stderr_out = b""
+    last_reported_pct = -1
+    last_report_ts = 0.0
+
     try:
         assert proc.stdin is not None
         for f_idx in range(total_frames):
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                output_path.unlink(missing_ok=True)
+                raise ExportCancelledError("Đã hủy xuất video.")
+
             t_ms = int(round((f_idx / fps) * 1000.0))
             active_idx, upcoming_idx, dots = _find_line_state(t_ms)
             prog_px = int(round(bar_w * min(1.0, max(0.0, t_ms / max(1.0, duration_sec * 1000.0)))))
 
-            # Dùng key để tái sử dụng raw bytes cho khung không đổi (tăng tốc cực mạnh với LRC & đoạn nghỉ)
-            if active_idx >= 0 and active_has_words:
-                frame_key = ("w", active_idx, f_idx)
+            # Kiểm tra có đang trong đoạn chuyển cảnh mượt 220ms không
+            in_transition = False
+            enter_ease = 1.0
+            if 0 <= active_idx < len(lines):
+                dt_in = t_ms - lines[active_idx].start_ms
+                if 0 <= dt_in < 220:
+                    enter_ease = _ease_out_cubic(dt_in / 220.0)
+                    in_transition = True
+
+            if (active_idx >= 0 and cached_has_words) or in_transition:
+                frame_key = ("d", active_idx, upcoming_idx, f_idx)
             else:
                 frame_key = ("s", active_idx, upcoming_idx, dots, prog_px)
 
             if frame_key != cached_frame_key:
                 scene_id = active_idx if active_idx >= 0 else (-1000 - upcoming_idx)
                 if scene_id != cached_scene_idx:
-                    _build_scene(active_idx)
+                    _prepare_scene(active_idx, upcoming_idx)
                     cached_scene_idx = scene_id
 
-                comp = scene_frame.copy()
-                overlay_dyn = None
+                comp_rgb = scene_static_rgb.copy()
 
-                if active_idx >= 0 and active_has_words and active_dim_img is not None and active_lit_img is not None:
-                    comp.alpha_composite(active_dim_img, (0, active_band_y))
-                    # Vẽ từng dòng sweep theo word timing
-                    for row_wrap in active_rows_data:
-                        row = row_wrap[0]
-                        words = row["words"]
-                        if not words:
-                            continue
-                        ry0 = max(0, int(row["y"] - active_band_y - 6))
-                        ry1 = min(active_lit_img.height, int(row["y"] - active_band_y + active_lh - 6))
-                        clip_x = 0.0
-                        for w_info in words:
-                            w = w_info["word"]
-                            if t_ms >= w.end_ms:
-                                clip_x = max(clip_x, w_info["x_end"] + 4.0)
-                            elif t_ms > w.start_ms:
-                                frac = (t_ms - w.start_ms) / max(1.0, float(w.end_ms - w.start_ms))
-                                cur_x = w_info["x_start"] + (w_info["x_end"] - w_info["x_start"]) * frac
-                                clip_x = max(clip_x, cur_x)
-                                break
-                            else:
-                                break
-                        cx = int(round(min(VIDEO_WIDTH, clip_x)))
-                        if cx > 0 and ry1 > ry0:
-                            strip = active_lit_img.crop((0, ry0, cx, ry1))
-                            comp.alpha_composite(strip, (0, active_band_y + ry0))
+                if 0 <= active_idx < len(lines):
+                    y_shift = int(round((1.0 - enter_ease) * slide_px))
+                    if cached_has_words:
+                        for row in cached_active_rows:
+                            ry = row["draw_y"] + y_shift
+                            _alpha_composite_region(comp_rgb, row["dim_rgba"], ry, opacity=enter_ease)
+                            lead_x = _compute_row_lead_x(row, t_ms, feather_px)
+                            _alpha_composite_karaoke_row(
+                                comp_rgb, row["lit_rgba"], ry,
+                                lead_x=lead_x, feather_px=feather_px, opacity=enter_ease,
+                            )
+                    else:
+                        for row in cached_active_rows:
+                            ry = row["draw_y"] + y_shift
+                            _alpha_composite_region(comp_rgb, row["lit_rgba"], ry, opacity=enter_ease)
                 elif active_idx < 0 and 0 <= upcoming_idx < len(lines):
-                    # Intro / interlude: 3 chấm đếm nhịp + câu sắp vào
-                    overlay_dyn = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
-                    cdraw = ImageDraw.Draw(overlay_dyn)
-                    if dots > 0:
-                        dot_r = 11
-                        gap = 34
-                        cx0 = VIDEO_WIDTH // 2 - gap
-                        cy = center_y - 38
-                        for d_i in range(3):
-                            lit = d_i < dots
-                            dx = cx0 + d_i * gap
-                            fill = (255, 107, 157, 255) if lit else (255, 255, 255, 65)
-                            cdraw.ellipse((dx - dot_r, cy - dot_r, dx + dot_r, cy + dot_r), fill=fill)
-                    up_rows = _wrap_text(font_sub, lines[upcoming_idx].text, max_text_w)[:2]
-                    uy = center_y + (6 if dots > 0 else -18)
-                    for row in up_rows:
-                        uw = font_sub.getlength(row)
-                        cdraw.text(((VIDEO_WIDTH - uw) / 2 + 1, uy + 2), row, font=font_sub, fill=(0, 0, 0, 120))
-                        cdraw.text(((VIDEO_WIDTH - uw) / 2, uy), row, font=font_sub, fill=(255, 255, 255, 175))
-                        uy += 42
-                    comp = Image.alpha_composite(comp, overlay_dyn)
+                    if dots > 0 and dots in dot_sprites:
+                        _alpha_composite_region(comp_rgb, dot_sprites[dots], dot_y0, dot_x0)
+                    for u_rgba, uy in cached_up_rows:
+                        _alpha_composite_region(comp_rgb, u_rgba, uy if dots > 0 else int(round(uy - 24 * scale)))
 
-                # Vẽ thanh tiến trình đáy
-                rgb_comp = comp.convert("RGB")
-                if prog_px > 0:
-                    ImageDraw.Draw(rgb_comp, "RGBA").rounded_rectangle(
-                        (bar_margin, bar_y, bar_margin + prog_px, bar_y + 6),
-                        radius=3,
-                        fill=(255, 94, 156, 255),
-                    )
-
-                cached_rgb_bytes = rgb_comp.tobytes()
+                _draw_progress_bar(comp_rgb, prog_px)
+                cached_rgb_bytes = comp_rgb.tobytes()
                 cached_frame_key = frame_key
 
             proc.stdin.write(cached_rgb_bytes)
+            if on_progress:
+                now = time.monotonic()
+                pct = 6 + int((f_idx + 1) * 89 / max(1, total_frames))
+                if (pct > last_reported_pct and (now - last_report_ts) >= 0.22) or f_idx + 1 == total_frames:
+                    cur_s = int(t_ms // 1000)
+                    tot_s = int(round(duration_sec))
+                    _report(pct, f"Đang xuất {width}×{height} {fps}fps ({cur_s // 60}:{cur_s % 60:02d} / {tot_s // 60}:{tot_s % 60:02d})...")
+                    last_reported_pct = pct
+                    last_report_ts = now
 
+        _report(96, "Đang hoàn tất đóng gói MP4...")
         proc.stdin.close()
         stderr_out = proc.stderr.read() if proc.stderr else b""
-        rc = proc.wait(timeout=180)
+        rc = proc.wait(timeout=240)
+    except ExportCancelledError:
+        raise
     except BrokenPipeError:
         stderr_out = proc.stderr.read() if proc.stderr else b""
         rc = proc.wait(timeout=30)
@@ -809,4 +1312,5 @@ def render_karaoke_video(
         err_msg = stderr_out.decode("utf-8", errors="ignore").strip()[:500]
         raise RuntimeError(f"Lỗi ffmpeg khi xuất video (code {rc}): {err_msg}")
 
+    _report(100, "Xuất video hoàn tất!")
     return output_path

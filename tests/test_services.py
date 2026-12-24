@@ -105,3 +105,40 @@ def test_auth_pin_helpers_when_enabled(monkeypatch):
     assert limited is True and retry_after >= 1
     auth.clear_failed_attempts(ip)
     assert auth.check_rate_limited(ip) == (False, 0)
+
+
+def test_playlist_backup_recovery(temp_playlists):
+    pl = playlists.create_or_rename_playlist("Backup Test", "🛡️")
+    playlists.update_playlist_song(pl["id"], "vid_keep", "add")
+    bak_file = playlists._LOCAL_PLAYLISTS_FILE.with_suffix(".json.bak")
+    assert bak_file.exists()
+    # Corrupt primary file and verify automatic recovery from .bak
+    playlists._LOCAL_PLAYLISTS_FILE.write_text("{corrupt json", encoding="utf-8")
+    recovered = playlists.get_playlists_and_history()
+    assert len(recovered["playlists"]) == 1
+    assert recovered["playlists"][0]["name"] == "Backup Test"
+
+
+def test_admin_pin_guard_cloud_only(monkeypatch):
+    from starlette.requests import Request
+
+    monkeypatch.setattr(auth, "CLOUD_MODE", False)
+    monkeypatch.setattr(auth, "KARAOKE_PIN", "9999")
+    assert auth.is_admin_pin_required() is False
+
+    monkeypatch.setattr(auth, "CLOUD_MODE", True)
+    assert auth.is_admin_pin_required() is True
+    assert auth.verify_admin_pin("9999") is True
+    assert auth.verify_admin_pin("1111") is False
+
+    def _make_req(headers=None, cookies=None):
+        raw_headers = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
+        if cookies:
+            cookie_str = "; ".join(f"{k}={v}" for k, v in cookies.items())
+            raw_headers.append((b"cookie", cookie_str.encode()))
+        return Request({"type": "http", "method": "DELETE", "path": "/api/library/abc", "headers": raw_headers})
+
+    assert auth.is_admin_authenticated(_make_req()) is False
+    assert auth.is_admin_authenticated(_make_req(headers={"X-Admin-Pin": "9999"})) is True
+    assert auth.is_admin_authenticated(_make_req(headers={"Authorization": "Bearer 9999"})) is True
+    assert auth.is_admin_authenticated(_make_req(cookies={auth.SESSION_COOKIE_NAME: auth.make_session_token()})) is True

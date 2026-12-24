@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+import shutil
 import threading
 import time
 
@@ -15,18 +16,30 @@ logger = logging.getLogger(__name__)
 _pl_lock = threading.Lock()
 
 
+def _parse_playlist_payload(raw_text: str) -> dict | None:
+    d = json.loads(raw_text)
+    if not isinstance(d, dict):
+        return None
+    return {
+        "playlists": d.get("playlists") if isinstance(d.get("playlists"), list) else [],
+        "history": d.get("history") if isinstance(d.get("history"), list) else [],
+        "updated_at": float(d.get("updated_at") or 0.0),
+    }
+
+
 def _load_data() -> dict:
-    if _LOCAL_PLAYLISTS_FILE.exists():
+    bak_file = _LOCAL_PLAYLISTS_FILE.with_suffix(".json.bak")
+    for candidate in (_LOCAL_PLAYLISTS_FILE, bak_file):
+        if not candidate.exists():
+            continue
         try:
-            d = json.loads(_LOCAL_PLAYLISTS_FILE.read_text(encoding="utf-8"))
-            if isinstance(d, dict):
-                return {
-                    "playlists": d.get("playlists") if isinstance(d.get("playlists"), list) else [],
-                    "history": d.get("history") if isinstance(d.get("history"), list) else [],
-                    "updated_at": float(d.get("updated_at") or 0.0),
-                }
+            parsed = _parse_playlist_payload(candidate.read_text(encoding="utf-8"))
+            if parsed is not None:
+                if candidate == bak_file:
+                    logger.warning("recovered playlists from backup file %s", bak_file.name)
+                return parsed
         except Exception as exc:
-            logger.warning("cannot read playlists file: %s", exc)
+            logger.warning("cannot read playlists file %s: %s", candidate.name, exc)
     return {"playlists": [], "history": [], "updated_at": 0.0}
 
 
@@ -34,6 +47,12 @@ def _save_data(data: dict, reason: str = "update") -> dict:
     data["updated_at"] = round(time.time(), 3)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     raw = json.dumps(data, ensure_ascii=False, indent=2)
+    # Keep a verified .bak copy of the previous file before atomic replace
+    if _LOCAL_PLAYLISTS_FILE.exists():
+        try:
+            shutil.copy2(_LOCAL_PLAYLISTS_FILE, _LOCAL_PLAYLISTS_FILE.with_suffix(".json.bak"))
+        except Exception as exc:
+            logger.debug("cannot backup playlists file: %s", exc)
     tmp = _LOCAL_PLAYLISTS_FILE.with_suffix(".tmp")
     tmp.write_text(raw, encoding="utf-8")
     tmp.replace(_LOCAL_PLAYLISTS_FILE)

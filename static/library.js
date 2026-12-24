@@ -23,6 +23,17 @@ function invalidateLibraryCache() {
   _libraryFetchPromise = null;
 }
 
+async function fetchLibraryPage({ limit = 80, offset = 0, q = "", category = "all" } = {}) {
+  const params = new URLSearchParams();
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
+  if (q) params.set("q", q);
+  if (category && category !== "all") params.set("category", category);
+  const res = await fetch(`/api/library?${params.toString()}`);
+  if (!res.ok) throw new Error("Không tải được trang thư viện");
+  return res.json();
+}
+
 // ================= LIBRARY =================
 
 function toggleLibraryFavFilter() {
@@ -81,7 +92,24 @@ async function openLibrary(toggleIfOpen = false) {
   document.getElementById("library-filter-input").value = "";
   showPanel("📚 Quản lý thư viện", "library", switchingTab);
   const list = document.getElementById("panel-list");
-  list.innerHTML = "<div style='padding:12px;color:var(--muted)'>Đang tải thư viện...</div>";
+  const hadCache = Array.isArray(libraryCache) && libraryCache.length > 0;
+  if (!hadCache) {
+    list.innerHTML = "<div style='padding:12px;color:var(--muted)'>Đang tải thư viện...</div>";
+    // Fast first paint: fetch only the first 80 rows from the paged endpoint while full cache loads in background
+    fetchLibraryPage({ limit: _LIBRARY_CHUNK_SIZE, offset: 0, category: activeLibraryCategory })
+      .then((pageData) => {
+        if (currentPanelMode !== "library" || (Array.isArray(libraryCache) && libraryCache.length > 0)) return;
+        const firstSongs = pageData.songs || [];
+        if (!firstSongs.length) return;
+        const total = Number(pageData.total) || firstSongs.length;
+        document.getElementById("panel-title").textContent = `📚 Thư viện (${total} bài)`;
+        list.innerHTML = "";
+        const frag = document.createDocumentFragment();
+        firstSongs.forEach((s, i) => frag.appendChild(_renderLibraryRow(s, i, true)));
+        list.appendChild(frag);
+      })
+      .catch(() => {});
+  }
   try {
     const [songs, plRes] = await Promise.all([
       fetchLibraryCached(),

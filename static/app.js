@@ -1529,24 +1529,21 @@ async function applyLyricsToPlayer(songData) {
     const hasLineRoman = l.romanLyric && l.romanLyric.trim();
 
     if (showRomanization) {
-      // ON: Show romanization as PRIMARY (big), original as SECONDARY (small ruby)
+      // ON: Show romanization as PRIMARY (big), original as SECONDARY (small sub-line)
       if (hasWordRoman) {
+        const origLineText = words.map(w => w.word).join("").trim();
         words.forEach((w) => {
           if (w.romanWord && w.romanWord.trim()) {
             const origWord = w.word;
             const romanWord = w.romanWord.trim();
-            // Preserve trailing space from original
             const trailingSpace = origWord.endsWith(" ") ? " " : "";
-            // Set romanization as main word (with preserved trailing space)
             w.word = romanWord + trailingSpace;
-            // Store original as romanization for secondary ruby display
-            // Omit language to let AMLL use first entry (fallback: l.romanizations[0])
-            w.romanizations = [{ text: origWord.trimEnd() + trailingSpace }];
-            w.romanWord = ""; // Clear to avoid duplication
+            w.romanWord = origWord.trimEnd() + trailingSpace;
           }
         });
+        if (origLineText) l.romanLyric = "";
       } else if (hasLineRoman) {
-        // Line-level: distribute romanization to words, original goes to romanizations
+        const origLineText = words.map(w => w.word).join("").trim();
         const romanWords = l.romanLyric.trim().split(/\s+/);
         if (romanWords.length === words.length) {
           words.forEach((w, i) => {
@@ -1554,37 +1551,27 @@ async function applyLyricsToPlayer(songData) {
             const romanWord = romanWords[i] || w.word;
             const trailingSpace = origWord.endsWith(" ") ? " " : "";
             w.word = romanWord + trailingSpace;
-            w.romanizations = [{ text: origWord.trimEnd() + trailingSpace }];
+            w.romanWord = "";
           });
         } else if (romanWords.length > 0) {
           words.forEach((w, i) => {
             const origWord = w.word;
             const trailingSpace = origWord.endsWith(" ") ? " " : "";
             w.word = (i === 0 ? l.romanLyric.trim() : "") + trailingSpace;
-            w.romanizations = [{ text: origWord.trimEnd() + trailingSpace }];
+            w.romanWord = "";
           });
         }
-        // Also set line-level romanizations for AMLL
-        l.romanizations = [{ text: words.map(w => (w.romanizations?.[0]?.text || w.word).trimEnd()).join(" ") }];
+        // AMLL v2 renders l.romanLyric (NOT l.romanizations!)
+        l.romanLyric = origLineText;
       }
-      // Clear line-level romanLyric since we've moved it to word-level
-      l.romanLyric = "";
     } else {
-      // OFF: Show original as PRIMARY (big), romanization as SECONDARY (small ruby)
-      // Keep word as-is, ensure romanWord/romanizations are set for AMLL secondary display
+      // OFF: Show original as PRIMARY (big), romanization as SECONDARY (small sub-line / ruby)
+      // AMLL v2 natively renders w.romanWord AND l.romanLyric — do NOT clear l.romanLyric!
       if (hasWordRoman) {
-        // Per-word romanization already in w.romanWord - AMLL will use it as ruby
-        words.forEach((w) => {
-          // Ensure romanizations array is set for proper ruby display
-          if (w.romanWord && w.romanWord.trim() && !w.romanizations) {
-            w.romanizations = [{ text: w.romanWord.trim() }];
-          }
-          delete w.translations; // Clean up any stale translations
-        });
-      } else if (hasLineRoman) {
-        // Move line-level romanization to romanizations array for AMLL ruby display
-        l.romanizations = [{ text: l.romanLyric }];
         l.romanLyric = "";
+        words.forEach((w) => {
+          delete w.translations;
+        });
       }
     }
   });
@@ -3302,9 +3289,75 @@ function exportCurrentTTML() {
   showToast(`⬇️ Đã xuất ${safeName}.ttml`);
 }
 
+let _videoExportJobId = null;
+let _videoExportPollTimer = null;
+let _videoExportSongTitle = "";
+
+function _updateVideoExportUI({ visible, pct = 0, msg = "", elapsed = null, cancellable = true, title = "" }) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)));
+  const tStr = typeof elapsed === "number" && elapsed > 0 ? ` • ${Math.round(elapsed)}s` : "";
+  const fullMsg = msg ? `${msg}${tStr}` : "";
+  if (title) _videoExportSongTitle = title;
+
+  // Inside lyrics modal
+  const wrap = document.getElementById("video-export-progress");
+  const bar = document.getElementById("video-export-bar");
+  const pctEl = document.getElementById("video-export-pct");
+  const msgEl = document.getElementById("video-export-msg");
+  const cancelBtn = document.getElementById("btn-export-cancel");
+  const btn = document.getElementById("btn-export-video");
+
+  if (wrap) wrap.style.display = visible ? "flex" : "none";
+  if (bar) bar.style.width = `${clamped}%`;
+  if (pctEl) pctEl.textContent = `${clamped}%`;
+  if (msgEl && fullMsg) msgEl.textContent = fullMsg;
+  if (cancelBtn) {
+    cancelBtn.style.display = cancellable ? "" : "none";
+    cancelBtn.disabled = false;
+  }
+
+  // Floating status card outside modal (always visible while singing/browsing other songs)
+  const fWrap = document.getElementById("video-export-float");
+  const fTitle = document.getElementById("video-export-float-title");
+  const fPct = document.getElementById("video-export-float-pct");
+  const fMsg = document.getElementById("video-export-float-msg");
+  const fBar = document.getElementById("video-export-float-bar");
+  const fCancel = document.getElementById("btn-export-float-cancel");
+
+  if (fWrap) fWrap.style.display = visible ? "flex" : "none";
+  if (fTitle) fTitle.textContent = _videoExportSongTitle ? `🎬 ${_videoExportSongTitle}` : "🎬 Xuất video karaoke";
+  if (fPct) fPct.textContent = `${clamped}%`;
+  if (fMsg && fullMsg) fMsg.textContent = fullMsg;
+  if (fBar) fBar.style.width = `${clamped}%`;
+  if (fCancel) {
+    fCancel.style.display = cancellable ? "" : "none";
+    fCancel.disabled = false;
+  }
+
+  if (btn && visible) {
+    btn.textContent = clamped >= 100 ? "✅ Hoàn tất 100%" : `⏳ Đang xuất ${clamped}%`;
+  }
+}
+
+async function cancelVideoExport() {
+  const jid = _videoExportJobId;
+  const cancelBtn = document.getElementById("btn-export-cancel");
+  const fCancel = document.getElementById("btn-export-float-cancel");
+  if (cancelBtn) cancelBtn.disabled = true;
+  if (fCancel) fCancel.disabled = true;
+  if (!jid) return;
+  try {
+    await fetch(`/api/export/video/cancel/${encodeURIComponent(jid)}`, { method: "POST" });
+  } catch (_) {}
+}
+
 async function exportCurrentVideo() {
   if (cloudModeActive) {
     showToast("ℹ️ Xuất video karaoke chỉ hỗ trợ trên bản Local.");
+    return;
+  }
+  if (_videoExportJobId) {
+    showToast("⏳ Đang có tác vụ xuất video chạy rồi.");
     return;
   }
   if (!currentSong) {
@@ -3320,48 +3373,141 @@ async function exportCurrentVideo() {
     return;
   }
 
+  const exportTitle = currentSong.title || currentSong.video_id || "karaoke";
   const btn = document.getElementById("btn-export-video");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ Đang xuất MP4...";
+    btn.textContent = "⏳ Đang xuất 0%";
   }
+  _updateVideoExportUI({
+    visible: true,
+    pct: 1,
+    msg: "⏳ Đang khởi tạo tác vụ xuất video...",
+    cancellable: true,
+    title: exportTitle,
+  });
 
-  try {
-    const res = await fetch("/api/export/video", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        video_id: currentSong.video_id,
-        include_vocals: false,
-        include_guide_vocal: false,
-      }),
-    });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: "Lỗi không rõ" }));
-      throw new Error(err.detail || `Lỗi HTTP ${res.status}`);
+  const resetBtn = () => {
+    _videoExportJobId = null;
+    if (_videoExportPollTimer) {
+      clearTimeout(_videoExportPollTimer);
+      _videoExportPollTimer = null;
     }
-
-    const blob = await res.blob();
-    const safeName = (currentSong.title || currentSong.video_id || "karaoke")
-      .replace(/[\\/:*?"<>|]/g, "_")
-      .trim();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${safeName}_karaoke.mp4`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`⬇️ Đã xuất video ${safeName}_karaoke.mp4`);
-  } catch (e) {
-    showToast("❌ " + e.message);
-  } finally {
     if (btn) {
       btn.disabled = false;
       btn.textContent = "🎬 Xuất Video Karaoke";
     }
+  };
+
+  try {
+    const rawPreset = document.getElementById("video-export-preset")?.value || "1080p:30";
+    const sepIdx = rawPreset.lastIndexOf(":");
+    const qVal = sepIdx >= 0 ? rawPreset.slice(0, sepIdx) : rawPreset;
+    const fpsVal = sepIdx >= 0 ? rawPreset.slice(sepIdx + 1) : "30";
+    const quality = qVal === "720p" ? "720p" : (qVal === "9:16" ? "9:16" : "1080p");
+    const fps = parseInt(fpsVal, 10) === 60 ? 60 : 30;
+    const audioMode = document.getElementById("video-export-audio")?.value || "beat";
+    const includeVocals = audioMode === "vocals";
+    const includeGuideVocal = audioMode === "guide";
+    const startRaw = parseFloat(document.getElementById("video-export-start")?.value || "");
+    const endRaw = parseFloat(document.getElementById("video-export-end")?.value || "");
+    const startSec = Number.isFinite(startRaw) && startRaw > 0 ? startRaw : 0;
+    const endSec = Number.isFinite(endRaw) && endRaw > startSec ? endRaw : null;
+    const includeRoman = document.getElementById("video-export-roman")?.checked !== false;
+    const startRes = await fetch("/api/export/video/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        video_id: currentSong.video_id,
+        include_vocals: includeVocals,
+        include_guide_vocal: includeGuideVocal,
+        quality,
+        fps,
+        include_romanization: includeRoman,
+        start_sec: startSec,
+        end_sec: endSec,
+      }),
+    });
+
+    if (!startRes.ok) {
+      const err = await startRes.json().catch(() => ({ detail: "Lỗi không rõ" }));
+      throw new Error(err.detail || `Lỗi HTTP ${startRes.status}`);
+    }
+
+    const { job_id: jobId, filename } = await startRes.json();
+    _videoExportJobId = jobId;
+    const safeName = exportTitle.replace(/[\\/:*?"<>|]/g, "_").trim();
+    const outName = filename || `${safeName}_karaoke.mp4`;
+
+    const poll = async () => {
+      try {
+        const stRes = await fetch(`/api/export/video/status/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+        if (!stRes.ok) {
+          const err = await stRes.json().catch(() => ({ detail: "Mất kết nối tác vụ xuất video" }));
+          throw new Error(err.detail || `Lỗi HTTP ${stRes.status}`);
+        }
+        const st = await stRes.json();
+        if (st.status === "running") {
+          _updateVideoExportUI({
+            visible: true,
+            pct: st.progress || 0,
+            msg: st.message || "⏳ Đang xuất video...",
+            elapsed: st.elapsed_sec,
+            cancellable: true,
+          });
+          _videoExportPollTimer = setTimeout(poll, 350);
+          return;
+        }
+        if (st.status === "cancelled") {
+          _updateVideoExportUI({ visible: true, pct: st.progress || 0, msg: "🛑 Đã hủy xuất video.", cancellable: false });
+          showToast("🛑 Đã hủy xuất video.");
+          resetBtn();
+          setTimeout(() => _updateVideoExportUI({ visible: false }), 1600);
+          return;
+        }
+        if (st.status === "error") {
+          throw new Error(st.error || st.message || "Lỗi xuất video.");
+        }
+        if (st.status === "done") {
+          _updateVideoExportUI({
+            visible: true,
+            pct: 100,
+            msg: "✅ Hoàn tất! Đang tải file MP4...",
+            elapsed: st.elapsed_sec,
+            cancellable: false,
+          });
+          const dlRes = await fetch(`/api/export/video/download/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+          if (!dlRes.ok) {
+            const err = await dlRes.json().catch(() => ({ detail: "Không tải được file video" }));
+            throw new Error(err.detail || `Lỗi HTTP ${dlRes.status}`);
+          }
+          const blob = await dlRes.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = outName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          showToast(`⬇️ Đã xuất video ${outName}`);
+          resetBtn();
+          setTimeout(() => _updateVideoExportUI({ visible: false }), 2200);
+          return;
+        }
+      } catch (pollErr) {
+        showToast("❌ " + pollErr.message);
+        _updateVideoExportUI({ visible: true, pct: 0, msg: `❌ ${pollErr.message}`, cancellable: false });
+        resetBtn();
+        setTimeout(() => _updateVideoExportUI({ visible: false }), 3000);
+      }
+    };
+
+    poll();
+  } catch (e) {
+    showToast("❌ " + e.message);
+    _updateVideoExportUI({ visible: false });
+    resetBtn();
   }
 }
 
@@ -4415,6 +4561,11 @@ function applyCloudModeUI(authInfo) {
     "btn-shop-badge",
     "btn-review-quick",
     "btn-export-video",
+    "video-export-preset",
+    "video-export-roman-wrap",
+    "video-export-audio",
+    "video-export-start",
+    "video-export-end",
   ];
   for (const id of webHiddenIds) {
     const el = document.getElementById(id);
@@ -4611,9 +4762,18 @@ function releaseWakeLock() {
 
 audio.addEventListener("play", () => acquireWakeLock());
 audio.addEventListener("pause", () => releaseWakeLock());
+let _lastUserActivityMs = Date.now();
+for (const evt of ["pointerdown", "keydown", "touchstart", "mousemove"]) {
+  document.addEventListener(evt, () => { _lastUserActivityMs = Date.now(); }, { passive: true });
+}
+const _HOST_IDLE_PAUSE_MS = 10 * 60 * 1000; // 10 phút không thao tác & không có khách -> ngừng sync để Render free tự ngủ
+
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && !audio.paused && audio.src) {
-    acquireWakeLock();
+  if (document.visibilityState === "visible") {
+    _lastUserActivityMs = Date.now();
+    if (!audio.paused && audio.src) acquireWakeLock();
+    if (activeHostRoom) _syncHostRoomTick();
+    if (activeGuestRoom) _pollGuestRoomState();
   }
 });
 
@@ -5782,7 +5942,8 @@ async function createKaraokeRoom() {
       timer: null,
     };
     _renderHostRoomModalUI();
-    activeHostRoom.timer = setInterval(_syncHostRoomTick, 2000);
+    activeHostRoom.intervalMs = 8000;
+    activeHostRoom.timer = setInterval(_syncHostRoomTick, 8000);
     _syncHostRoomTick();
     showToast(`📱 Đã mở phòng hát ${d.code} — đưa điện thoại quét QR để chọn bài chung!`);
   } catch (e) {
@@ -5817,6 +5978,11 @@ async function closeActiveKaraokeRoom() {
 
 async function _syncHostRoomTick() {
   if (!activeHostRoom) return;
+  const noGuests = (activeHostRoom.guest_count || 0) === 0;
+  const isPaused = Boolean(audio.paused);
+  // Tạm ngừng sync khi tab ẩn hoặc bỏ máy không thao tác >10 phút để Render free ngủ đúng lịch (15 phút)
+  if (document.hidden && (isPaused || noGuests)) return;
+  if (noGuests && isPaused && (Date.now() - _lastUserActivityMs) > _HOST_IDLE_PAUSE_MS) return;
   const nowPlaying = currentSong
     ? {
         video_id: currentSong.video_id,
@@ -5870,8 +6036,8 @@ async function _syncHostRoomTick() {
     const d = await res.json();
     const prevGuests = activeHostRoom.guest_count || 0;
     activeHostRoom.guest_count = d.guest_count || 0;
-    // Khi có điện thoại kết nối, tăng tốc đồng bộ Host lên 1.2s để lệnh Remote (tìm bài, tua, Rap giúp tui) ăn tức thì!
-    const wantInterval = activeHostRoom.guest_count > 0 ? 1200 : 2500;
+    // Khi có điện thoại kết nối, tăng tốc đồng bộ Host lên 1.2s; khi chưa có khách, giãn lên 8s để nhẹ server
+    const wantInterval = activeHostRoom.guest_count > 0 ? 1200 : 8000;
     if (activeHostRoom.intervalMs !== wantInterval) {
       if (activeHostRoom.timer) clearInterval(activeHostRoom.timer);
       activeHostRoom.intervalMs = wantInterval;
@@ -6266,6 +6432,7 @@ function _applyGuestRoomState(st) {
 
 async function _pollGuestRoomState() {
   if (!activeGuestRoom) return;
+  if (document.hidden) return;
   try {
     const res = await _guestFetch(
       `/api/rooms/${encodeURIComponent(activeGuestRoom.code)}/state?guest_id=${encodeURIComponent(activeGuestRoom.guest_id)}&guest_name=${encodeURIComponent(activeGuestRoom.name)}`
