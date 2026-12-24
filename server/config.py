@@ -72,14 +72,16 @@ def build_ydl_download_attempts(common_opts: dict) -> list[dict]:
     3) android_vr độc lập (không cookies, audio HTTP trực tiếp)
     4) Mặc định có cookies (nếu có cookies.txt) cho bài giới hạn độ tuổi / yêu cầu đăng nhập."""
     no_cookie_base = {k: v for k, v in YDL_BASE_OPTS.items() if k not in ("cookiefile", "extractor_args")}
-    attempts: list[dict] = [
+    attempts: list[dict] = []
+    if YDL_BASE_OPTS.get("cookiefile"):
+        with_cookie_base = {k: v for k, v in YDL_BASE_OPTS.items() if k != "extractor_args"}
+        attempts.append({**with_cookie_base, "extractor_args": {"youtube": {"player_client": ["web_music"]}}, **common_opts})
+        attempts.append({**with_cookie_base, **common_opts})
+    attempts.extend([
         {**no_cookie_base, **common_opts},
         {**no_cookie_base, "extractor_args": {"youtube": {"player_client": ["visionos"]}}, **common_opts},
         {**no_cookie_base, "extractor_args": {"youtube": {"player_client": ["android_vr"]}}, **common_opts},
-    ]
-    if YDL_BASE_OPTS.get("cookiefile"):
-        with_cookie_base = {k: v for k, v in YDL_BASE_OPTS.items() if k != "extractor_args"}
-        attempts.append({**with_cookie_base, **common_opts})
+    ])
     return attempts
 
 
