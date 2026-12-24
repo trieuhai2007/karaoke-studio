@@ -282,8 +282,10 @@ function _renderLibraryRow(s, idx, animate) {
       <button class="icon-btn" title="Sửa tên/ca sĩ" data-act="edit">✏️</button>
       <button class="icon-btn danger" title="Xóa bài khỏi máy" data-act="del">🗑️</button>
     `;
+  const thumbVer = Math.floor(Number(s.updated_at) || 0);
+  const thumbSrc = `/api/thumb/${vid}${thumbVer > 0 ? `?v=${thumbVer}` : ""}`;
   div.innerHTML = `
-    <img src="/api/thumb/${vid}" alt="" loading="lazy" decoding="async" width="52" height="39" onerror="this.style.display='none'" />
+    <img src="${thumbSrc}" alt="" loading="lazy" decoding="async" width="44" height="44" onerror="this.style.display='none'" />
     <div class="song-meta">
       <div class="song-title">${escapeHtml(s.title)}</div>
       <div class="song-sub">${unrevTag}${hotTag}${modeTag}${escapeHtml(s.artist || "YouTube")} • ${s.has_lyrics ? "Có lời" : "Chưa có lời"}${vocalTag}${pitchTag}${missingTag}</div>

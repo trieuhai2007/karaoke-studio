@@ -109,6 +109,8 @@ from server.library import (
     normalize_single_dir,
     recover_single_song_dir,
     reseparate_song_pipeline,
+    save_artwork_bytes,
+    save_artwork_from_url,
     save_imported_audio,
     search_local_library,
 )
@@ -1806,6 +1808,16 @@ class AdminBatchUpdateRequest(BaseModel):
     action: str = "approve"  # "approve" | "unapprove" | "swap_title_artist" | "clean_titles"
 
 
+class AdminBatchArtworkRequest(BaseModel):
+    video_ids: list[str] = []
+    mode: str = "store_then_crop"  # "store_then_crop" | "store_only" | "crop_existing"
+
+
+class SongArtworkRequest(BaseModel):
+    cover_url: str = ""
+    mode: str = "store_then_crop"  # "store_then_crop" | "store_only" | "crop_existing"
+
+
 @app.get("/api/admin/library")
 def admin_list_library():
     """Quét toàn bộ kho nhạc chi tiết (bao gồm bài thiếu lời, trùng lặp, tên rác, thư mục lỗi)."""
@@ -2002,7 +2014,7 @@ def admin_batch_refetch_lyrics(req: AdminBatchIdsRequest):
 
 @app.post("/api/admin/batch-itunes-meta")
 def admin_batch_itunes_meta(req: AdminBatchIdsRequest):
-    """Tìm và áp dụng metadata chuẩn (Tên bài, Ca sĩ, Album, Năm, Thể loại) từ iTunes hàng loạt (tối đa 50 bài/lượt)."""
+    """Tìm và áp dụng metadata chuẩn (Tên bài, Ca sĩ, Album, Năm, Thể loại & Ảnh bìa vuông) từ Spotify/iTunes/Deezer hàng loạt (tối đa 50 bài/lượt)."""
     _require_pc_admin()
     from concurrent.futures import ThreadPoolExecutor
     from server.itunes_meta import lookup_itunes_metadata
@@ -2029,15 +2041,19 @@ def admin_batch_itunes_meta(req: AdminBatchIdsRequest):
         artist = str(data.get("artist") or "")
         dur = int(data.get("duration") or 0)
         found = lookup_itunes_metadata(title, artist, duration_sec=dur)
-        return vid, mf, data, found
+        art_saved = None
+        if found and found.get("cover_url"):
+            art_saved = save_artwork_from_url(mf.parent, str(found["cover_url"]), square_size=600)
+        return vid, mf, data, found, art_saved
 
     updated_vids: list[str] = []
+    art_updated_count = 0
     results: list[dict] = []
     now = round(time.time(), 3)
 
     if targets:
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="itunes") as pool:
-            for vid, mf, data, found in pool.map(_lookup_one, targets):
+            for vid, mf, data, found, art_saved in pool.map(_lookup_one, targets):
                 if not found:
                     results.append({"video_id": vid, "ok": False, "title": str(data.get("title") or "")})
                     continue
@@ -2051,6 +2067,9 @@ def admin_batch_itunes_meta(req: AdminBatchIdsRequest):
                     data["year"] = found["year"]
                 if found.get("genre"):
                     data["genre"] = found["genre"]
+                if art_saved:
+                    data["artwork_source"] = str(found.get("source") or "itunes")
+                    art_updated_count += 1
                 new_cat = detect_song_category(
                     data["title"],
                     data["artist"],
@@ -2071,11 +2090,114 @@ def admin_batch_itunes_meta(req: AdminBatchIdsRequest):
                     "artist": data["artist"],
                     "album": data.get("album", ""),
                     "year": data.get("year", 0),
+                    "artwork_updated": bool(art_saved),
+                    "source": found.get("source") or "itunes",
                 })
 
     if updated_vids:
-        upload_meta_batch_async(updated_vids, "admin-batch-itunes")
-    return {"status": "ok", "updated": len(updated_vids), "total": len(targets), "results": results}
+        upload_meta_batch_async(updated_vids, "admin-batch-itunes", include_thumb=bool(art_updated_count))
+    return {
+        "status": "ok",
+        "updated": len(updated_vids),
+        "artwork_updated": art_updated_count,
+        "total": len(targets),
+        "results": results,
+    }
+
+
+@app.post("/api/admin/batch-update-artwork")
+def admin_batch_update_artwork(req: AdminBatchArtworkRequest):
+    """Cập nhật CHỈ ảnh bìa vuông 1:1 (Spotify -> iTunes -> Deezer -> fallback cắt vuông) mà không ghi đè tên/ca sĩ đã sửa."""
+    _require_pc_admin()
+    from concurrent.futures import ThreadPoolExecutor
+    from server.itunes_meta import lookup_itunes_metadata
+
+    mode = (req.mode or "store_then_crop").strip().lower()
+    if mode not in ("store_then_crop", "store_only", "crop_existing"):
+        raise HTTPException(status_code=400, detail="Chế độ cập nhật ảnh bìa không hợp lệ.")
+
+    vids = list(dict.fromkeys(str(x).strip() for x in (req.video_ids or []) if str(x).strip()))[:50]
+    targets: list[tuple[str, Path, dict]] = []
+    for raw in vids:
+        try:
+            vid = _require_safe_id(raw)
+        except HTTPException:
+            continue
+        mf = CACHE_DIR / vid / "meta.json"
+        if not mf.exists():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        targets.append((vid, mf, data))
+
+    def _fix_one(entry: tuple[str, Path, dict]):
+        vid, mf, data = entry
+        song_dir = mf.parent
+        art_saved = None
+        art_src = ""
+
+        if mode in ("store_then_crop", "store_only"):
+            title = str(data.get("title") or "")
+            artist = str(data.get("artist") or "")
+            dur = int(data.get("duration") or 0)
+            found = lookup_itunes_metadata(title, artist, duration_sec=dur, strict_artist=True)
+            if found and found.get("cover_url"):
+                art_saved = save_artwork_from_url(song_dir, str(found["cover_url"]), square_size=600)
+                if art_saved:
+                    art_src = str(found.get("source") or "itunes")
+
+        if not art_saved and mode in ("store_then_crop", "crop_existing"):
+            thumb = song_dir / "thumb.jpg"
+            if thumb.exists() and thumb.stat().st_size > 1000:
+                try:
+                    art_saved = save_artwork_bytes(song_dir, thumb.read_bytes(), square_size=600)
+                    if art_saved:
+                        art_src = "cropped_yt"
+                except OSError:
+                    pass
+            elif mode == "store_then_crop":
+                ensured = ensure_song_thumbnail(vid, song_dir, force=True)
+                if ensured and ensured.exists():
+                    art_saved = {"bytes": ensured.stat().st_size}
+                    art_src = "cropped_yt"
+
+        return vid, mf, data, art_saved, art_src
+
+    updated_vids: list[str] = []
+    store_count = 0
+    cropped_count = 0
+    results: list[dict] = []
+    now = round(time.time(), 3)
+
+    if targets:
+        workers = 2 if mode == "crop_existing" else 4
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="artwork") as pool:
+            for vid, mf, data, art_saved, art_src in pool.map(_fix_one, targets):
+                if not art_saved:
+                    results.append({"video_id": vid, "ok": False, "source": ""})
+                    continue
+                data["artwork_source"] = art_src
+                data["updated_at"] = now
+                mf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                updated_vids.append(vid)
+                if art_src == "cropped_yt":
+                    cropped_count += 1
+                else:
+                    store_count += 1
+                results.append({"video_id": vid, "ok": True, "source": art_src})
+
+    if updated_vids:
+        upload_meta_batch_async(updated_vids, "admin-batch-artwork", include_thumb=True)
+    return {
+        "status": "ok",
+        "updated": len(updated_vids),
+        "store_updated": store_count,
+        "cropped_updated": cropped_count,
+        "total": len(targets),
+        "results": results,
+    }
 
 
 @app.post("/api/admin/batch-romanize")
@@ -2385,6 +2507,10 @@ def api_lookup_itunes_meta(video_id: str, req: ItunesMetaRequest):
         raise HTTPException(status_code=404, detail="Không tìm thấy metadata khớp trên iTunes.")
 
     if req.apply:
+        song_dir = CACHE_DIR / vid
+        art_saved = None
+        if found.get("cover_url"):
+            art_saved = save_artwork_from_url(song_dir, str(found["cover_url"]), square_size=600)
         data["title"] = found["title"] or data.get("title", "")
         data["artist"] = found["artist"] or data.get("artist", "")
         if found.get("album"):
@@ -2393,6 +2519,8 @@ def api_lookup_itunes_meta(video_id: str, req: ItunesMetaRequest):
             data["year"] = found["year"]
         if found.get("genre"):
             data["genre"] = found["genre"]
+        if art_saved:
+            data["artwork_source"] = str(found.get("source") or "itunes")
         data["category"] = detect_song_category(
             data["title"],
             data["artist"],
@@ -2403,11 +2531,67 @@ def api_lookup_itunes_meta(video_id: str, req: ItunesMetaRequest):
         )
         data["updated_at"] = round(time.time(), 3)
         meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        enrich_meta_urls(CACHE_DIR / vid, data)
+        enrich_meta_urls(song_dir, data)
         upload_song_async(vid, "itunes-meta")
-        return {"status": "applied", "meta": found, "data": data}
+        return {"status": "applied", "meta": found, "data": data, "artwork_updated": bool(art_saved)}
 
     return {"status": "ok", "meta": found}
+
+
+@app.post("/api/library/{video_id}/artwork")
+def api_update_song_artwork(video_id: str, req: SongArtworkRequest):
+    """Cập nhật ảnh bìa vuông 1:1 cho 1 bài (từ URL tùy chọn, tự tìm Spotify/iTunes/Deezer, hoặc cắt vuông ảnh hiện có)."""
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    meta_file = song_dir / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+
+    art_saved = None
+    art_src = ""
+    cover_url = (req.cover_url or "").strip()
+    mode = (req.mode or "store_then_crop").strip().lower()
+
+    if cover_url:
+        art_saved = save_artwork_from_url(song_dir, cover_url, square_size=600)
+        if not art_saved:
+            raise HTTPException(status_code=400, detail="Không thể tải hoặc chuyển đổi ảnh bìa từ URL đã nhập.")
+        art_src = "custom_url"
+    else:
+        if mode in ("store_then_crop", "store_only"):
+            from server.itunes_meta import lookup_itunes_metadata
+            found = lookup_itunes_metadata(
+                str(data.get("title") or ""),
+                str(data.get("artist") or ""),
+                duration_sec=int(data.get("duration") or 0),
+                strict_artist=True,
+            )
+            if found and found.get("cover_url"):
+                art_saved = save_artwork_from_url(song_dir, str(found["cover_url"]), square_size=600)
+                if art_saved:
+                    art_src = str(found.get("source") or "itunes")
+        if not art_saved and mode in ("store_then_crop", "crop_existing"):
+            thumb = song_dir / "thumb.jpg"
+            if thumb.exists() and thumb.stat().st_size > 1000:
+                art_saved = save_artwork_bytes(song_dir, thumb.read_bytes(), square_size=600)
+                if art_saved:
+                    art_src = "cropped_yt"
+            elif mode == "store_then_crop":
+                ensured = ensure_song_thumbnail(vid, song_dir, force=True)
+                if ensured and ensured.exists():
+                    art_saved = {"bytes": ensured.stat().st_size}
+                    art_src = "cropped_yt"
+
+    if not art_saved:
+        raise HTTPException(status_code=404, detail="Không tìm được ảnh bìa phù hợp.")
+
+    data["artwork_source"] = art_src
+    data["updated_at"] = round(time.time(), 3)
+    meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    enrich_meta_urls(song_dir, data)
+    upload_song_async(vid, "artwork-update")
+    return {"status": "ok", "artwork_source": art_src, "thumbnail": data["thumbnail"], "data": data}
 
 
 @app.post("/api/lyrics/{video_id}/refetch")
@@ -3075,11 +3259,12 @@ def api_cache_clean(req: CacheCleanRequest):
 
 
 @app.get("/api/thumb/{video_id}")
-def get_thumbnail(video_id: str):
+def get_thumbnail(video_id: str, v: str = Query("")):
     safe_id = "".join(ch for ch in str(video_id) if ch.isalnum() or ch in ("-", "_"))
     if not safe_id:
         raise HTTPException(status_code=400, detail="ID ảnh bìa không hợp lệ.")
 
+    cache_hdr = "private, max-age=604800" if v else "private, max-age=3600, must-revalidate"
     song_dir = CACHE_DIR / safe_id
     if song_dir.is_dir():
         saved = ensure_song_thumbnail(safe_id, song_dir)
@@ -3087,7 +3272,7 @@ def get_thumbnail(video_id: str):
             return FileResponse(
                 str(saved),
                 media_type="image/jpeg",
-                headers={"Cache-Control": "private, max-age=604800"},
+                headers={"Cache-Control": cache_hdr},
             )
 
     THUMBS_DIR.mkdir(parents=True, exist_ok=True)
@@ -3105,7 +3290,7 @@ def get_thumbnail(video_id: str):
         return FileResponse(
             str(thumb_path),
             media_type="image/jpeg",
-            headers={"Cache-Control": "private, max-age=604800"},
+            headers={"Cache-Control": cache_hdr},
         )
     raise HTTPException(status_code=404, detail="Không tải được ảnh bìa.")
 

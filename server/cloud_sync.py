@@ -727,8 +727,12 @@ def delete_songs_batch_async(video_ids: list[str]) -> None:
     threading.Thread(target=delete_songs_batch_sync, args=(vids,), daemon=True).start()
 
 
-def upload_meta_batch_async(video_ids: list[str], reason: str = "admin-batch") -> None:
-    """Đẩy hàng loạt meta.json đã sửa lên HF Private Dataset trong 1 commit nguyên tử duy nhất."""
+def upload_meta_batch_async(
+    video_ids: list[str],
+    reason: str = "admin-batch",
+    include_thumb: bool = False,
+) -> None:
+    """Đẩy hàng loạt meta.json (và tùy chọn thumb.jpg) đã sửa lên HF Private Dataset trong 1 commit nguyên tử duy nhất."""
     vids = [v for v in dict.fromkeys(video_ids) if v]
     if not vids or not is_cloud_sync_enabled():
         return
@@ -740,24 +744,26 @@ def upload_meta_batch_async(video_ids: list[str], reason: str = "admin-batch") -
 
                 api = _get_hf_api()
                 ops = []
+                fnames = ("meta.json", "thumb.jpg") if include_thumb else ("meta.json",)
                 for vid in vids:
-                    mf = CACHE_DIR / vid / "meta.json"
-                    if mf.is_file():
-                        ops.append(
-                            CommitOperationAdd(
-                                path_in_repo=f"{_REMOTE_PREFIX}/{vid}/meta.json",
-                                path_or_fileobj=str(mf),
+                    for fn in fnames:
+                        fp = CACHE_DIR / vid / fn
+                        if fp.is_file():
+                            ops.append(
+                                CommitOperationAdd(
+                                    path_in_repo=f"{_REMOTE_PREFIX}/{vid}/{fn}",
+                                    path_or_fileobj=str(fp),
+                                )
                             )
-                        )
                 if not ops:
                     return
                 api.create_commit(
                     repo_id=HF_DATASET_REPO,
                     repo_type="dataset",
                     operations=ops,
-                    commit_message=f"Batch update {len(ops)} songs ({reason})",
+                    commit_message=f"Batch update {len(vids)} songs ({reason})",
                 )
-                logger.info(f"[CloudSync Batch Meta OK] {len(ops)} songs ({reason})")
+                logger.info(f"[CloudSync Batch Meta OK] {len(ops)} files for {len(vids)} songs ({reason})")
             except Exception as exc:
                 logger.warning(f"[CloudSync Batch Meta Warning] ({reason}): {exc}")
 

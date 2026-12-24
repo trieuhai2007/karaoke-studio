@@ -18,7 +18,7 @@ _DEEZER_SEARCH_URL = "https://api.deezer.com/search"
 _SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 _SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search"
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
-_spotify_token_cache: dict[str, object] = {"token": "", "expires_at": 0.0}
+_spotify_token_cache: dict[str, object] = {"token": "", "expires_at": 0.0, "blocked_until": 0.0}
 
 
 def _get_spotify_token() -> str:
@@ -53,6 +53,9 @@ def _get_spotify_token() -> str:
 
 
 def _search_spotify(term: str, limit: int = 8) -> list[dict]:
+    now = time.time()
+    if float(_spotify_token_cache.get("blocked_until") or 0.0) > now:
+        return []
     token = _get_spotify_token()
     if not token:
         return []
@@ -63,6 +66,27 @@ def _search_spotify(term: str, limit: int = 8) -> list[dict]:
             headers={"Authorization": f"Bearer {token}"},
             timeout=5,
         )
+        if res.status_code == 429:
+            raw_ra = res.headers.get("Retry-After") or "60"
+            try:
+                ra = float(raw_ra)
+            except ValueError:
+                ra = 60.0
+            if ra > 10.0:
+                _spotify_token_cache["blocked_until"] = time.time() + min(ra, 3600.0)
+                logger.info("Spotify rate-limited (Retry-After=%.0fs); cooling down", ra)
+                return []
+            time.sleep(min(ra, 3.0))
+            res = requests.get(
+                _SPOTIFY_SEARCH_URL,
+                params={"q": term, "type": "track", "limit": str(limit), "market": "VN"},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=5,
+            )
+            if res.status_code == 429:
+                _spotify_token_cache["blocked_until"] = time.time() + 600.0
+                logger.info("Spotify still 429; cooling down 600s")
+                return []
         if res.status_code != 200:
             logger.debug("Spotify search HTTP %s", res.status_code)
             return []
@@ -138,19 +162,40 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]+", "", text)
 
 
+def _artist_matches(norm_artists: list[str], raw_cand_artist: str, raw_cand_album: str) -> tuple[bool, float]:
+    if not norm_artists:
+        return True, 0.0
+    cand_parts = [_norm(p) for p in re.split(r"[,&/;]|(?:\b(?:feat\.?|ft\.?|x)\b)", raw_cand_artist or "", flags=re.I)]
+    cand_parts = [p for p in cand_parts if p]
+    na = _norm(raw_cand_artist)
+    nc = _norm(raw_cand_album)
+
+    best = 0.0
+    for q_a in norm_artists:
+        if not q_a:
+            continue
+        if q_a == na or q_a in cand_parts:
+            best = max(best, 4.0)
+        elif (na and (q_a in na or na in q_a)):
+            best = max(best, 2.6)
+        elif nc and (q_a in nc or nc in q_a):
+            # YouTube show/compilation channels (e.g. 'ANH TRAI "SAY HI" - Topic') match Album/Collection name!
+            best = max(best, 3.2)
+    return (best > 0.0), best
+
+
 def _score_candidate(
     item: dict,
     norm_title: str,
-    norm_artist: str,
+    norm_artist: str | list[str],
     duration_sec: int,
+    strict_artist: bool = False,
 ) -> float:
     raw_t = str(item.get("trackName") or "")
     raw_a = str(item.get("artistName") or "")
     raw_album = str(item.get("collectionName") or "")
     cand_t_clean, cand_a_clean = extract_featured_artists(raw_t, raw_a)
     nt = _norm(cand_t_clean)
-    na = _norm(cand_a_clean)
-    nc = _norm(raw_album)
     if not nt:
         return -1.0
 
@@ -169,15 +214,18 @@ def _score_candidate(
     else:
         return -1.0
 
-    if norm_artist:
-        if na == norm_artist:
-            score += 4.0
-        elif norm_artist in na or na in norm_artist:
-            score += 2.6
-        elif nc and (norm_artist in nc or nc in norm_artist):
-            # YouTube show/compilation channels (e.g. 'ANH TRAI "SAY HI" - Topic') match Album/Collection name!
-            score += 3.2
+    if isinstance(norm_artist, str):
+        norm_artists = [norm_artist] if norm_artist else []
+    else:
+        norm_artists = [a for a in norm_artist if a]
+
+    if norm_artists:
+        matched, bonus = _artist_matches(norm_artists, cand_a_clean, raw_album)
+        if matched:
+            score += bonus
         else:
+            if strict_artist:
+                return -1.0
             # Nếu tên ca sĩ lệch hẳn mà tên bài khớp tuyệt đối (ví dụ kênh YT tổng hợp/re-up) & độ dài gần sát -> vẫn chấp nhận
             if nt == norm_title and (duration_sec <= 0 or delta_dur <= 6.0):
                 score += 0.4
@@ -224,10 +272,11 @@ def lookup_itunes_metadata(
     artist: str = "",
     duration_sec: int = 0,
     countries: tuple[str, ...] = ("VN", "US"),
+    strict_artist: bool = False,
 ) -> dict | None:
-    """Tìm metadata chuẩn từ iTunes Search API. Trả về None nếu không tìm thấy bản khớp tin cậy."""
+    """Tìm metadata chuẩn từ Spotify -> iTunes -> Deezer. Trả về None nếu không tìm thấy bản khớp tin cậy."""
     clean_t, clean_a = clean_song_title_pro(title, artist)
-    if clean_a.lower() == "youtube":
+    if clean_a.lower() in ("youtube", "various artists", "karaoke", "unknown"):
         clean_a = ""
     if not clean_t:
         return None
@@ -239,7 +288,8 @@ def lookup_itunes_metadata(
         terms.append(term_title_only)
 
     norm_t = _norm(clean_t)
-    norm_a = _norm(clean_a.split(",")[0].split("&")[0])
+    norm_artists = [_norm(p) for p in re.split(r"[,&/;]|(?:\b(?:feat\.?|ft\.?|x)\b)", clean_a, flags=re.I)]
+    norm_artists = [a for a in norm_artists if a]
 
     best_item = None
     best_score = -1.0
@@ -248,7 +298,7 @@ def lookup_itunes_metadata(
     if os.environ.get("SPOTIFY_CLIENT_ID", "").strip() and os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip():
         for term in terms:
             for item in _search_spotify(term, limit=10):
-                sc = _score_candidate(item, norm_t, norm_a, int(duration_sec or 0))
+                sc = _score_candidate(item, norm_t, norm_artists, int(duration_sec or 0), strict_artist=strict_artist)
                 if sc > best_score:
                     best_score = sc
                     best_item = item
@@ -263,7 +313,7 @@ def lookup_itunes_metadata(
                 for item in hits:
                     if not isinstance(item, dict) or item.get("wrapperType") != "track":
                         continue
-                    sc = _score_candidate(item, norm_t, norm_a, int(duration_sec or 0))
+                    sc = _score_candidate(item, norm_t, norm_artists, int(duration_sec or 0), strict_artist=strict_artist)
                     if sc > best_score:
                         best_score = sc
                         best_item = item
@@ -276,7 +326,7 @@ def lookup_itunes_metadata(
         # Fallback sang Deezer API (miễn phí, không bị chặn 403 bởi rate-limit của Apple iTunes)
         for term in terms:
             for item in _search_deezer(term, limit=10):
-                sc = _score_candidate(item, norm_t, norm_a, int(duration_sec or 0))
+                sc = _score_candidate(item, norm_t, norm_artists, int(duration_sec or 0), strict_artist=strict_artist)
                 if sc > best_score:
                     best_score = sc
                     best_item = item

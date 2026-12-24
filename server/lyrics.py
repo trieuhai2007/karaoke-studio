@@ -636,7 +636,7 @@ def fetch_binilyrics(track_name: str, artist_name: str, duration: int) -> tuple[
 
 
 def fetch_lrcred(track_name: str, artist_name: str, duration: int) -> tuple[str, bool]:
-    """Lấy lời từ lrc.red — giữ nguyên TTML Word-by-Word gốc (có đủ begin & end từng chữ)."""
+    """Lấy lời từ lrc.red — hỗ trợ TTML, YAML/YML (word-by-word & line-by-line) và LRC."""
     headers = {"User-Agent": "PersonalKaraokeLocal/1.0 (https://localhost; contact@localhost)"}
     try:
         queries: list[str] = []
@@ -644,37 +644,61 @@ def fetch_lrcred(track_name: str, artist_name: str, duration: int) -> tuple[str,
             q = f"{track_name} {a_var}".strip()
             if q and q not in queries:
                 queries.append(q)
+        title_only = (track_name or "").strip()
+        if title_only and title_only not in queries:
+            queries.append(title_only)
 
-        hits = []
+        seen_isrcs: set[str] = set()
+        fallback_lrc = ""
         for q in queries:
             resp = requests.get("https://lrc.red/search.json", params={"q": q}, headers=headers, timeout=5)
-            if resp.status_code == 200:
-                hits = resp.json().get("hits") or []
-                if hits:
-                    break
-        if not hits:
-            return "", False
-
-        if duration > 0:
-            hits.sort(key=lambda x: abs((x.get("duration") or 0) - duration))
-
-        fallback_lrc = ""
-        for hit in hits[:2]:
-            isrc = hit.get("isrc")
-            if not isrc:
+            if resp.status_code != 200:
                 continue
-            ttml_resp = requests.get(f"https://lrc.red/s/{isrc}.ttml", headers=headers, timeout=5)
-            if ttml_resp.status_code == 200 and ttml_resp.text.strip():
-                raw_ttml = ttml_resp.text.strip()
-                if ttml_has_word_spans(raw_ttml):
-                    logger.info("[Lyrics] Tìm thấy Word-by-Word TTML gốc từ lrc.red")
-                    return raw_ttml, True
+            hits = resp.json().get("hits") or []
+            if not hits:
+                continue
+
+            if duration > 0:
+                hits.sort(key=lambda x: abs((x.get("duration") or 0) - duration))
+
+            for hit in hits[:3]:
+                isrc = str(hit.get("isrc") or "").strip()
+                if not isrc or isrc in seen_isrcs:
+                    continue
+                seen_isrcs.add(isrc)
+
+                # 1) TTML (Word-by-Word ưu tiên cao nhất)
+                ttml_resp = requests.get(f"https://lrc.red/s/{isrc}.ttml", headers=headers, timeout=5)
+                if ttml_resp.status_code == 200 and ttml_resp.text.strip():
+                    raw_ttml = ttml_resp.text.strip()
+                    if ttml_has_word_spans(raw_ttml):
+                        logger.info("[Lyrics] Tìm thấy Word-by-Word TTML gốc từ lrc.red")
+                        return raw_ttml, True
+                    if not fallback_lrc:
+                        fallback_lrc = raw_ttml
+
+                # 2) YAML / YML (chuyển sang AMLL TTML bằng yaml_lyrics_to_ttml)
+                for yext in ("yaml", "yml"):
+                    y_resp = requests.get(f"https://lrc.red/s/{isrc}.{yext}", headers=headers, timeout=5)
+                    if y_resp.status_code == 200 and y_resp.text.strip():
+                        conv = yaml_lyrics_to_ttml(y_resp.text)
+                        if conv:
+                            if ttml_has_word_spans(conv):
+                                logger.info("[Lyrics] Tìm thấy Word-by-Word YAML (.%s) từ lrc.red", yext)
+                                return conv, True
+                            if not fallback_lrc:
+                                fallback_lrc = conv
+                            break
+
+                # 3) LRC line-by-line fallback
                 if not fallback_lrc:
-                    fallback_lrc = raw_ttml
-            if not fallback_lrc:
-                lrc_resp = requests.get(f"https://lrc.red/s/{isrc}.lrc", headers=headers, timeout=5)
-                if lrc_resp.status_code == 200 and lrc_resp.text.strip():
-                    fallback_lrc = lrc_resp.text.strip()
+                    lrc_resp = requests.get(f"https://lrc.red/s/{isrc}.lrc", headers=headers, timeout=5)
+                    if lrc_resp.status_code == 200 and lrc_resp.text.strip():
+                        fallback_lrc = lrc_resp.text.strip()
+
+            if fallback_lrc and len(seen_isrcs) >= 2:
+                break
+
         if fallback_lrc:
             logger.info("[Lyrics] Tìm thấy Line-by-Line từ lrc.red")
             return fallback_lrc, False
@@ -1170,24 +1194,66 @@ def fetch_netease(track_name: str, artist_name: str, duration: int) -> tuple[str
 
 
 def fetch_lrclib_only(track_name: str, artist_name: str, duration: int) -> tuple[str, bool]:
-    """Tìm lời đồng bộ theo dòng từ LRCLIB API. Trả về (lyrics, is_word_synced)."""
+    """Tìm lời đồng bộ theo dòng từ LRCLIB API (structured -> q -> title-only có lọc ca sĩ & duration)."""
+    headers = {"User-Agent": "PersonalKaraokeLocal/1.0"}
+    norm_t = _netease_norm(track_name)
+    artist_variants = _clean_artist_variants(artist_name)
+    norm_artists = [_netease_norm(a) for a in artist_variants if _netease_norm(a)]
+
+    def _matches_row(row: dict, require_artist: bool) -> bool:
+        if not row.get("syncedLyrics"):
+            return False
+        rt = _netease_norm(str(row.get("trackName") or row.get("name") or ""))
+        if norm_t and rt and (rt != norm_t and norm_t not in rt and rt not in norm_t):
+            return False
+        if require_artist and norm_artists:
+            ra = _netease_norm(str(row.get("artistName") or ""))
+            if not ra or not any(na == ra or na in ra or ra in na for na in norm_artists):
+                return False
+        rd = int(row.get("duration") or 0)
+        if duration > 0 and rd > 0 and abs(rd - duration) > 12:
+            return False
+        return True
+
+    def _query_lrclib(params: dict) -> list[dict]:
+        try:
+            resp = requests.get("https://lrclib.net/api/search", params=params, headers=headers, timeout=8)
+            if resp.status_code != 200:
+                return []
+            data = resp.json()
+            return data if isinstance(data, list) else []
+        except Exception as exc:
+            logger.debug("[LRCLIB query %s] %s", params, exc)
+            return []
+
     try:
-        clean_a = _clean_artist_variants(artist_name)[0]
-        query = f"{track_name} {clean_a}".strip()
-        resp = requests.get(
-            "https://lrclib.net/api/search",
-            params={"q": query},
-            headers={"User-Agent": "PersonalKaraokeLocal/1.0"},
-            timeout=10,
-        )
-        if resp.status_code != 200:
-            return "", False
+        param_attempts: list[tuple[dict, bool]] = []
+        for a_var in artist_variants[:2]:
+            if track_name and a_var:
+                param_attempts.append(({"track_name": track_name, "artist_name": a_var}, False))
+                param_attempts.append(({"q": f"{track_name} {a_var}".strip()}, False))
+        if track_name:
+            # Title-only fallback: bắt buộc khớp ca sĩ (nếu có) + duration sát để không lấy nhầm bài
+            param_attempts.append(({"q": track_name.strip()}, bool(norm_artists)))
 
-        results = resp.json()
-        if not results:
-            return "", False
+        seen_ids: set[object] = set()
+        synced_candidates: list[dict] = []
+        for params, req_artist in param_attempts:
+            rows = _query_lrclib(params)
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                rid = row.get("id")
+                if rid is not None and rid in seen_ids:
+                    continue
+                if not _matches_row(row, require_artist=req_artist):
+                    continue
+                if rid is not None:
+                    seen_ids.add(rid)
+                synced_candidates.append(row)
+            if synced_candidates:
+                break
 
-        synced_candidates = [r for r in results if r.get("syncedLyrics")]
         if not synced_candidates:
             return "", False
 
@@ -1314,8 +1380,8 @@ def fetch_lyrics_with_meta(
         ("BetterLyrics", lambda: fetch_betterlyrics(clean_track, clean_artist, duration, album=album, video_id=video_id)),
         ("BetterLyrics Potato", lambda: fetch_betterlyrics_potato(clean_track, clean_artist, duration)),
         ("NetEase", lambda: fetch_netease(clean_track, clean_artist, duration)),
-        ("LRCLIB", lambda: fetch_lrclib_only(clean_track, clean_artist, duration)),
         ("lrc.red", lambda: fetch_lrcred(clean_track, clean_artist, duration)),
+        ("LRCLIB", lambda: fetch_lrclib_only(clean_track, clean_artist, duration)),
         ("BiniLyrics", lambda: fetch_binilyrics(clean_track, clean_artist, duration)),
     ):
         if name.lower() not in excluded:

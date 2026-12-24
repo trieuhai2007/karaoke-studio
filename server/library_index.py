@@ -53,6 +53,7 @@ def _build_entry(song_dir: Path, meta_file: Path) -> tuple[dict, str, str] | Non
         "approved": is_approved,
         "pitch": int(data.get("pitch") or 0),
         "karaoke_mode": data.get("karaoke_mode") or "",
+        "updated_at": float(data.get("updated_at") or 0.0),
         "category": detect_song_category(
             title, artist, lrc_sample=lrc_raw, saved_category=str(data.get("category") or "")
         ),

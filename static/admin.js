@@ -92,6 +92,7 @@ function renderStats() {
   setVal("kpi-line-only", st.line_only || 0);
   setVal("kpi-duplicates", st.duplicates || 0);
   setVal("kpi-messy", st.messy_titles || 0);
+  setVal("kpi-bad-art", st.bad_artwork || 0);
   setVal("kpi-jp-rom", st.jp_no_official_romaji || 0);
   setVal("kpi-approved", st.approved || 0);
 
@@ -152,6 +153,7 @@ function getFilteredSongs() {
     if (activeIssue === "line_only" && s.lyrics_type !== "line") return false;
     if (activeIssue === "duplicates" && !s.duplicate_group) return false;
     if (activeIssue === "messy_title" && !s.messy_title) return false;
+    if (activeIssue === "bad_artwork" && s.artwork_status === "ok") return false;
     if (activeIssue === "missing_audio" && !s.missing_audio) return false;
     if (activeIssue === "has_rap" && !(s.rap_count > 0)) return false;
     if (activeIssue === "official_inst" && s.karaoke_mode !== "official_inst") return false;
@@ -233,9 +235,20 @@ function renderTable() {
 
     const rapTag = s.rap_count > 0 ? `<span class="tag rap">🔥 ${s.rap_count}</span>` : "";
 
+    const artBadge = s.artwork_status === "missing"
+      ? `<span class="tag none" title="Thiếu ảnh bìa hoặc ảnh lỗi">🖼️ Thiếu bìa</span>`
+      : s.artwork_status === "wide"
+        ? `<span class="tag messy" title="Ảnh bìa đang không vuông (${escapeHtml(s.artwork_size || "16:9")})">🖼️ ${escapeHtml(s.artwork_size || "16:9")}</span>`
+        : s.artwork_status === "low_res"
+          ? `<span class="tag line" title="Ảnh bìa độ phân giải thấp (${escapeHtml(s.artwork_size || "")})">🖼️ Mờ</span>`
+          : "";
+    const thumbVer = Math.floor(Number(s.updated_at) || 0);
+    const thumbSrc = `/api/thumb/${vid}${thumbVer > 0 ? `?v=${thumbVer}` : ""}`;
+
     const extraBadges = [
       s.duplicate_group ? `<span class="tag dup">👯 ${escapeHtml(s.duplicate_group)} (${s.duplicate_count})</span>` : "",
       s.messy_title ? `<span class="tag messy">🏷️ Tên rác</span>` : "",
+      artBadge,
     ].filter(Boolean).join(" ");
 
     const statusBtn = s.approved
@@ -250,7 +263,7 @@ function renderTable() {
         <td>
           <div class="song-cell">
             <button type="button" class="thumb-btn" onclick="startPreviewSong('${vid}')" title="Nghe thử ngay">
-              <img src="/api/thumb/${vid}" loading="lazy" alt="" onerror="this.style.opacity=0.2" />
+              <img src="${thumbSrc}" loading="lazy" alt="" onerror="this.style.opacity=0.2" />
               <span class="thumb-play">${isPlay ? "🔊" : "▶"}</span>
             </button>
             <div class="meta-stack">
@@ -504,16 +517,17 @@ async function runBatchItunesMeta() {
   if (!vids.length) return;
   const total = vids.length;
   const CHUNK_SIZE = 50;
-  if (!confirm(`Tìm và áp dụng tên bài, ca sĩ, album & năm chuẩn từ iTunes cho ${total} bài đã chọn? (Tự chia từng lô ${CHUNK_SIZE} bài để không timeout)`)) return;
+  if (!confirm(`Tìm và áp dụng tên bài, ca sĩ, album, năm & ảnh bìa vuông chuẩn (Spotify → iTunes → Deezer) cho ${total} bài đã chọn? (Tự chia từng lô ${CHUNK_SIZE} bài để không timeout)`)) return;
   const btn = document.getElementById("btn-batch-itunes");
   let doneCount = 0;
   let updatedTotal = 0;
+  let artTotal = 0;
   let failedChunks = 0;
   try {
     if (btn) btn.disabled = true;
     for (let i = 0; i < total; i += CHUNK_SIZE) {
       const chunk = vids.slice(i, i + CHUNK_SIZE);
-      if (btn) btn.textContent = `⏳ iTunes (${doneCount}/${total})...`;
+      if (btn) btn.textContent = `⏳ Meta+Bìa (${doneCount}/${total})...`;
       try {
         const res = await fetch("/api/admin/batch-itunes-meta", {
           method: "POST",
@@ -521,19 +535,60 @@ async function runBatchItunesMeta() {
           body: JSON.stringify({ video_ids: chunk }),
         });
         const d = await res.json();
-        if (!res.ok) throw new Error(d.detail || "Lỗi tra cứu iTunes hàng loạt.");
+        if (!res.ok) throw new Error(d.detail || "Lỗi tra cứu metadata hàng loạt.");
         updatedTotal += Number(d.updated) || 0;
+        artTotal += Number(d.artwork_updated) || 0;
       } catch (chunkErr) {
         failedChunks += 1;
-        console.warn("[Batch iTunes chunk error]", chunkErr);
+        console.warn("[Batch meta chunk error]", chunkErr);
       }
       doneCount += chunk.length;
     }
     const tail = failedChunks ? ` (${failedChunks} lô lỗi)` : "";
-    showToast(`🍎 Đã cập nhật metadata chuẩn cho ${updatedTotal} / ${total} bài${tail}!`);
+    showToast(`🍎 Đã cập nhật ${updatedTotal}/${total} bài (${artTotal} ảnh bìa vuông mới)${tail}!`);
     await loadAdminLibrary();
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "🍎 Chuẩn hoá iTunes"; }
+    if (btn) { btn.disabled = false; btn.textContent = "🍎 Chuẩn hoá Meta + Bìa"; }
+  }
+}
+
+async function runBatchUpdateArtwork() {
+  const vids = Array.from(selectedIds);
+  if (!vids.length) return;
+  const total = vids.length;
+  const CHUNK_SIZE = 40;
+  if (!confirm(`Cập nhật CHỈ ảnh bìa vuông 1:1 (Spotify → iTunes → Deezer, nếu không có sẽ cắt vuông ảnh hiện tại) cho ${total} bài đã chọn?\n\nTên bài & ca sĩ đã sửa tay sẽ được giữ nguyên.`)) return;
+  const btn = document.getElementById("btn-batch-artwork");
+  let doneCount = 0;
+  let storeTotal = 0;
+  let cropTotal = 0;
+  let failedChunks = 0;
+  try {
+    if (btn) btn.disabled = true;
+    for (let i = 0; i < total; i += CHUNK_SIZE) {
+      const chunk = vids.slice(i, i + CHUNK_SIZE);
+      if (btn) btn.textContent = `⏳ Bìa (${doneCount}/${total})...`;
+      try {
+        const res = await fetch("/api/admin/batch-update-artwork", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ video_ids: chunk, mode: "store_then_crop" }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || "Lỗi cập nhật ảnh bìa hàng loạt.");
+        storeTotal += Number(d.store_updated) || 0;
+        cropTotal += Number(d.cropped_updated) || 0;
+      } catch (chunkErr) {
+        failedChunks += 1;
+        console.warn("[Batch artwork chunk error]", chunkErr);
+      }
+      doneCount += chunk.length;
+    }
+    const tail = failedChunks ? ` (${failedChunks} lô lỗi)` : "";
+    showToast(`🖼️ Đã cập nhật bìa: ${storeTotal} từ Store + ${cropTotal} cắt vuông / ${total} bài${tail}!`);
+    await loadAdminLibrary();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🖼️ Cập nhật bìa"; }
   }
 }
 
@@ -718,7 +773,8 @@ async function startPreviewSong(vid) {
 
     const dock = document.getElementById("preview-dock");
     dock.classList.remove("hidden");
-    document.getElementById("dock-thumb").src = `/api/thumb/${encodeURIComponent(vid)}`;
+    const dVer = Math.floor(Number(data.updated_at) || 0);
+    document.getElementById("dock-thumb").src = data.thumbnail || `/api/thumb/${encodeURIComponent(vid)}${dVer > 0 ? `?v=${dVer}` : ""}`;
     document.getElementById("dock-title").textContent = data.title || vid;
     document.getElementById("dock-sub").textContent = `${data.artist || "YouTube"} • ${data.karaoke_mode || "backing"} • ${previewLines.length ? previewLines.length + " câu lời" : "Chưa có lời"}`;
     document.getElementById("dock-lyric").textContent = previewLines.length ? `♪ ${previewLines[0].text}` : "⚠️ Bài này chưa có lời";

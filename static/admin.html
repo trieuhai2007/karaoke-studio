@@ -49,6 +49,10 @@
         <span class="kpi-label">🏷️ Tên rác / MV</span>
         <span class="kpi-val warn" id="kpi-messy">—</span>
       </button>
+      <button class="kpi-card" data-issue="bad_artwork" onclick="setIssueFilter('bad_artwork')">
+        <span class="kpi-label">🖼️ Bìa lỗi / 16:9</span>
+        <span class="kpi-val warn" id="kpi-bad-art">—</span>
+      </button>
       <button class="kpi-card" data-issue="jp_romaji" onclick="setIssueFilter('jp_romaji')">
         <span class="kpi-label">🇯🇵 Thiếu Romaji chuẩn</span>
         <span class="kpi-val sky" id="kpi-jp-rom">—</span>
@@ -112,7 +116,8 @@
         <button type="button" onclick="runBatchUpdate('swap_title_artist')" title="Đảo Tên bài ↔ Ca sĩ cho các bài bị ngược">⇄ Đảo Tên/Ca sĩ</button>
         <button type="button" class="amber" onclick="runBatchUpdate('clean_titles')" title="Tự gỡ rác [Official MV], -MUSiC CLiP, YouTube, Topic...">✨ Dọn tên rác</button>
         <button type="button" id="btn-batch-lyrics" onclick="runBatchRefetchLyrics()" title="Tìm lại lời online cho tối đa 40 bài/lượt">🔍 Tìm lại lời</button>
-        <button type="button" id="btn-batch-itunes" onclick="runBatchItunesMeta()" title="Tìm và áp dụng tên bài, ca sĩ, album & năm chuẩn từ iTunes cho toàn bộ bài đã chọn (tự chia lô 50 bài)">🍎 Chuẩn hoá iTunes</button>
+        <button type="button" id="btn-batch-itunes" onclick="runBatchItunesMeta()" title="Tìm và áp dụng tên bài, ca sĩ, album, năm & ảnh bìa vuông chuẩn từ Spotify/iTunes/Deezer (tự chia lô 50 bài)">🍎 Chuẩn hoá Meta + Bìa</button>
+        <button type="button" id="btn-batch-artwork" onclick="runBatchUpdateArtwork()" title="Chỉ cập nhật ảnh bìa vuông 1:1 (Spotify → iTunes → Deezer → cắt vuông) mà không ghi đè tên/ca sĩ đã sửa">🖼️ Cập nhật bìa</button>
         <button type="button" id="btn-batch-romaji" onclick="runBatchRomanize()" title="Lấy Romaji chính chủ (Lyrical Nonsense -> MeCab) cho các bài Nhật">🌐 Lấy Romaji</button>
         <button type="button" onclick="runBatchRequeueKaggle()" title="Đẩy lại vào hàng chờ Kaggle GPU để tách lại beat">🔥 Đẩy Kaggle</button>
         <button type="button" class="danger" onclick="openBatchDeleteModal()">🗑️ Xóa hàng loạt</button>
@@ -225,6 +230,6 @@
   <div id="toast" class="toast"></div>
   <audio id="dock-audio-inst" preload="auto"></audio>
   <audio id="dock-audio-voc" preload="auto"></audio>
-  <script src="/static/admin.js?v=20261213a"></script>
+  <script src="/static/admin.js?v=20261225a"></script>
 </body>
 </html>

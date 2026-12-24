@@ -23,14 +23,230 @@ from server.separator import run_separation
 
 logger = logging.getLogger(__name__)
 
-def ensure_song_thumbnail(video_id: str, song_dir: Path, thumb_url: str = "") -> Path | None:
-    """Đảm bảo ảnh bìa thumb.jpg nằm ngay trong thư mục bài hát (ưu tiên chuyển từ _thumbs nếu có)."""
+def _read_image_size_fast(path: Path) -> tuple[int, int] | None:
+    """Đọc nhanh (width, height) từ header JPEG/PNG/WEBP mà không giải mã toàn bộ ảnh."""
+    try:
+        with path.open("rb") as f:
+            data = f.read(65536)
+    except OSError:
+        return None
+    n = len(data)
+    if n < 24:
+        return None
+
+    # PNG: signature + IHDR width/height
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        w = int.from_bytes(data[16:20], "big")
+        h = int.from_bytes(data[20:24], "big")
+        return (w, h) if w > 0 and h > 0 else None
+
+    # GIF
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        w = int.from_bytes(data[6:8], "little")
+        h = int.from_bytes(data[8:10], "little")
+        return (w, h) if w > 0 and h > 0 else None
+
+    # WEBP (RIFF....WEBP)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and n >= 30:
+        chunk = data[12:16]
+        if chunk == b"VP8X":
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8L" and n >= 25:
+            bits = int.from_bytes(data[21:25], "little")
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8 " and n >= 30 and data[23:26] == b"\x9d\x01\x2a":
+            w = int.from_bytes(data[26:28], "little") & 0x3FFF
+            h = int.from_bytes(data[28:30], "little") & 0x3FFF
+            return (w, h) if w > 0 and h > 0 else None
+
+    # JPEG: walk markers until SOFn
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = data[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                continue
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if i + 7 <= n:
+                    h = int.from_bytes(data[i + 3:i + 5], "big")
+                    w = int.from_bytes(data[i + 5:i + 7], "big")
+                    return (w, h) if w > 0 and h > 0 else None
+                return None
+            if i + 2 > n:
+                break
+            seg_len = int.from_bytes(data[i:i + 2], "big")
+            if seg_len < 2:
+                break
+            i += seg_len
+        return None
+
+    # Fallback Pillow if available
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return None
+
+
+def inspect_song_artwork(song_dir: Path) -> dict:
+    """Kiểm tra nhanh tình trạng ảnh bìa thumb.jpg: ok (vuông >= 300px), wide (không vuông), low_res, missing."""
+    thumb = song_dir / "thumb.jpg"
+    if not thumb.exists():
+        return {"status": "missing", "width": 0, "height": 0, "size_bytes": 0}
+    try:
+        sz = thumb.stat().st_size
+    except OSError:
+        return {"status": "missing", "width": 0, "height": 0, "size_bytes": 0}
+    if sz < 1000:
+        return {"status": "missing", "width": 0, "height": 0, "size_bytes": sz}
+
+    dims = _read_image_size_fast(thumb)
+    if not dims:
+        return {"status": "missing", "width": 0, "height": 0, "size_bytes": sz}
+    w, h = dims
+    ratio = (w / h) if h > 0 else 0.0
+    if 0.90 <= ratio <= 1.12:
+        status = "ok" if min(w, h) >= 300 else "low_res"
+    else:
+        status = "wide"
+    return {"status": status, "width": w, "height": h, "size_bytes": sz}
+
+
+def save_artwork_bytes(song_dir: Path, raw_bytes: bytes, square_size: int = 600) -> dict | None:
+    """Chuyển mọi định dạng ảnh (JPG/PNG/WEBP/GIF) sang JPEG vuông 1:1 sạch, ghi nguyên tử vào thumb.jpg."""
+    if not song_dir.exists() or not raw_bytes or len(raw_bytes) < 1000:
+        return None
+    head = raw_bytes[:64].lstrip().lower()
+    if head.startswith((b"<!doctype", b"<html", b"{", b"[", b"<?xml")):
+        return None
+
+    dst = song_dir / "thumb.jpg"
+    tmp_out = song_dir / f".thumb_{uuid.uuid4().hex[:8]}.jpg.tmp"
+    cropped = False
+    target = max(128, min(int(square_size or 600), 1200))
+
+    # 1) Ưu tiên Pillow nếu có (nhanh, sắc nét, xử lý EXIF rotate)
+    try:
+        import io
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode in ("RGBA", "LA", "P"):
+                bg = Image.new("RGB", im.size, (18, 18, 24))
+                rgba = im.convert("RGBA")
+                bg.paste(rgba, mask=rgba.split()[-1])
+                im = bg
+            elif im.mode != "RGB":
+                im = im.convert("RGB")
+            w, h = im.size
+            if w < 100 or h < 100:
+                return None
+            ratio = w / h if h else 1.0
+            if ratio < 0.92 or ratio > 1.08:
+                side = min(w, h)
+                left = (w - side) // 2
+                top = (h - side) // 2
+                im = im.crop((left, top, left + side, top + side))
+                cropped = True
+            side_now = min(im.size)
+            if side_now > target or im.size[0] != im.size[1]:
+                out_dim = min(side_now, target)
+                im = im.resize((out_dim, out_dim), Image.Resampling.LANCZOS)
+            im.save(tmp_out, format="JPEG", quality=88, optimize=True)
+        if tmp_out.exists() and tmp_out.stat().st_size > 1000:
+            tmp_out.replace(dst)
+            dims = _read_image_size_fast(dst) or (target, target)
+            return {"width": dims[0], "height": dims[1], "bytes": dst.stat().st_size, "cropped": cropped}
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.debug("Pillow artwork conversion failed for %s: %s", song_dir.name, exc)
+    finally:
+        if tmp_out.exists() and tmp_out != dst:
+            tmp_out.unlink(missing_ok=True)
+
+    # 2) Fallback ffmpeg (luôn có sẵn trên Render Cloud / macOS không cài Pillow)
+    tmp_in = song_dir / f".thumb_in_{uuid.uuid4().hex[:8]}"
+    try:
+        tmp_in.write_bytes(raw_bytes)
+        vf = (
+            f"crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'(ih-min(iw,ih))/2',"
+            f"scale='min({target},iw)':'min({target},ih)'"
+        )
+        res = subprocess.run(
+            ["ffmpeg", "-y", "-i", str(tmp_in), "-frames:v", "1", "-vf", vf, "-q:v", "3", str(tmp_out)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        if res.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 1000:
+            tmp_out.replace(dst)
+            dims = _read_image_size_fast(dst) or (0, 0)
+            return {"width": dims[0], "height": dims[1], "bytes": dst.stat().st_size, "cropped": True}
+    except Exception as exc:
+        logger.debug("ffmpeg artwork conversion failed for %s: %s", song_dir.name, exc)
+    finally:
+        tmp_in.unlink(missing_ok=True)
+        tmp_out.unlink(missing_ok=True)
+    return None
+
+
+def save_artwork_from_url(
+    song_dir: Path,
+    url: str,
+    square_size: int = 600,
+    timeout: float = 8.0,
+) -> dict | None:
+    """Tải ảnh bìa từ URL (Spotify / iTunes / Deezer / YT) và lưu thành JPEG vuông 1:1."""
+    clean_url = (url or "").strip()
+    if not clean_url.startswith(("http://", "https://")):
+        return None
+    try:
+        r = requests.get(
+            clean_url,
+            timeout=timeout,
+            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
+        )
+        if r.status_code != 200:
+            return None
+        ctype = (r.headers.get("content-type") or "").lower()
+        if ctype and not (ctype.startswith("image/") or "octet-stream" in ctype):
+            return None
+        if len(r.content) < 1000 or len(r.content) > 12 * 1024 * 1024:
+            return None
+        return save_artwork_bytes(song_dir, r.content, square_size=square_size)
+    except Exception as exc:
+        logger.debug("download artwork failed %s: %s", clean_url, exc)
+        return None
+
+
+def ensure_song_thumbnail(
+    video_id: str,
+    song_dir: Path,
+    thumb_url: str = "",
+    force: bool = False,
+) -> Path | None:
+    """Đảm bảo ảnh bìa thumb.jpg vuông 1:1 sạch nằm ngay trong thư mục bài hát."""
     if not song_dir.exists():
         return None
     song_thumb = song_dir / "thumb.jpg"
     shared_thumb = THUMBS_DIR / f"{video_id}.jpg"
 
-    if song_thumb.exists() and song_thumb.stat().st_size > 1000:
+    if not force and song_thumb.exists() and song_thumb.stat().st_size > 1000:
         # Dọn bản trùng ở _thumbs nếu đã nằm gọn trong thư mục bài hát
         if shared_thumb.exists():
             try:
@@ -39,8 +255,12 @@ def ensure_song_thumbnail(video_id: str, song_dir: Path, thumb_url: str = "") ->
                 pass
         return song_thumb
 
-    if shared_thumb.exists() and shared_thumb.stat().st_size > 1000:
+    if not force and shared_thumb.exists() and shared_thumb.stat().st_size > 1000:
         try:
+            raw = shared_thumb.read_bytes()
+            if save_artwork_bytes(song_dir, raw):
+                shared_thumb.unlink(missing_ok=True)
+                return song_thumb
             shutil.move(str(shared_thumb), str(song_thumb))
             return song_thumb
         except Exception:
@@ -51,22 +271,16 @@ def ensure_song_thumbnail(video_id: str, song_dir: Path, thumb_url: str = "") ->
                 pass
 
     candidates: list[str] = []
-    if thumb_url and thumb_url.startswith("http") and ".webp" not in thumb_url.lower():
+    if thumb_url and thumb_url.startswith(("http://", "https://")):
         candidates.append(thumb_url)
     candidates.extend([
         f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg",
         f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
     ])
     for url in candidates:
-        try:
-            r = requests.get(url, timeout=5)
-            ctype = (r.headers.get("content-type") or "").lower()
-            if r.status_code == 200 and len(r.content) > 1000 and "webp" not in ctype:
-                song_thumb.write_bytes(r.content)
-                return song_thumb
-        except Exception:
-            continue
-    return None
+        if save_artwork_from_url(song_dir, url, square_size=600, timeout=6.0):
+            return song_thumb
+    return song_thumb if (song_thumb.exists() and song_thumb.stat().st_size > 1000) else None
 
 
 def get_cache_size_bytes() -> int:
@@ -304,6 +518,8 @@ def enrich_meta_urls(song_dir: Path, data: dict) -> dict:
         data["original_url"] = _with_ver(str(data["original_url"]))
     else:
         data["original_url"] = ""
+
+    data["thumbnail"] = f"/api/thumb/{vid}{qs}"
     return data
 
 

@@ -1738,7 +1738,8 @@ function loadSong(data, fromAutoplay = false) {
   window.syncNowPlayingFavBtn?.();
   document.getElementById("np-artist").textContent = data.artist || "YouTube";
 
-  const thumbUrl = `/api/thumb/${data.video_id}`;
+  const thumbVer = Math.floor(Number(data.updated_at) || 0);
+  const thumbUrl = data.thumbnail || `/api/thumb/${data.video_id}${thumbVer > 0 ? `?v=${thumbVer}` : ""}`;
   const npThumb = document.getElementById("np-thumb");
   npThumb.src = thumbUrl;
   npThumb.classList.add("visible");
@@ -3658,10 +3659,24 @@ async function fetchAndApplyItunesMeta() {
     const npArtist = document.getElementById("np-artist");
     if (npTitle) npTitle.textContent = currentSong.title || "";
     if (npArtist) npArtist.textContent = currentSong.artist || "";
+    if (applied.artwork_updated) {
+      const ver = Math.floor(Number(currentSong.updated_at) || Date.now() / 1000);
+      const freshThumb = currentSong.thumbnail || `/api/thumb/${encodeURIComponent(currentSong.video_id)}?v=${ver}`;
+      const npThumb = document.getElementById("np-thumb");
+      if (npThumb) {
+        npThumb.src = freshThumb;
+        npThumb.classList.add("visible");
+      }
+      const bgFb = document.getElementById("bg-fallback");
+      if (bgFb) bgFb.style.backgroundImage = `url('${freshThumb}')`;
+      if (typeof applyCoverTint === "function") applyCoverTint(freshThumb);
+      if (bgRender && bgRender.setAlbum) bgRender.setAlbum(freshThumb);
+    }
     if (typeof invalidateLibraryCache === "function") invalidateLibraryCache();
     if (st) {
       st.style.color = "#86efac";
-      st.textContent = `🍎 Đã cập nhật metadata chuẩn: "${m.title}" — ${m.artist}`;
+      const artNote = applied.artwork_updated ? " + ảnh bìa vuông mới" : "";
+      st.textContent = `🍎 Đã cập nhật metadata chuẩn${artNote}: "${m.title}" — ${m.artist}`;
     }
     showToast(`🍎 Đã cập nhật: ${m.title} — ${m.artist}`);
   } catch (e) {

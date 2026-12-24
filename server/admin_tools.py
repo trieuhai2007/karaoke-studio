@@ -254,6 +254,8 @@ def _classify_lyrics(data: dict) -> str:
 
 def scan_admin_library() -> dict:
     """Quét toàn bộ kho nhạc chi tiết cho Trang Quản Trị /admin (PC Only)."""
+    from server.library import inspect_song_artwork
+
     songs: list[dict] = []
     garbage_dirs: list[dict] = []
 
@@ -316,6 +318,8 @@ def scan_admin_library() -> dict:
             rap_sections = data.get("rap_sections") if isinstance(data.get("rap_sections"), list) else []
             messy = bool(_MESSY_TITLE_RE.search(title) or _MESSY_TITLE_RE.search(artist) or len(title) > 58)
             missing_audio = (not has_local_inst) and (not has_inst_url)
+            art_info = inspect_song_artwork(entry)
+            art_size = f"{art_info['width']}x{art_info['height']}" if art_info["width"] and art_info["height"] else ""
 
             songs.append({
                 "video_id": vid,
@@ -340,6 +344,9 @@ def scan_admin_library() -> dict:
                 "offset_ms": int(data.get("offset_ms") or 0),
                 "pitch": int(data.get("pitch") or 0),
                 "messy_title": messy,
+                "artwork_status": art_info["status"],
+                "artwork_size": art_size,
+                "artwork_source": str(data.get("artwork_source") or ""),
                 "size_mb": round(total_bytes / (1024 * 1024), 2),
                 "updated_at": float(data.get("updated_at") or meta_file.stat().st_mtime),
                 "duplicate_group": "",
@@ -376,6 +383,7 @@ def scan_admin_library() -> dict:
         "duplicates": duplicate_song_count,
         "duplicate_groups": dup_idx,
         "messy_titles": sum(1 for s in songs if s["messy_title"]),
+        "bad_artwork": sum(1 for s in songs if s["artwork_status"] != "ok"),
         "missing_audio": sum(1 for s in songs if s["missing_audio"]),
         "jp_no_official_romaji": sum(
             1 for s in songs if s["category"] == "jp" and s["has_lyrics"] and s["roman_source"] not in ("lyrical_nonsense", "manual")
