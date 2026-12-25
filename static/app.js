@@ -279,8 +279,15 @@ const FONT_SIZE_MAP = {
 let _currentFontSizeKey = "md";
 let _lastTvFocusKey = "";
 
+let _lastTvFocusCheckMs = 0;
+
 function _applyTv5LineFocusClasses(force = false) {
   const tvFocus = document.body.classList.contains("lyric-tv-focus");
+  if (!tvFocus && _lastTvFocusKey === "off" && !force) return;
+  const nowMs = performance.now();
+  if (!force && nowMs - _lastTvFocusCheckMs < 110) return;
+  _lastTvFocusCheckMs = nowMs;
+
   const rootEl = lyricPlayer?.getElement ? lyricPlayer.getElement() : amllContainer;
   if (!rootEl) return;
   const wrappers = rootEl.querySelectorAll(".FmKaba_lyricLineWrapper:not(.FmKaba_bottomLineWrapper)");
@@ -977,9 +984,9 @@ function initAMLL() {
     if (window.AMLL.BackgroundRender && Renderer) {
       bgRender = window.AMLL.BackgroundRender.new(Renderer);
       document.getElementById("bg-webgl").appendChild(bgRender.getElement());
-      if (bgRender.setFPS) bgRender.setFPS(30);
-      if (bgRender.setRenderScale) bgRender.setRenderScale(0.5);
-      if (bgRender.setFlowSpeed) bgRender.setFlowSpeed(2);
+      if (bgRender.setFPS) bgRender.setFPS(liteMode ? 30 : 60);
+      if (bgRender.setRenderScale) bgRender.setRenderScale(liteMode ? 0.45 : 0.55);
+      if (bgRender.setFlowSpeed) bgRender.setFlowSpeed(1.8);
     }
   } catch (_) {
     webglEnabled = false;
@@ -987,21 +994,59 @@ function initAMLL() {
   }
 
   let lastTime = performance.now();
+  let _smoothMs = 0;
+  let _lastAudioRaw = -1;
+  let _lastCountdownCheckMs = 0;
+  let _lastPausedSyncMs = -1;
+
   function frame(now) {
-    const delta = now - lastTime;
-    // Ở Chế độ Máy nhẹ (Lite Mode), giới hạn ~30fps để giảm nửa tải vẽ chữ cho máy yếu
-    if (liteMode && delta < 32) {
+    if (document.hidden) {
+      lastTime = now;
       requestAnimationFrame(frame);
       return;
     }
+    const rawDelta = now - lastTime;
+    // Ở Chế độ Máy nhẹ (Lite Mode), giới hạn ~30fps để giảm nửa tải vẽ chữ cho máy yếu
+    if (liteMode && rawDelta < 32) {
+      requestAnimationFrame(frame);
+      return;
+    }
+    // Clamp delta to prevent AMLL spring explosions after tab switch or frame stalls
+    const delta = Math.max(0, Math.min(rawDelta, 40));
     lastTime = now;
+
     if (lyricPlayer) {
-      const ms = Math.max(0, Math.round(audio.currentTime * 1000 + syncOffsetMs));
-      lyricPlayer.setCurrentTime(ms);
+      const rawSec = audio.currentTime || 0;
+      const targetMs = Math.max(0, rawSec * 1000 + syncOffsetMs);
+      if (!audio.paused && !audio.seeking) {
+        // Interpolate between coarse HTMLAudio currentTime ticks for silky 60/120Hz word sweeps
+        const rate = Number.isFinite(audio.playbackRate) ? audio.playbackRate : 1;
+        if (Math.abs(rawSec - _lastAudioRaw) > 0.0005) {
+          _lastAudioRaw = rawSec;
+          _smoothMs = Math.abs(_smoothMs - targetMs) > 45 ? targetMs : _smoothMs + (targetMs - _smoothMs) * 0.35;
+        } else {
+          _smoothMs += delta * rate;
+          if (Math.abs(_smoothMs - targetMs) > 65) _smoothMs = targetMs;
+        }
+        const roundedMs = Math.max(0, Math.round(_smoothMs));
+        lyricPlayer.setCurrentTime(roundedMs);
+        _lastPausedSyncMs = roundedMs;
+      } else {
+        _smoothMs = targetMs;
+        _lastAudioRaw = rawSec;
+        const roundedMs = Math.round(targetMs);
+        if (roundedMs !== _lastPausedSyncMs) {
+          lyricPlayer.setCurrentTime(roundedMs);
+          _lastPausedSyncMs = roundedMs;
+        }
+      }
       lyricPlayer.update(delta);
       _applyTv5LineFocusClasses();
     }
-    updateVocalCountdown();
+    if (now - _lastCountdownCheckMs >= 100) {
+      _lastCountdownCheckMs = now;
+      updateVocalCountdown();
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
