@@ -611,6 +611,50 @@ export default {
 
       // Populate Edge cache with full 200 OK MP3 so subsequent Range seeks hit Edge in ~20ms!
       if (edgeCache && isAudio && request.method === "GET") {
+        // Prewarm companion vocals.mp3 (or original.mp3 fallback) into Edge cache when instrumental.mp3 starts loading
+        if (
+          fname === "instrumental.mp3" &&
+          !isTinyRangeProbe(rangeHeader) &&
+          ctx &&
+          typeof ctx.waitUntil === "function"
+        ) {
+          const companionPrewarmKey = `${url.origin}/__prewarm/${vid}`;
+          if (!warmingMedia.has(companionPrewarmKey)) {
+            warmingMedia.add(companionPrewarmKey);
+            ctx.waitUntil(
+              (async () => {
+                try {
+                  const metaCacheKey = new Request(`${url.origin}/__cache/meta/${vid}`, { method: "GET" });
+                  let meta = null;
+                  const metaHit = await edgeCache.match(metaCacheKey);
+                  if (metaHit) meta = await metaHit.json();
+                  else meta = await adapter.getSongMeta(vid);
+                  if (!meta) return;
+                  const targetFile = meta.vocals_url ? "vocals.mp3" : meta.original_url ? "original.mp3" : "";
+                  if (!targetFile) return;
+                  const compCanonical = `${url.origin}/__cache/media/${vid}/${targetFile}`;
+                  if (warmingMedia.has(compCanonical)) return;
+                  const compKey = new Request(compCanonical, { method: "GET" });
+                  if (await edgeCache.match(compKey)) return;
+                  warmingMedia.add(compCanonical);
+                  try {
+                    const compResp = await adapter.getMediaResponse(vid, targetFile, "");
+                    if (compResp.status === 200) {
+                      const compHdrs = new Headers(compResp.headers);
+                      compHdrs.set("Cache-Control", "public, max-age=86400, s-maxage=86400");
+                      await edgeCache.put(compKey, new Response(compResp.body, { status: 200, headers: compHdrs }));
+                    }
+                  } finally {
+                    warmingMedia.delete(compCanonical);
+                  }
+                } catch (_) {
+                } finally {
+                  warmingMedia.delete(companionPrewarmKey);
+                }
+              })()
+            );
+          }
+        }
         if (upstream.status === 200) {
           const resp = new Response(upstream.body, { status: 200, headers: hdrs });
           const cacheResp = resp.clone();

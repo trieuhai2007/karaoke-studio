@@ -63,7 +63,7 @@ def build_index(cache_dir: Path) -> dict:
             "artist": artist,
             "duration": int(data.get("duration") or 0),
             "has_lyrics": bool(lrc_sample),
-            "has_vocals": (d / "vocals.mp3").is_file(),
+            "has_vocals": (d / "vocals.mp3").is_file() or bool(data.get("vocals_url")),
             "play_count": int(data.get("play_count") or 0),
             "approved": bool(data.get("approved", int(data.get("play_count") or 0) > 0)),
             "pitch": int(data.get("pitch") or 0),

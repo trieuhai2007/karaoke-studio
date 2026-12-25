@@ -667,9 +667,9 @@ function _scheduleVocalPreload(song, guideUrl) {
   _vocalPreloadTimer = null;
   if (!song || !guideUrl || !vocalAudio || liteMode) return;
   const vid = song.video_id;
-  // Chờ 3.5 giây sau khi phát nhạc mới âm thầm đệm trước vocals.mp3:
-  // - Lướt qua bài < 3.5s tốn 0 byte băng thông Render
-  // - Nghe quá 3.5s thì vocal đã đệm sẵn & đồng bộ âm thầm (gain=0) -> bấm Nhắc giọng lên tức thì (0ms)
+  // Chờ 0.8s (Cloud Edge cache) sau khi phát nhạc mới âm thầm đệm trước vocals.mp3:
+  // - Lướt qua bài rất nhanh (<0.8s) vẫn không tốn băng thông
+  // - Kéo vocal / bấm Nhắc giọng gần như tức thì!
   _vocalPreloadTimer = setTimeout(() => {
     _vocalPreloadTimer = null;
     if (!currentSong || currentSong.video_id !== vid) return;
@@ -688,7 +688,54 @@ function _scheduleVocalPreload(song, guideUrl) {
     };
     vocalAudio.addEventListener("loadedmetadata", onMeta, { once: true });
     vocalAudio.load();
-  }, 3500);
+  }, 800);
+}
+
+let _dualStartWaitCleanup = null;
+
+function _cancelDualStartWait() {
+  if (typeof _dualStartWaitCleanup === "function") {
+    try { _dualStartWaitCleanup(); } catch (_) {}
+  }
+  _dualStartWaitCleanup = null;
+}
+
+function _startDualAudioTogether(vid) {
+  _cancelDualStartWait();
+  if (!vocalAudio || !vocalAudio.getAttribute("src")) {
+    audio.play().catch(() => {});
+    return;
+  }
+  if (audio.readyState >= 3 && vocalAudio.readyState >= 3) {
+    audio.play().catch(() => {});
+    vocalAudio.play().catch(() => {});
+    return;
+  }
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(safety);
+    audio.removeEventListener("canplay", check);
+    vocalAudio.removeEventListener("canplay", check);
+    _dualStartWaitCleanup = null;
+    if (!currentSong || currentSong.video_id !== vid) return;
+    try { vocalAudio.currentTime = 0; } catch (_) {}
+    audio.play().catch(() => {});
+    vocalAudio.play().catch(() => {});
+  };
+  const check = () => {
+    if (audio.readyState >= 3 && vocalAudio.readyState >= 3) finish();
+  };
+  const safety = setTimeout(finish, 2500);
+  _dualStartWaitCleanup = () => {
+    done = true;
+    clearTimeout(safety);
+    audio.removeEventListener("canplay", check);
+    vocalAudio.removeEventListener("canplay", check);
+  };
+  audio.addEventListener("canplay", check);
+  vocalAudio.addEventListener("canplay", check);
 }
 
 function _ensureVocalTrackActive() {
@@ -1921,6 +1968,7 @@ function loadSong(data, fromAutoplay = false) {
   clearTimeout(_vocalPreloadTimer);
   _vocalPreloadTimer = null;
   _pendingVocalSeek = null;
+  _cancelDualStartWait();
   _cancelVocalMixWait();
   stopGuideVocal();
   audio.pause();
@@ -1946,7 +1994,11 @@ function loadSong(data, fromAutoplay = false) {
   }
   applyAudioMix();
   applyPlaybackRate();
-  audio.play().catch(() => {});
+  if (vocalLevel > 0 && guideTrackUrl && vocalAudio.getAttribute("src")) {
+    _startDualAudioTogether(data.video_id);
+  } else {
+    audio.play().catch(() => {});
+  }
 
   applyLyricsToPlayer(data);
   resetRapAssistForSong(data);
