@@ -6,6 +6,8 @@
 (function () {
   "use strict";
 
+  // Live Cloudflare Pages web app URL (serves HTML + same-origin /api/* & /media/* proxy)
+  const DEFAULT_SHARED_WEB_URL = "https://karaoke-studio-el8.pages.dev";
   // Pre-configured shared library gateway URL (Cloudflare Worker + Durable Objects)
   const DEFAULT_SHARED_GATEWAY_URL = "https://karaoke-media-gateway.karaohyeah.workers.dev";
   const STORAGE_KEY_PROFILE = "karaoke_desktop_profile_v1";
@@ -277,7 +279,8 @@
     const profile = {
       ..._loadLocalProfile(),
       mode: "shared_cloud",
-      gateway_url: DEFAULT_SHARED_GATEWAY_URL,
+      gateway_url: DEFAULT_SHARED_WEB_URL,
+      worker_url: DEFAULT_SHARED_GATEWAY_URL,
     };
     _saveLocalProfile(profile);
     if (_isTauri()) {
@@ -285,14 +288,14 @@
         await _tauriInvoke("save_app_profile", {
           profile: {
             mode: "shared_cloud",
-            gateway_url: DEFAULT_SHARED_GATEWAY_URL,
+            gateway_url: DEFAULT_SHARED_WEB_URL,
             local_cache_dir: profile.local_cache_dir || "",
             max_cache_gb: Number(profile.max_cache_gb ?? 20),
           },
         });
       } catch (_) {}
-      const target = DEFAULT_SHARED_GATEWAY_URL.replace(/\/+$/, "") + "/";
-      if (window.location.origin !== DEFAULT_SHARED_GATEWAY_URL.replace(/\/+$/, "")) {
+      const target = DEFAULT_SHARED_WEB_URL.replace(/\/+$/, "") + "/";
+      if (window.location.origin !== DEFAULT_SHARED_WEB_URL.replace(/\/+$/, "")) {
         window.location.href = target;
         return;
       }

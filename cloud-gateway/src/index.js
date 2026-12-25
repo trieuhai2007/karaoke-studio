@@ -40,6 +40,7 @@ const ALLOWED_MEDIA_FILES = new Set([
 ]);
 
 const ipBuckets = new Map();
+const warmingMedia = new Set();
 
 export function createAdapter(env) {
   const kind = String(env.STORAGE_BACKEND || "hf").trim().toLowerCase();
@@ -532,7 +533,7 @@ export default {
       return resp;
     }
 
-    // 4) GET /media/{vid}/{file} — Signed URL verified proxy forwarding Range header for MP3 seeking
+    // 4) GET /media/{vid}/{file} — Signed URL verified proxy with Edge cache + Range slicing
     const mediaMatch = /^\/media\/([^/]+)\/([^/]+)$/.exec(path);
     if (mediaMatch) {
       const vid = safeId(decodeURIComponent(mediaMatch[1]));
@@ -545,17 +546,75 @@ export default {
         return jsonResponse({ error: "Signed URL expired or invalid" }, 403, cors);
       }
 
-      const adapter = createAdapter(env);
       const rangeHeader = request.headers.get("Range") || "";
+      const isAudio = fname.endsWith(".mp3");
+      const canonicalUrl = `${url.origin}/__cache/media/${vid}/${fname}`;
+      const matchReq = rangeHeader
+        ? new Request(canonicalUrl, { method: "GET", headers: { Range: rangeHeader } })
+        : new Request(canonicalUrl, { method: "GET" });
+      const storeKey = new Request(canonicalUrl, { method: "GET" });
+
+      if (edgeCache && isAudio) {
+        const hit = await edgeCache.match(matchReq);
+        if (hit) {
+          const hitHdrs = new Headers(hit.headers);
+          hitHdrs.set("X-Edge-Cache", "HIT");
+          hitHdrs.set("Accept-Ranges", "bytes");
+          hitHdrs.set("Cache-Control", "private, max-age=3600");
+          for (const [k, v] of Object.entries(cors)) hitHdrs.set(k, v);
+          return new Response(request.method === "HEAD" ? null : hit.body, {
+            status: hit.status,
+            headers: hitHdrs,
+          });
+        }
+      }
+
+      const adapter = createAdapter(env);
       const upstream = await adapter.getMediaResponse(vid, fname, rangeHeader);
       if (!upstream.ok && upstream.status !== 206) {
         return jsonResponse({ error: "Media not found" }, upstream.status === 404 ? 404 : 502, cors);
       }
 
       const hdrs = new Headers(upstream.headers);
+      hdrs.set("X-Edge-Cache", "MISS");
+      hdrs.set("Accept-Ranges", "bytes");
       hdrs.set("Cache-Control", fname === "meta.json" ? "private, max-age=120" : "private, max-age=3600");
       for (const [k, v] of Object.entries(cors)) hdrs.set(k, v);
-      return new Response(upstream.body, { status: upstream.status, headers: hdrs });
+
+      // Populate Edge cache with full 200 OK MP3 so subsequent Range seeks hit Edge in ~20ms!
+      if (edgeCache && isAudio && request.method === "GET") {
+        if (upstream.status === 200) {
+          const resp = new Response(upstream.body, { status: 200, headers: hdrs });
+          const cacheResp = resp.clone();
+          const cacheHdrs = new Headers(cacheResp.headers);
+          cacheHdrs.set("Cache-Control", "public, max-age=86400, s-maxage=86400");
+          const toPut = new Response(cacheResp.body, { status: 200, headers: cacheHdrs });
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(edgeCache.put(storeKey, toPut));
+          else await edgeCache.put(storeKey, toPut);
+          return resp;
+        }
+        if (upstream.status === 206 && ctx && typeof ctx.waitUntil === "function" && !warmingMedia.has(canonicalUrl)) {
+          warmingMedia.add(canonicalUrl);
+          ctx.waitUntil(
+            adapter
+              .getMediaResponse(vid, fname, "")
+              .then(async (fullResp) => {
+                if (fullResp.status === 200) {
+                  const fullHdrs = new Headers(fullResp.headers);
+                  fullHdrs.set("Cache-Control", "public, max-age=86400, s-maxage=86400");
+                  await edgeCache.put(storeKey, new Response(fullResp.body, { status: 200, headers: fullHdrs }));
+                }
+              })
+              .catch(() => {})
+              .finally(() => warmingMedia.delete(canonicalUrl))
+          );
+        }
+      }
+
+      return new Response(request.method === "HEAD" ? null : upstream.body, {
+        status: upstream.status,
+        headers: hdrs,
+      });
     }
 
     return jsonResponse({ error: "Not found" }, 404, cors);

@@ -7,6 +7,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
+/// Live Cloudflare Pages web UI URL (serves index.html and proxies /api/* & /media/* to Worker).
+pub const DEFAULT_SHARED_WEB_URL: &str = "https://karaoke-studio-el8.pages.dev";
 /// Deployed Cloudflare Worker gateway URL for the shared karaoke library.
 pub const DEFAULT_SHARED_GATEWAY_URL: &str = "https://karaoke-media-gateway.karaohyeah.workers.dev";
 pub const LOCAL_BACKEND_PORT: u16 = 8000;
@@ -28,7 +30,7 @@ impl Default for AppProfile {
     fn default() -> Self {
         Self {
             mode: "unset".to_string(),
-            gateway_url: DEFAULT_SHARED_GATEWAY_URL.to_string(),
+            gateway_url: DEFAULT_SHARED_WEB_URL.to_string(),
             local_cache_dir: String::new(),
             max_cache_gb: 20,
         }
@@ -138,6 +140,16 @@ fn start_local_backend(app: tauri::AppHandle) -> Result<bool, String> {
     }
 }
 
+fn resolve_shared_web_url(profile: &AppProfile) -> String {
+    let raw = profile.gateway_url.trim().trim_end_matches('/');
+    // Guard against navigating the WebView to the JSON-only Worker origin.
+    if raw.is_empty() || raw.contains(".workers.dev") {
+        DEFAULT_SHARED_WEB_URL.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let is_admin = cfg!(feature = "admin-mode");
@@ -172,20 +184,20 @@ pub fn run() {
                 let target_url = if is_admin || profile.mode == "personal_local" {
                     format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/")
                 } else {
-                    profile.gateway_url.trim_end_matches('/').to_string()
+                    resolve_shared_web_url(&profile)
                 };
                 let _ = win.eval(&init_js);
-                if let Ok(url) = target_url.parse() {
+                if let Ok(url) = target_url.parse::<tauri::Url>() {
                     let _ = win.navigate(url);
                 }
             } else {
                 let target_url = if is_admin || profile.mode == "personal_local" {
                     format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/")
                 } else {
-                    profile.gateway_url.trim_end_matches('/').to_string()
+                    resolve_shared_web_url(&profile)
                 };
                 let parsed = target_url
-                    .parse()
+                    .parse::<tauri::Url>()
                     .map(WebviewUrl::External)
                     .unwrap_or_else(|_| WebviewUrl::App("index.html".into()));
                 let _ = WebviewWindowBuilder::new(app, "main", parsed)

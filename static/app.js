@@ -130,6 +130,8 @@ async function initAudioGraph() {
       if (vocalAudio) vocalAudio.volume = 1;
       applyAudioMix(effectiveVocalLevel);
 
+      const _npThumbEl = document.getElementById("np-thumb");
+      const _playBtnEl = document.getElementById("btn-play");
       let lastBeatTs = 0;
       let lastScaleVal = 1;
       const tickBeat = (now) => {
@@ -144,14 +146,18 @@ async function initAudioGraph() {
             const scale = 1 + Math.min(0.035, avg * 0.055);
             if (Math.abs(scale - lastScaleVal) > 0.002) {
               lastScaleVal = scale;
-              document.documentElement.style.setProperty("--beat-scale", scale.toFixed(4));
+              // Direct transform on the 2 leaf elements avoids full-page CSS style recalc on <html> 30x/sec
+              const tf = `scale(${scale.toFixed(4)})`;
+              if (_npThumbEl) _npThumbEl.style.transform = tf;
+              if (_playBtnEl && _playBtnEl.classList.contains("primary")) _playBtnEl.style.transform = tf;
             }
             window.AudioViz?.onAudioFrame(_freqData, now);
           }
         } else {
           if (lastScaleVal !== 1) {
             lastScaleVal = 1;
-            document.documentElement.style.setProperty("--beat-scale", "1");
+            if (_npThumbEl) _npThumbEl.style.transform = "";
+            if (_playBtnEl) _playBtnEl.style.transform = "";
           }
           window.AudioViz?.onAudioFrame(null, now);
         }
@@ -3147,7 +3153,10 @@ function applyLiteMode(enabled, persist = true) {
     try { lyricPlayer.setEnableBlur(!liteMode); } catch (_) {}
   }
   if (liteMode) {
-    document.documentElement.style.setProperty("--beat-scale", "1");
+    const _nt = document.getElementById("np-thumb");
+    const _bp = document.getElementById("btn-play");
+    if (_nt) _nt.style.transform = "";
+    if (_bp) _bp.style.transform = "";
     window.AudioViz?.reset?.();
     window.ThemeFX?.stop?.();
     window.ArtistFX?.clear?.();
