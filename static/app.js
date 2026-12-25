@@ -888,6 +888,66 @@ function closeVocalPopover() {
   document.getElementById("btn-vocal-toggle")?.classList.toggle("active", vocalLevel > 0);
 }
 
+let _vocalMixWaitCleanup = null;
+
+function _cancelVocalMixWait() {
+  if (typeof _vocalMixWaitCleanup === "function") {
+    try { _vocalMixWaitCleanup(); } catch (_) {}
+  }
+  _vocalMixWaitCleanup = null;
+}
+
+function _whenVocalSyncedReady(onReady) {
+  _cancelVocalMixWait();
+  if (!vocalAudio || !currentSong) return;
+  const targetNow = Math.max(0, audio.currentTime || 0);
+  const driftNow = Math.abs((vocalAudio.currentTime || 0) - targetNow);
+  if (
+    Boolean(vocalAudio.getAttribute("src")) &&
+    vocalAudio.readyState >= 3 &&
+    !vocalAudio.seeking &&
+    driftNow <= 0.30
+  ) {
+    onReady();
+    return;
+  }
+
+  let done = false;
+  const safety = setTimeout(() => finish(), 4000);
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(safety);
+    vocalAudio.removeEventListener("canplay", check);
+    vocalAudio.removeEventListener("seeked", check);
+    vocalAudio.removeEventListener("playing", check);
+    _vocalMixWaitCleanup = null;
+    if (!currentSong || vocalLevel <= 0) return;
+    const t = Math.max(0, audio.currentTime || 0);
+    if (vocalAudio.readyState >= 1 && !vocalAudio.seeking && Math.abs((vocalAudio.currentTime || 0) - t) > 0.25) {
+      try { vocalAudio.currentTime = t; } catch (_) {}
+    }
+    if (!audio.paused && vocalAudio.paused) {
+      vocalAudio.play().catch(() => {});
+    }
+    onReady();
+  };
+  const check = () => {
+    if (vocalAudio.seeking) return;
+    if (vocalAudio.readyState >= 3) finish();
+  };
+  _vocalMixWaitCleanup = () => {
+    done = true;
+    clearTimeout(safety);
+    vocalAudio.removeEventListener("canplay", check);
+    vocalAudio.removeEventListener("seeked", check);
+    vocalAudio.removeEventListener("playing", check);
+  };
+  vocalAudio.addEventListener("canplay", check);
+  vocalAudio.addEventListener("seeked", check);
+  vocalAudio.addEventListener("playing", check);
+}
+
 function setVocalLevel(val) {
   let num = Number(val);
   if (!Number.isFinite(num)) num = 0;
@@ -908,25 +968,35 @@ function setVocalLevel(val) {
     const popOpen = document.getElementById("vocal-popover-wrap")?.classList.contains("open");
     toggleBtn.classList.toggle("active", pct > 0 || Boolean(popOpen));
   }
-  if (pct > 0) _ensureVocalTrackActive();
+  if (pct === 0) {
+    _cancelVocalMixWait();
+    if (!guideVocalActive) {
+      cancelAnimationFrame(_guideAnimRaf);
+      _guideAnimRaf = null;
+      effectiveVocalLevel = 0;
+      applyAudioMix(0);
+    }
+    return;
+  }
+
+  _ensureVocalTrackActive();
   if (!guideVocalActive) {
     cancelAnimationFrame(_guideAnimRaf);
     _guideAnimRaf = null;
-    // Với bài không có track vocals.mp3 riêng (chỉ có original.mp3), trộn 2 bản 1%–99% gây dội pha/glitch kép beat.
-    // Tự chuyển mượt sang bản gốc (100%) khi mở > 0% để nghe sạch tuyệt đối!
-    if (!hasSeparateVocals && vocalLevel > 0 && vocalLevel < 1) {
-      effectiveVocalLevel = 1;
-      _animateVocalMixTo(1, 140);
-      if (window._combToastVid !== currentSong?.video_id) {
+    // Với bài không có vocals.mp3 riêng (chỉ có original.mp3), trộn 2 bản 1%–99% gây dội pha kép beat.
+    // Đợi bản gốc tải & đồng bộ đúng vị trí rồi mới chuyển mượt sang 100% bản gốc!
+    const targetLvl = (!hasSeparateVocals && vocalLevel > 0 && vocalLevel < 1) ? 1 : vocalLevel;
+    const applyTarget = () => {
+      if (guideVocalActive || vocalLevel <= 0) return;
+      if (!hasSeparateVocals && vocalLevel > 0 && vocalLevel < 1 && window._combToastVid !== currentSong?.video_id) {
         window._combToastVid = currentSong?.video_id || "__shown__";
         if (typeof showToast === "function") {
-          showToast("ℹ️ Bài này dùng Official Inst (không có vocals riêng) — chuyển mượt sang bản gốc để tránh dội pha.");
+          showToast("ℹ️ Bài này không có track vocals riêng — đã chuyển mượt sang bản gốc để tránh dội pha.");
         }
       }
-    } else {
-      effectiveVocalLevel = vocalLevel;
-      applyAudioMix(effectiveVocalLevel);
-    }
+      _animateVocalMixTo(targetLvl, 140);
+    };
+    _whenVocalSyncedReady(applyTarget);
   }
 }
 
@@ -1847,6 +1917,7 @@ function loadSong(data, fromAutoplay = false) {
 
   clearTimeout(_vocalPreloadTimer);
   _vocalPreloadTimer = null;
+  _cancelVocalMixWait();
   stopGuideVocal();
   audio.pause();
   audio.currentTime = 0;
@@ -2829,47 +2900,33 @@ let _lastVocalSeekMs = 0;
 
 function syncVocalNow(forcePlay = false, tight = false) {
   if (!vocalAudio || !vocalAudio.getAttribute("src")) return;
-  // KHÔNG bao giờ gọi lại vocalAudio.currentTime khi trình duyệt đang seek/đệm HTTP Range từ mạng,
-  // tránh vòng lặp hủy-và-tải-lại vô tận trên bản Online/Cloud!
   if (vocalAudio.readyState < 1 || vocalAudio.seeking) return;
   try {
     const baseRate = Number.isFinite(playbackTempo) ? playbackTempo : 1;
+    // LUÔN giữ playbackRate cố định bằng audio chính — tránh Safari/WebAudio bị warble hoặc chạy nhanh hơn lời!
+    if (Math.abs((vocalAudio.playbackRate || 1) - baseRate) > 0.002) {
+      vocalAudio.preservesPitch = true;
+      vocalAudio.webkitPreservesPitch = true;
+      vocalAudio.playbackRate = baseRate;
+    }
+
     const target = Math.max(0, audio.currentTime || 0);
     const cur = vocalAudio.currentTime || 0;
-    const diff = target - cur; // > 0 nghĩa là vocalAudio đang trễ sau audio
-    const drift = Math.abs(diff);
+    const drift = Math.abs(target - cur);
     const nowMs = Date.now();
 
     if (tight) {
-      // Chỉ hard-seek khi người dùng chủ động tua / play từ đầu / đổi dòng lời
-      if (drift > 0.09 && vocalAudio.readyState >= 1) {
+      if (drift > 0.12 && vocalAudio.readyState >= 1) {
         vocalAudio.currentTime = target;
         _lastVocalSeekMs = nowMs;
       }
-      if (Math.abs((vocalAudio.playbackRate || 1) - baseRate) > 0.002) {
-        vocalAudio.playbackRate = baseRate;
-      }
-    } else if (drift <= 0.04) {
-      // Đã khóa pha mượt: trả về đúng tốc độ gốc
-      if (Math.abs((vocalAudio.playbackRate || 1) - baseRate) > 0.002) {
-        vocalAudio.playbackRate = baseRate;
-      }
-    } else if (drift <= 0.55) {
-      // Lệch nhỏ (40–550ms): chỉnh nhẹ playbackRate ±5% để trượt mượt về đúng nhịp (0 glitch, 0 click!)
-      const nudge = Math.max(-0.05, Math.min(0.05, diff * 0.18));
-      const wantRate = Math.max(0.75, Math.min(1.25, baseRate * (1 + nudge)));
-      vocalAudio.preservesPitch = true;
-      vocalAudio.webkitPreservesPitch = true;
-      if (Math.abs((vocalAudio.playbackRate || 1) - wantRate) > 0.004) {
-        vocalAudio.playbackRate = wantRate;
-      }
     } else if (
+      drift > 0.45 &&
       (vocalAudio.readyState >= 2 || (cur < 0.05 && target > 0.5)) &&
-      nowMs - _lastVocalSeekMs > 1500
+      nowMs - _lastVocalSeekMs > 2000
     ) {
-      // Lệch lớn > 550ms & đã qua cooldown 1.5s: hard-seek 1 lần duy nhất
+      // Chỉ hard-seek khi lệch > 450ms và đã qua cooldown 2s (0 vòng lặp seek, 0 lệch tốc độ)
       vocalAudio.currentTime = target;
-      vocalAudio.playbackRate = baseRate;
       _lastVocalSeekMs = nowMs;
     }
 
