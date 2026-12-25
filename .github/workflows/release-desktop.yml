@@ -82,14 +82,40 @@ jobs:
               - **Thư viện riêng của tôi (Local):** Hỗ trợ đặt `repo_dir` để chạy backend Python từ `/Applications/`, tách beat trên máy / MVSep API key, YouTube cookies & giới hạn cache.
             - **Tách biệt bản Public & Admin:** Cùng 1 codebase, bản Public ẩn hoàn toàn `/admin`.
 
-            ### 📦 File cài đặt
-            - **macOS (Apple Silicon `arm64`):** tải file `.dmg`
-            - **Windows (`x64`):** tải file `-setup.exe` (NSIS). *(Bản prerelease `-alpha` tạm bỏ `.msi` vì WiX MSI không chấp nhận hậu tố `-alpha` trong `ProductVersion`.)*
+            ### 📦 File cài đặt & chạy trực tiếp
+            - **macOS (Apple Silicon `arm64`):** tải `.dmg` (kéo vào Applications) hoặc **`-macos-arm64.app.zip`** (giải nén mở thẳng)
+            - **Windows (`x64`):** tải `-setup.exe` (NSIS) hoặc **`-windows-x64-portable.exe`** (chạy thẳng không cần cài). *(Bản prerelease `-alpha` tạm bỏ `.msi` vì WiX MSI không chấp nhận hậu tố `-alpha` trong `ProductVersion`.)*
 
             > *Lưu ý macOS:* lần đầu mở nếu thấy cảnh báo Gatekeeper, chuột phải vào ứng dụng → **Open** (hoặc *System Settings → Privacy & Security → Open Anyway*).
           releaseDraft: true
           prerelease: ${{ steps.meta.outputs.prerelease }}
           args: ${{ matrix.args }} ${{ steps.meta.outputs.bundle_targets }}
+
+      - name: Upload Direct-Run macOS .app.zip
+        if: ${{ matrix.platform == 'macos-latest' && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          APP_PATH="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Karaoke Studio.app"
+          ZIP_NAME="Karaoke-Studio-v${VERSION}-macos-arm64.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP_NAME"
+          ls -lh "$ZIP_NAME"
+          gh release upload "v${VERSION}" "$ZIP_NAME" --clobber
+
+      - name: Upload Direct-Run Windows Portable .exe
+        if: ${{ matrix.platform == 'windows-latest' && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          SRC_EXE="src-tauri/target/x86_64-pc-windows-msvc/release/karaoke-studio.exe"
+          PORTABLE_EXE="Karaoke-Studio-v${VERSION}-windows-x64-portable.exe"
+          cp "$SRC_EXE" "$PORTABLE_EXE"
+          ls -lh "$PORTABLE_EXE"
+          gh release upload "v${VERSION}" "$PORTABLE_EXE" --clobber
 
       - name: Build Private Admin Variant (manual dispatch only)
         if: ${{ inputs.build_admin == true }}

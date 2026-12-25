@@ -479,6 +479,216 @@ export default {
       return jsonResponse({ playlists: [], favorites: [], history: [] }, 200, cors);
     }
 
+    // 1e) Shop Requests (/api/shop-requests & /api/shop-requests/progress) — backed by HF requests/align_requests.json + optional Discord Webhook secret
+    if (path === "/api/shop-requests/progress" || path === "/api/shop-requests") {
+      const repo = String(env.HF_DATASET_REPO || "").trim();
+      const rev = String(env.HF_REVISION || "main").trim() || "main";
+      const hfToken = String(env.HF_TOKEN || "").trim();
+      const remoteReqPath = "requests/align_requests.json";
+
+      const readShopRequests = async () => {
+        if (!repo || !hfToken) return [];
+        const resp = await fetch(`https://huggingface.co/datasets/${repo}/resolve/${rev}/${remoteReqPath}`, {
+          headers: { Authorization: `Bearer ${hfToken}` },
+        });
+        if (!resp.ok) return [];
+        const parsed = await resp.json().catch(() => []);
+        return Array.isArray(parsed) ? parsed : [];
+      };
+
+      const writeShopRequests = async (items, summary) => {
+        if (!repo || !hfToken) throw new Error("Missing HF_DATASET_REPO or HF_TOKEN on Worker");
+        const bytes = new TextEncoder().encode(JSON.stringify(items, null, 2));
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const contentB64 = btoa(bin);
+        const ndjson =
+          JSON.stringify({ key: "header", value: { summary } }) +
+          "\n" +
+          JSON.stringify({
+            key: "file",
+            value: { content: contentB64, path: remoteReqPath, encoding: "base64" },
+          });
+        const resp = await fetch(`https://huggingface.co/api/datasets/${repo}/commit/${rev}`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${hfToken}`,
+            "Content-Type": "application/x-ndjson",
+          },
+          body: ndjson,
+        });
+        if (!resp.ok) {
+          const txt = await resp.text().catch(() => "");
+          throw new Error(`HF commit HTTP ${resp.status}: ${txt.slice(0, 140)}`);
+        }
+      };
+
+      const sendDiscordEmbed = async (entry) => {
+        const webhookUrl = String(env.DISCORD_WEBHOOK_URL || "").trim();
+        if (!webhookUrl) return { ok: false, detail: "Chưa cấu hình DISCORD_WEBHOOK_URL." };
+        const isSong = entry.kind === "song";
+        const fields = [
+          { name: "🎵 Bài hát", value: `**${entry.title}**`, inline: true },
+          { name: "👤 Ca sĩ", value: entry.artist || "YouTube", inline: true },
+        ];
+        if (isSong && entry.url) fields.push({ name: "🔗 Link", value: entry.url, inline: false });
+        if (entry.note) fields.push({ name: "💬 Lời nhắn của khách", value: entry.note.slice(0, 300), inline: false });
+        fields.push({
+          name: "🤖 Xử lý",
+          value: isSong
+            ? "Đã xếp hàng chờ máy Mac Autopilot tải + tách beat + căn lời từng chữ!"
+            : "Đã xếp hàng chờ máy Mac Autopilot tự căn lời từng chữ khi mở app!",
+          inline: false,
+        });
+        const embed = {
+          title: isSong
+            ? "💿 Khách nhờ chủ shop tải & tách bài mới!"
+            : "🎤 Không thấy chạy chữ rồi kìa — Khách nhắc chủ shop!",
+          color: isSong ? 0x8b5cf6 : 0xfa2d48,
+          fields,
+          footer: { text: `Karaoke Studio Cloud • ${entry.video_id}` },
+        };
+        try {
+          const resp = await fetch(webhookUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "User-Agent": "KaraokeStudio/1.0" },
+            body: JSON.stringify({ username: "Karaoke Studio", embeds: [embed] }),
+          });
+          if (resp.status === 200 || resp.status === 204) return { ok: true, detail: `HTTP ${resp.status}` };
+          return { ok: false, detail: `Discord HTTP ${resp.status}` };
+        } catch (err) {
+          return { ok: false, detail: String(err.message || err) };
+        }
+      };
+
+      const extractVid = (rawVid, rawUrl) => {
+        const direct = safeId(String(rawVid || "").trim());
+        if (direct) return direct;
+        const u = String(rawUrl || "").trim();
+        const m = /(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{6,20})/.exec(u);
+        return m ? safeId(m[1]) : "";
+      };
+
+      if (path === "/api/shop-requests/progress") {
+        const items = await readShopRequests();
+        const pendingCount = items.filter((x) => x && x.status === "pending").length;
+        return jsonResponse(
+          {
+            running: false,
+            kind: "",
+            video_id: "",
+            title: "",
+            index: 0,
+            total: 0,
+            message: "",
+            queue: null,
+            pending_count: pendingCount,
+            last_finished_title: "",
+            last_finished_at: 0,
+          },
+          200,
+          cors
+        );
+      }
+
+      if (request.method === "GET") {
+        const items = await readShopRequests();
+        const pendingCount = items.filter((x) => x && x.status === "pending").length;
+        return jsonResponse(
+          {
+            requests: items,
+            pending_count: pendingCount,
+            autopilot_enabled: true,
+            can_process_local: false,
+            discord_configured: Boolean(String(env.DISCORD_WEBHOOK_URL || "").trim()),
+            processing: {
+              running: false,
+              kind: "",
+              video_id: "",
+              title: "",
+              index: 0,
+              total: 0,
+              message: "",
+              queue: null,
+              pending_count: pendingCount,
+              last_finished_title: "",
+              last_finished_at: 0,
+            },
+          },
+          200,
+          cors
+        );
+      }
+
+      if (request.method === "POST") {
+        let body = {};
+        try {
+          body = await request.json();
+        } catch (_) {
+          return jsonResponse({ detail: "JSON không hợp lệ" }, 400, cors);
+        }
+        const vid = extractVid(body.video_id, body.url);
+        if (!vid) {
+          return jsonResponse({ detail: "Thiếu hoặc sai video_id" }, 400, cors);
+        }
+        const normKind = String(body.kind || "align").trim().toLowerCase() === "song" ? "song" : "align";
+        const cleanNote = String(body.note || "").trim().slice(0, 300);
+        const cleanTitle = String(body.title || vid).trim().slice(0, 180) || vid;
+        const cleanArtist = String(body.artist || "YouTube").trim().slice(0, 140) || "YouTube";
+        const cleanUrl = String(body.url || "").trim() || `https://www.youtube.com/watch?v=${vid}`;
+        const now = Math.round(Date.now()) / 1000;
+
+        try {
+          const items = await readShopRequests();
+          const existing = items.find((x) => x && x.video_id === vid);
+          let entry;
+          if (existing) {
+            existing.title = cleanTitle || existing.title || vid;
+            existing.artist = cleanArtist || existing.artist || "YouTube";
+            existing.kind = normKind;
+            existing.url = cleanUrl;
+            if (cleanNote) existing.note = cleanNote;
+            existing.requested_at = now;
+            existing.status = "pending";
+            existing.error = "";
+            entry = existing;
+          } else {
+            entry = {
+              video_id: vid,
+              kind: normKind,
+              url: cleanUrl,
+              title: cleanTitle,
+              artist: cleanArtist,
+              note: cleanNote,
+              requested_at: now,
+              status: "pending",
+              completed_at: 0,
+              error: "",
+            };
+            items.unshift(entry);
+          }
+          const trimmed = items.slice(0, 80);
+          await writeShopRequests(trimmed, `Request ${normKind}:${vid} (cloud-gateway)`);
+          const discord = await sendDiscordEmbed(entry);
+          return jsonResponse(
+            {
+              status: "ok",
+              request: { ...entry, discord_sent: discord.ok, discord_detail: discord.detail },
+            },
+            200,
+            cors
+          );
+        } catch (err) {
+          return jsonResponse(
+            { detail: `Không lưu được yêu cầu: ${err.message || err}` },
+            502,
+            cors
+          );
+        }
+      }
+      return jsonResponse({ detail: "Method not allowed" }, 405, cors);
+    }
+
     // 2) GET /api/songs/{vid} & GET /api/status/{vid} — Metadata JSON with short-lived signed URLs
     const songMatch = /^\/api\/(songs|status)\/([^/]+)$/.exec(path);
     if (songMatch) {
