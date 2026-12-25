@@ -323,6 +323,130 @@ export default {
       );
     }
 
+    // 1b) GET /api/search — Fast Edge accent-insensitive search across the 2,541-song library
+    if (path === "/api/search") {
+      const qRaw = String(url.searchParams.get("q") || "").trim();
+      const qNorm = normSearch(qRaw);
+      const limit = Math.max(1, Math.min(Number(url.searchParams.get("limit") || 12), 30));
+      if (!qNorm) return jsonResponse({ results: [], local_count: 0 }, 200, cors);
+
+      const ttl = Math.max(30, Number(env.LIBRARY_CACHE_TTL_SEC || 300));
+      const cacheKey = new Request(`${url.origin}/__cache/library_index_v1`, { method: "GET" });
+      let indexData = null;
+      if (edgeCache) {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) indexData = await hit.json();
+      }
+      if (!indexData) {
+        try {
+          const adapter = createAdapter(env);
+          indexData = await adapter.getLibraryIndex();
+          if (edgeCache) {
+            const toStore = jsonResponse(indexData, 200, {
+              "Cache-Control": `public, max-age=${ttl}, s-maxage=${ttl}`,
+            });
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(edgeCache.put(cacheKey, toStore));
+            else await edgeCache.put(cacheKey, toStore);
+          }
+        } catch (err) {
+          return jsonResponse({ error: `Search unavailable: ${err.message}` }, 502, cors);
+        }
+      }
+
+      const toks = qNorm.split(/\s+/).filter(Boolean);
+      const scored = [];
+      for (const s of Array.isArray(indexData.songs) ? indexData.songs : []) {
+        const tNorm = normSearch(s.title || "");
+        const aNorm = normSearch(s.artist || "");
+        const vNorm = normSearch(s.video_id || "");
+        const hay = `${tNorm} ${aNorm} ${vNorm}`;
+        if (!toks.every((t) => hay.includes(t))) continue;
+
+        let score = 0;
+        if (tNorm === qNorm) score += 100;
+        else if (tNorm.startsWith(qNorm)) score += 60;
+        else if (tNorm.includes(qNorm)) score += 40;
+        if (aNorm.includes(qNorm)) score += 25;
+        if (toks.every((t) => tNorm.includes(t))) score += 20;
+        score += Math.min(10, Number(s.play_count || 0));
+
+        const durSec = Number(s.duration || 0);
+        const durStr = durSec > 0 ? `${Math.floor(durSec / 60)}:${String(durSec % 60).padStart(2, "0")}` : "";
+        const vid = String(s.video_id || "");
+        const ver = Math.floor(Number(s.updated_at || 0));
+        scored.push({
+          score,
+          item: {
+            video_id: vid,
+            title: String(s.title || vid),
+            channel: String(s.artist || "Karaoke Library"),
+            artist: String(s.artist || "Karaoke Library"),
+            duration: durStr,
+            duration_sec: durSec,
+            thumbnail: `${url.origin}/api/thumb/${encodeURIComponent(vid)}${ver > 0 ? `?v=${ver}` : ""}`,
+            url: `https://www.youtube.com/watch?v=${vid}`,
+            is_cached: true,
+            source: "library",
+            badge: "Có sẵn",
+          },
+        });
+      }
+      scored.sort((a, b) => b.score - a.score);
+      const results = scored.slice(0, limit).map((x) => x.item);
+      return jsonResponse({ results, local_count: results.length }, 200, {
+        "Cache-Control": "public, max-age=60",
+        ...cors,
+      });
+    }
+
+    // 1c) GET /api/explore — Curated feeds straight from Edge-cached library
+    if (path === "/api/explore") {
+      const category = String(url.searchParams.get("category") || "trending").trim().toLowerCase();
+      const cacheKey = new Request(`${url.origin}/__cache/library_index_v1`, { method: "GET" });
+      let indexData = null;
+      if (edgeCache) {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) indexData = await hit.json();
+      }
+      if (!indexData) {
+        try {
+          const adapter = createAdapter(env);
+          indexData = await adapter.getLibraryIndex();
+        } catch (err) {
+          return jsonResponse({ results: [], items: [] }, 200, cors);
+        }
+      }
+      const catMap = { vpop: "vi", kpop: "kr", pop: "en", jpop: "jp", cpop: "cn" };
+      let songs = Array.isArray(indexData.songs) ? [...indexData.songs] : [];
+      if (catMap[category]) {
+        songs = songs.filter((s) => String(s.category || "").toLowerCase() === catMap[category]);
+      }
+      songs.sort((a, b) => (Number(b.play_count || 0) - Number(a.play_count || 0)) || (Number(b.updated_at || 0) - Number(a.updated_at || 0)));
+      const items = songs.slice(0, 24).map((s) => {
+        const vid = String(s.video_id || "");
+        const ver = Math.floor(Number(s.updated_at || 0));
+        return {
+          video_id: vid,
+          title: String(s.title || vid),
+          artist: String(s.artist || "Karaoke Library"),
+          duration: Number(s.duration || 0),
+          thumbnail: `${url.origin}/api/thumb/${encodeURIComponent(vid)}${ver > 0 ? `?v=${ver}` : ""}`,
+          badge: "Có sẵn",
+          is_cached: true,
+          source: "library",
+        };
+      });
+      return jsonResponse({ category, results: items, items }, 200, {
+        "Cache-Control": "public, max-age=180",
+        ...cors,
+      });
+    }
+
+    // 1d) Quiet empty responses for non-cloud-storage optional endpoints so console stays clean
+    if (path === "/api/playlists") {
+      return jsonResponse({ playlists: [], favorites: [], history: [] }, 200, cors);
+    }
+
     // 2) GET /api/songs/{vid} & GET /api/status/{vid} — Metadata JSON with short-lived signed URLs
     const songMatch = /^\/api\/(songs|status)\/([^/]+)$/.exec(path);
     if (songMatch) {
