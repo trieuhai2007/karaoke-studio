@@ -49,7 +49,7 @@ export function createHfAdapter(env) {
       const headers = new Headers();
       headers.set("Content-Type", CONTENT_TYPES[fname] || upstream.headers.get("Content-Type") || "application/octet-stream");
       headers.set("Accept-Ranges", "bytes");
-      for (const h of ("Content-Length", "Content-Range", "ETag")) {
+      for (const h of ["Content-Length", "Content-Range", "ETag"]) {
         const v = upstream.headers.get(h);
         if (v) headers.set(h, v);
       }

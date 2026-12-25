@@ -53,11 +53,14 @@ export function corsHeaders(request, env) {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  const isPagesOrigin = /^https:\/\/([a-z0-9-]+\.)?karaoke-studio(-[a-z0-9]+)?\.pages\.dev$/i.test(origin);
   const allowOrigin =
-    !origin || allowed.includes("*") || allowed.includes(origin) ? origin || "*" : allowed[0] || "*";
+    !origin || allowed.includes("*") || allowed.includes(origin) || isPagesOrigin
+      ? origin || "*"
+      : allowed[0] || "*";
   return {
     "Access-Control-Allow-Origin": allowOrigin,
-    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Range",
     "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length",
     "Vary": "Origin",
@@ -216,7 +219,7 @@ export default {
       return new Response(doResp.body, { status: doResp.status, headers: respHeaders });
     }
 
-    if (request.method !== "GET") {
+    if (request.method !== "GET" && request.method !== "HEAD") {
       return jsonResponse({ error: "Method not allowed" }, 405, cors);
     }
 

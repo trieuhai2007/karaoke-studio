@@ -15,7 +15,7 @@ THUMB_CACHE_TTL_SEC = "86400"
 META_CACHE_TTL_SEC = "300"
 # Basic per-IP sliding rate limit (requests per minute)
 RATE_LIMIT_PER_MIN = "240"
-ALLOWED_ORIGINS = "https://karaoke.is-local.org,tauri://localhost,http://tauri.localhost,http://127.0.0.1:8000"
+ALLOWED_ORIGINS = "https://karaoke.is-local.org,https://karaoke-studio-el8.pages.dev,tauri://localhost,http://tauri.localhost,http://127.0.0.1:8000"
 
 # Set secrets via Wrangler CLI (NEVER put tokens in this file or in client apps!):
 #   wrangler secret put HF_TOKEN
