@@ -1065,59 +1065,82 @@ function _findTTMLInJson(obj) {
 }
 
 function _isZingLyricsJson(obj) {
-  return obj && obj.data && Array.isArray(obj.data.sentences) && obj.data.sentences.length > 0;
+  if (!obj || typeof obj !== "object") return false;
+  const sentences = obj.data?.sentences ?? obj.sentences;
+  return Array.isArray(sentences) && sentences.length > 0;
 }
 
 function _zingJsonToTTML(zingData) {
-  const sentences = zingData.data?.sentences || [];
-  if (!sentences.length) return "";
+  const rawSentences = zingData?.data?.sentences ?? zingData?.sentences ?? [];
+  if (!Array.isArray(rawSentences) || !rawSentences.length) return "";
 
-  let pNodes = [];
+  const cleanedLines = [];
+  for (const sentence of rawSentences) {
+    const words = Array.isArray(sentence?.words) ? sentence.words : [];
+    const validWords = words.filter((w) => w && w.data && String(w.data).trim() && w.startTime != null);
+    if (validWords.length) cleanedLines.push(validWords);
+  }
+  if (!cleanedLines.length) return "";
+
+  const pNodes = [];
   let maxEndMs = 0;
-  let lineIdx = 0;
 
-  for (const sentence of sentences) {
-    const words = sentence.words || [];
-    if (!words.length) continue;
+  for (let li = 0; li < cleanedLines.length; li++) {
+    const validWords = cleanedLines[li];
+    const nextLineStart = li + 1 < cleanedLines.length ? Number(cleanedLines[li + 1][0].startTime) : null;
 
-    // Filter out empty words
-    const validWords = words.filter(w => w.data && w.data.trim());
-    if (!validWords.length) continue;
+    let lineStartMs = null;
+    let lineEndMs = 0;
+    let prevEndMs = 0;
+    const spans = [];
 
-    lineIdx++;
-    const lineStartMs = validWords[0].startTime;
-    const lineEndMs = validWords[validWords.length - 1].endTime;
-    maxEndMs = Math.max(maxEndMs, lineEndMs);
-
-    let spans = [];
     for (let wi = 0; wi < validWords.length; wi++) {
       const w = validWords[wi];
-      const wText = w.data.trim();
+      const wText = String(w.data).trim();
       if (!wText) continue;
 
-      // Add trailing space for all but last word
+      let wb = Math.round(Number(w.startTime));
+      let we = w.endTime != null ? Math.round(Number(w.endTime)) : wb;
+      if (!Number.isFinite(wb)) continue;
+      if (!Number.isFinite(we)) we = wb;
+
+      // Clamp tiny backward overlaps between consecutive words (e.g. 9098 -> 9090)
+      if (wi > 0 && wb < prevEndMs) wb = prevEndMs;
+
+      // Pad zero-duration final/mid words cleanly without crossing next line
+      if (we <= wb) {
+        if (wi < validWords.length - 1) {
+          const nxtWb = Math.round(Number(validWords[wi + 1].startTime));
+          we = Number.isFinite(nxtWb) && nxtWb > wb ? Math.max(wb + 60, nxtWb) : wb + 200;
+        } else if (nextLineStart != null && Number.isFinite(nextLineStart) && nextLineStart > wb + 60) {
+          we = Math.min(wb + 350, Math.round(nextLineStart) - 20);
+        } else {
+          we = wb + 350;
+        }
+      }
+
+      if (lineStartMs == null) lineStartMs = wb;
+      lineEndMs = Math.max(lineEndMs, we);
+      prevEndMs = we;
+      maxEndMs = Math.max(maxEndMs, we);
+
       const displayText = wi < validWords.length - 1 ? wText + " " : wText;
-
-      const wb = w.startTime;
-      const we = w.endTime > wb ? w.endTime : wb + 60;
-
       spans.push(
         `<span begin="${_fmt_ttml_time(wb / 1000)}" end="${_fmt_ttml_time(we / 1000)}">${escapeHtml(displayText)}</span>`
       );
     }
 
-    if (spans.length) {
+    if (spans.length && lineStartMs != null) {
       pNodes.push(
         `      <p begin="${_fmt_ttml_time(lineStartMs / 1000)}" end="${_fmt_ttml_time(lineEndMs / 1000)}" ` +
-        `ttm:agent="v1" itunes:key="L${lineIdx}">${spans.join("")}</p>`
+        `ttm:agent="v1" itunes:key="L${li + 1}">${spans.join("")}</p>`
       );
     }
   }
 
   if (!pNodes.length) return "";
 
-  const durSec = maxEndMs / 1000;
-  const durMs = _fmt_ttml_time(durSec);
+  const durMs = _fmt_ttml_time(maxEndMs / 1000);
 
   return (
     '<?xml version="1.0" encoding="utf-8"?>\n' +

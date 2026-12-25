@@ -77,3 +77,56 @@ def test_fetch_lrclib_falls_back_to_title_only_with_artist_filter():
     assert "wrong" not in lrc
     assert {"track_name": "My Song", "artist_name": "Real Singer"} in calls
     assert {"q": "My Song"} in calls
+
+
+def test_extract_ttml_from_zing_mp3_json():
+    import json
+    from server.lyrics import extract_ttml_from_input, ttml_has_word_spans
+
+    payload = {
+        "err": 0,
+        "msg": "Success",
+        "data": {
+            "enabledVideoBG": True,
+            "sentences": [
+                {
+                    "words": [
+                        {"startTime": 8209, "endTime": 8538, "data": "Dù"},
+                        {"startTime": 8798, "endTime": 9098, "data": "đã"},
+                        {"startTime": 9090, "endTime": 10290, "data": "biết"},
+                    ]
+                },
+                {
+                    "words": [
+                        {"startTime": 21319, "endTime": 21648, "data": "thật"},
+                        {"startTime": 21640, "endTime": 21640, "data": "gần"},
+                    ]
+                },
+                {
+                    "words": [
+                        {"startTime": 22219, "endTime": 22478, "data": "Mà"},
+                    ]
+                },
+                {
+                    "words": [
+                        {"startTime": 117280, "endTime": 121970, "data": "I'm still loving you"},
+                    ]
+                },
+            ],
+        },
+        "timestamp": 1798177267007,
+    }
+    ttml = extract_ttml_from_input(json.dumps(payload, ensure_ascii=False))
+    assert ttml_has_word_spans(ttml) is True
+    assert 'itunes:timing="Word"' in ttml
+    # Overlapping 9090 clamped cleanly to 9.098
+    assert 'begin="9.098" end="10.290">biết<' in ttml
+    # Zero-duration final word 21640..21640 padded cleanly and <p end> matches >= 21.990
+    assert 'begin="21.648" end="21.998">gần<' in ttml
+    assert 'end="21.998" ttm:agent="v1" itunes:key="L2"' in ttml
+    assert "I'm still loving you" in ttml
+
+    # Also accepts unwrapped {sentences: [...]}
+    unwrapped = extract_ttml_from_input(json.dumps(payload["data"], ensure_ascii=False))
+    assert ttml_has_word_spans(unwrapped) is True
+

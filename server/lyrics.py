@@ -259,8 +259,115 @@ def yaml_lyrics_to_ttml(text: str) -> str:
     )
 
 
+def zing_lyrics_json_to_ttml(parsed: object) -> str:
+    """Chuyển JSON karaoke của Zing MP3 ({data:{sentences:[...]}} hoặc {sentences:[...]}) sang AMLL TTML Word-by-Word."""
+    if not isinstance(parsed, dict):
+        return ""
+    container = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
+    raw_sentences = container.get("sentences")
+    if not isinstance(raw_sentences, list) or not raw_sentences:
+        return ""
+
+    # Pre-collect valid word lists so zero-duration final words can be padded safely without overlapping next line.
+    cleaned_lines: list[list[dict]] = []
+    for sent in raw_sentences:
+        if not isinstance(sent, dict):
+            continue
+        words = sent.get("words")
+        if not isinstance(words, list):
+            continue
+        valid = [
+            w for w in words
+            if isinstance(w, dict)
+            and str(w.get("data") or "").strip()
+            and w.get("startTime") is not None
+        ]
+        if valid:
+            cleaned_lines.append(valid)
+    if not cleaned_lines:
+        return ""
+
+    p_nodes: list[str] = []
+    max_end_ms = 0
+    for idx, words in enumerate(cleaned_lines):
+        next_line_start: int | None = None
+        if idx + 1 < len(cleaned_lines):
+            try:
+                next_line_start = int(round(float(cleaned_lines[idx + 1][0]["startTime"])))
+            except (TypeError, ValueError):
+                next_line_start = None
+
+        spans: list[str] = []
+        line_start_ms: int | None = None
+        line_end_ms = 0
+        prev_end_ms = 0
+        last_i = len(words) - 1
+
+        for wi, w in enumerate(words):
+            txt = str(w.get("data") or "").strip()
+            if not txt:
+                continue
+            try:
+                wb = int(round(float(w["startTime"])))
+                raw_we = w.get("endTime")
+                we = int(round(float(raw_we))) if raw_we is not None else wb
+            except (TypeError, ValueError):
+                continue
+
+            if wi > 0 and wb < prev_end_ms:
+                wb = prev_end_ms
+
+            if we <= wb:
+                if wi < last_i:
+                    try:
+                        nxt_wb = int(round(float(words[wi + 1]["startTime"])))
+                        we = max(wb + 60, nxt_wb)
+                    except (TypeError, ValueError):
+                        we = wb + 200
+                elif next_line_start is not None and next_line_start > wb + 60:
+                    we = min(wb + 350, next_line_start - 20)
+                else:
+                    we = wb + 350
+
+            if line_start_ms is None:
+                line_start_ms = wb
+            line_end_ms = max(line_end_ms, we)
+            prev_end_ms = we
+            max_end_ms = max(max_end_ms, we)
+
+            display_txt = f"{txt} " if wi < last_i else txt
+            safe_txt = (
+                display_txt.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+            )
+            spans.append(
+                f'<span begin="{_fmt_ttml_time(wb / 1000.0)}" end="{_fmt_ttml_time(we / 1000.0)}">{safe_txt}</span>'
+            )
+
+        if spans and line_start_ms is not None:
+            p_nodes.append(
+                f'      <p begin="{_fmt_ttml_time(line_start_ms / 1000.0)}" '
+                f'end="{_fmt_ttml_time(line_end_ms / 1000.0)}" '
+                f'ttm:agent="v1" itunes:key="L{idx + 1}">{"".join(spans)}</p>'
+            )
+
+    if not p_nodes:
+        return ""
+
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" '
+        'xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word">\n'
+        '  <head><metadata><ttm:agent type="person" xml:id="v1"/></metadata></head>\n'
+        f'  <body dur="{_fmt_ttml_time(max_end_ms / 1000.0)}"><div>\n'
+        + "\n".join(p_nodes)
+        + "\n  </div></body>\n</tt>\n"
+    )
+
+
 def extract_ttml_from_input(text: str) -> str:
-    """Chuẩn hóa & trích xuất chuỗi XML TTML (hỗ trợ cả file có BOM, JSON Apple Music API, hoặc YAML word-by-word)."""
+    """Chuẩn hóa & trích xuất chuỗi XML TTML (hỗ trợ cả file có BOM, JSON Apple Music/Zing MP3, hoặc YAML word-by-word)."""
     if not text:
         return ""
     s = text.lstrip("\ufeff").strip()
@@ -269,6 +376,9 @@ def extract_ttml_from_input(text: str) -> str:
     if s.startswith("{") or s.startswith("["):
         try:
             parsed = json.loads(s)
+            zing_ttml = zing_lyrics_json_to_ttml(parsed)
+            if zing_ttml:
+                return zing_ttml
             found = _find_ttml_in_json(parsed)
             if found:
                 s = found.lstrip("\ufeff").strip()
@@ -1359,9 +1469,9 @@ def fetch_lyrics_with_meta(
     exclude_sources: list[str] | set[str] | None = None,
 ) -> tuple[str, str, bool]:
     """Gọi SONG SONG tất cả nguồn Word-by-Word theo thứ tự ưu tiên:
-    Unison -> [KuGou cho bài tiếng Trung] -> LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> NetEase -> LRCLIB -> lrc.red -> BiniLyrics.
+    Unison -> [KuGou cho bài tiếng Trung] -> LyricsPlus -> BetterLyrics -> BetterLyrics Potato -> NetEase -> BiniLyrics -> LRCLIB -> lrc.red.
     Trả về ngay khi nguồn ưu tiên cao nhất có Word-by-Word (không chờ các nguồn chậm hơn).
-    Chỉ rơi về Line-by-Line (YouTube Music -> LRC dự phòng) khi không có Word-by-Word.
+    Chỉ rơi về Line-by-Line (ưu tiên từ các nguồn trên -> YouTube Music) khi không có Word-by-Word.
     KuGou chỉ bật cho bài tiếng Trung để tránh làm hỏng dấu & chính tả tiếng Việt.
     Trả về (ttml_or_lrc, source, is_word).
     """
@@ -1380,9 +1490,9 @@ def fetch_lyrics_with_meta(
         ("BetterLyrics", lambda: fetch_betterlyrics(clean_track, clean_artist, duration, album=album, video_id=video_id)),
         ("BetterLyrics Potato", lambda: fetch_betterlyrics_potato(clean_track, clean_artist, duration)),
         ("NetEase", lambda: fetch_netease(clean_track, clean_artist, duration)),
-        ("lrc.red", lambda: fetch_lrcred(clean_track, clean_artist, duration)),
-        ("LRCLIB", lambda: fetch_lrclib_only(clean_track, clean_artist, duration)),
         ("BiniLyrics", lambda: fetch_binilyrics(clean_track, clean_artist, duration)),
+        ("LRCLIB", lambda: fetch_lrclib_only(clean_track, clean_artist, duration)),
+        ("lrc.red", lambda: fetch_lrcred(clean_track, clean_artist, duration)),
     ):
         if name.lower() not in excluded:
             tasks.append((name, fn))
@@ -1443,17 +1553,17 @@ def fetch_lyrics_with_meta(
         if txt and is_w:
             return normalize_lyric_homoglyphs(txt), name, True
 
-    # Lời Line-by-Line sẵn trực tiếp trên YouTube Music
-    if "youtube music" not in excluded:
-        ytm_lrc = fetch_ytmusic_timed_lyrics(clean_track, clean_artist, video_id=video_id)
-        if ytm_lrc:
-            return normalize_lyric_homoglyphs(ytm_lrc), "YouTube Music", False
-
-    # Dự phòng Line-by-Line LRC ưu tiên cao nhất từ các nguồn trên
+    # Dự phòng Line-by-Line theo đúng thứ tự ưu tiên nguồn (BiniLyrics -> LRCLIB -> lrc.red -> ...)
     for idx in sorted(results):
         name, txt, _ = results[idx]
         if txt:
             return normalize_lyric_homoglyphs(txt), name, False
+
+    # Cuối cùng rơi về Line-by-Line sẵn trực tiếp trên YouTube Music
+    if "youtube music" not in excluded:
+        ytm_lrc = fetch_ytmusic_timed_lyrics(clean_track, clean_artist, video_id=video_id)
+        if ytm_lrc:
+            return normalize_lyric_homoglyphs(ytm_lrc), "YouTube Music", False
 
     return "", "", False
 
