@@ -2,6 +2,9 @@ name = "karaoke-media-gateway"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
 
+[observability.logs]
+enabled = true
+
 [vars]
 # Active storage backend adapter: "hf" (default, zero card/R2 needed) or "r2" (future swap)
 STORAGE_BACKEND = "hf"
