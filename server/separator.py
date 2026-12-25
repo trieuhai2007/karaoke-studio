@@ -19,7 +19,7 @@ import zipfile
 from pathlib import Path
 import requests
 
-from server.config import BASE_DIR, CLOUD_MODE, JobCancelledError, MVSEP_API_KEY, SEP_CFG_FILE, check_cancelled, jobs_status, local_lock, mvsep_lock
+from server.config import BASE_DIR, CLOUD_MODE, JobCancelledError, SEP_CFG_FILE, check_cancelled, get_mvsep_api_key, jobs_status, local_lock, mvsep_lock
 from server.config import MVSepQuotaError
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,8 @@ _local_install_state: dict = {
 
 
 def _mvsep_ready() -> bool:
-    return bool(MVSEP_API_KEY and MVSEP_API_KEY != "API_KEY_CUA_BAN")
+    key = get_mvsep_api_key()
+    return bool(key and key != "API_KEY_CUA_BAN")
 
 
 def _local_ai_ready() -> bool:
@@ -521,7 +522,8 @@ def _download_file_with_retry(url: str, dest_path: Path, video_id: str, label: s
 
 
 def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAULT_KARAOKE_MODE) -> None:
-    if not MVSEP_API_KEY or MVSEP_API_KEY == "API_KEY_CUA_BAN":
+    mvsep_key = get_mvsep_api_key()
+    if not mvsep_key or mvsep_key == "API_KEY_CUA_BAN":
         raise Exception("Chưa cấu hình MVSEP_API_KEY hợp lệ trong file .env")
 
     mode = _normalize_karaoke_mode(karaoke_mode)
@@ -573,7 +575,7 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
             check_cancelled(video_id)
             try:
                 multipart_payload = [
-                    ("api_token", (None, MVSEP_API_KEY)),
+                    ("api_token", (None, mvsep_key)),
                     ("sep_type", (None, sep_type)),
                     ("output_format", (None, "0")),
                     ("audiofile", ("source.mp3", io.BytesIO(audio_bytes), "audio/mpeg")),

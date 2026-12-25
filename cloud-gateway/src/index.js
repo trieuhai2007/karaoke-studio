@@ -41,6 +41,30 @@ const ALLOWED_MEDIA_FILES = new Set([
 
 const ipBuckets = new Map();
 const warmingMedia = new Set();
+const MAX_IP_BUCKETS = 1000;
+
+function pruneIpBuckets(now) {
+  if (ipBuckets.size <= MAX_IP_BUCKETS) return;
+  for (const [k, v] of ipBuckets) {
+    if (now > v.resetAt) ipBuckets.delete(k);
+  }
+  if (ipBuckets.size > MAX_IP_BUCKETS) {
+    let drop = ipBuckets.size - MAX_IP_BUCKETS;
+    for (const k of ipBuckets.keys()) {
+      ipBuckets.delete(k);
+      drop -= 1;
+      if (drop <= 0) break;
+    }
+  }
+}
+
+function isTinyRangeProbe(rangeHeader) {
+  if (!rangeHeader) return false;
+  const m = /^bytes=(\d+)-(\d+)$/i.exec(rangeHeader.trim());
+  if (!m) return false;
+  const span = Number(m[2]) - Number(m[1]) + 1;
+  return Number.isFinite(span) && span > 0 && span < 16384;
+}
 
 export function createAdapter(env) {
   const kind = String(env.STORAGE_BACKEND || "hf").trim().toLowerCase();
@@ -79,12 +103,15 @@ export function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
-export function checkRateLimit(ip, env) {
-  const limit = Math.max(20, Number(env.RATE_LIMIT_PER_MIN || 240));
+export function checkRateLimit(ip, env, isRoomPoll = false) {
+  const baseLimit = Math.max(20, Number(env.RATE_LIMIT_PER_MIN || 240));
+  const limit = isRoomPoll ? Math.max(baseLimit * 2, 480) : baseLimit;
   const now = Date.now();
-  const entry = ipBuckets.get(ip);
+  pruneIpBuckets(now);
+  const bucketKey = isRoomPoll ? `room:${ip}` : `gen:${ip}`;
+  const entry = ipBuckets.get(bucketKey);
   if (!entry || now > entry.resetAt) {
-    ipBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    ipBuckets.set(bucketKey, { count: 1, resetAt: now + 60_000 });
     return true;
   }
   entry.count += 1;
@@ -151,13 +178,14 @@ export default {
       return new Response(null, { status: 204, headers: cors });
     }
 
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const isRoomPoll = /^\/api\/rooms\/[^/]+\/(sync|state)$/.test(path);
     const ip = request.headers.get("CF-Connecting-IP") || "local";
-    if (!checkRateLimit(ip, env)) {
+    if (!checkRateLimit(ip, env, isRoomPoll)) {
       return jsonResponse({ error: "Too many requests" }, 429, cors);
     }
 
-    const url = new URL(request.url);
-    const path = url.pathname;
     const edgeCache = typeof caches !== "undefined" ? caches.default : null;
 
     // 0) QR Rooms & Remote Mic Sync via SQLite Durable Objects (matches server/rooms.py 100%)
@@ -593,7 +621,13 @@ export default {
           else await edgeCache.put(storeKey, toPut);
           return resp;
         }
-        if (upstream.status === 206 && ctx && typeof ctx.waitUntil === "function" && !warmingMedia.has(canonicalUrl)) {
+        if (
+          upstream.status === 206 &&
+          !isTinyRangeProbe(rangeHeader) &&
+          ctx &&
+          typeof ctx.waitUntil === "function" &&
+          !warmingMedia.has(canonicalUrl)
+        ) {
           warmingMedia.add(canonicalUrl);
           ctx.waitUntil(
             adapter

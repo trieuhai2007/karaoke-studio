@@ -57,6 +57,7 @@ export class KaraokeRoomDO {
     this.ctx = state;
     this.env = env;
     this.sql = state.storage.sql;
+    this._lastAlarmSetMs = 0;
     this._ensureSchema();
   }
 
@@ -119,9 +120,13 @@ export class KaraokeRoomDO {
     }
   }
 
-  async _scheduleCleanupAlarm() {
+  async _scheduleCleanupAlarm(force = false) {
+    const now = Date.now();
+    // Avoid rewriting DO alarm on every 1.2s host sync (throttle to once per 5 min)
+    if (!force && now - this._lastAlarmSetMs < 300_000) return;
     if (this.ctx.storage && typeof this.ctx.storage.setAlarm === "function") {
-      await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS + 60_000);
+      await this.ctx.storage.setAlarm(now + ROOM_TTL_MS + 60_000);
+      this._lastAlarmSetMs = now;
     }
   }
 
@@ -162,7 +167,7 @@ export class KaraokeRoomDO {
         nowMs,
         nowMs
       );
-      await this._scheduleCleanupAlarm();
+      await this._scheduleCleanupAlarm(true);
       return jsonResp({ status: "ok", code, host_token: hostToken, lan_ip: "" });
     }
 
@@ -205,7 +210,7 @@ export class KaraokeRoomDO {
         guest_count: guests.length,
         cmd_seq: Number(room.cmd_seq),
       });
-      await this._scheduleCleanupAlarm();
+      await this._scheduleCleanupAlarm(false);
       return jsonResp({
         status: "ok",
         code: String(room.code),
@@ -294,7 +299,7 @@ export class KaraokeRoomDO {
       );
       this.sql.exec("DELETE FROM commands WHERE id <= ?", nextSeq - MAX_COMMANDS);
       this._broadcastWs({ type: "command", command: cmd });
-      await this._scheduleCleanupAlarm();
+      await this._scheduleCleanupAlarm(false);
       return jsonResp({ status: "ok", command: cmd });
     }
 

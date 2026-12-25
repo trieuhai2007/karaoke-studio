@@ -8,18 +8,7 @@
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [
-      {
-        "title": "Karaoke Studio",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 900,
-        "minHeight": 620,
-        "resizable": true,
-        "fullscreen": false,
-        "url": "https://karaoke-studio-el8.pages.dev/"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

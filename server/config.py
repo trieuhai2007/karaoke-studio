@@ -42,6 +42,21 @@ if _COOKIES_B64:
         logger.warning("[Cookies B64 Warning]: %s", _ce)
 
 MVSEP_API_KEY = os.getenv("MVSEP_API_KEY", "").strip()
+if not MVSEP_API_KEY:
+    _mvsep_key_file = CACHE_DIR / ".mvsep_key"
+    if _mvsep_key_file.is_file():
+        try:
+            MVSEP_API_KEY = _mvsep_key_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+
+
+def get_mvsep_api_key() -> str:
+    """Return active MVSep API key (env or local .mvsep_key saved from onboarding wizard)."""
+    val = os.getenv("MVSEP_API_KEY", "").strip()
+    if val:
+        return val
+    return MVSEP_API_KEY
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 HF_DATASET_REPO = os.getenv("HF_DATASET_REPO", "").strip()
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from server.aligner import is_aligner_ready
 from server.cloud_sync import get_cloud_sync_status
-from server.config import BASE_DIR, CACHE_DIR, COOKIE_FILE, MVSEP_API_KEY
+from server.config import BASE_DIR, CACHE_DIR, COOKIE_FILE, get_mvsep_api_key
 from server.library import get_cache_size_bytes, iter_song_dirs
 from server.separator import get_local_ai_status, load_sep_config
 
@@ -445,7 +445,7 @@ def get_system_health() -> dict:
             "age_days": cookie_age_days,
         },
         "mvsep": {
-            "configured": bool(MVSEP_API_KEY and MVSEP_API_KEY != "API_KEY_CUA_BAN"),
+            "configured": bool(get_mvsep_api_key() and get_mvsep_api_key() != "API_KEY_CUA_BAN"),
         },
         "separator": {
             "engine": sep_cfg.get("engine", "mvsep"),

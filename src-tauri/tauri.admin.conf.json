@@ -2,16 +2,6 @@
   "productName": "Karaoke Studio Admin",
   "identifier": "org.karaokestudio.admin",
   "app": {
-    "windows": [
-      {
-        "title": "Karaoke Studio Admin",
-        "width": 1380,
-        "height": 860,
-        "minWidth": 960,
-        "minHeight": 640,
-        "resizable": true,
-        "url": "http://127.0.0.1:8000/"
-      }
-    ]
+    "windows": []
   }
 }

@@ -179,28 +179,23 @@ pub fn run() {
                 if is_admin { "true" } else { "false" }
             );
 
-            // Inject build-mode flags before frontend scripts execute.
+            // Always create main window with initialization_script so flags persist across every navigation.
+            let target_url = if is_admin || profile.mode == "personal_local" {
+                format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/")
+            } else {
+                resolve_shared_web_url(&profile)
+            };
             if let Some(win) = app.get_webview_window("main") {
-                let target_url = if is_admin || profile.mode == "personal_local" {
-                    format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/")
-                } else {
-                    resolve_shared_web_url(&profile)
-                };
                 let _ = win.eval(&init_js);
                 if let Ok(url) = target_url.parse::<tauri::Url>() {
                     let _ = win.navigate(url);
                 }
             } else {
-                let target_url = if is_admin || profile.mode == "personal_local" {
-                    format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/")
-                } else {
-                    resolve_shared_web_url(&profile)
-                };
                 let parsed = target_url
                     .parse::<tauri::Url>()
                     .map(WebviewUrl::External)
                     .unwrap_or_else(|_| WebviewUrl::App("index.html".into()));
-                let _ = WebviewWindowBuilder::new(app, "main", parsed)
+                WebviewWindowBuilder::new(app, "main", parsed)
                     .title(if is_admin {
                         "Karaoke Studio Admin"
                     } else {
@@ -209,7 +204,8 @@ pub fn run() {
                     .inner_size(1280.0, 800.0)
                     .min_inner_size(900.0, 620.0)
                     .initialization_script(&init_js)
-                    .build();
+                    .build()
+                    .map_err(|e| format!("Failed to create main window: {e}"))?;
             }
             Ok(())
         })

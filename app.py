@@ -2860,6 +2860,34 @@ def trigger_cloud_sync():
     return sync_metadata_from_cloud()
 
 
+class UpdateMvsepKeyRequest(BaseModel):
+    api_key: str = ""
+
+
+@app.post("/api/system/mvsep-key")
+def update_local_mvsep_key(req: UpdateMvsepKeyRequest):
+    """Lưu MVSep API key vào bộ nhớ Local (chỉ Local mode, không log, không đồng bộ Cloud)."""
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Chỉ hỗ trợ lưu MVSep API key ở chế độ Local.")
+    key = (req.api_key or "").strip()
+    if len(key) < 8 or len(key) > 256:
+        raise HTTPException(status_code=400, detail="MVSep API key không hợp lệ.")
+    key_file = CACHE_DIR / ".mvsep_key"
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = key_file.with_suffix(".tmp")
+    tmp.write_text(key, encoding="utf-8")
+    tmp.replace(key_file)
+    try:
+        import os as _os
+        _os.chmod(key_file, 0o600)
+    except OSError:
+        pass
+    os.environ["MVSEP_API_KEY"] = key
+    import server.config as _cfg
+    _cfg.MVSEP_API_KEY = key
+    return {"status": "ok", "configured": True}
+
+
 @app.post("/api/system/cookies")
 def update_runtime_cookies(req: UpdateCookiesRequest):
     """Cập nhật cookies.txt trực tiếp từ giao diện web & lưu vào HF Private Dataset (đã bảo vệ bởi PIN)."""

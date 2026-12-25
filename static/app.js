@@ -545,7 +545,7 @@ let _lastCountdownStep = 0;
 
 function getVocalCountdownStep() {
   if (!currentSong || !parsedVocalTimeline.length) return 0;
-  const nowSec = Number(audio.currentTime) || 0;
+  const nowSec = Number(_getActiveAudioEl().currentTime) || 0;
 
   // 1. Trước từ đầu tiên của bài (Intro >= 3.5s)
   const firstWordSec = (parsedVocalTimeline[0].firstWordMs - syncOffsetMs) / 1000;
@@ -756,8 +756,8 @@ function startGuideVocal(durationMs = 3000) {
     if (!guideVocalActive || !currentSong) return;
     // Đồng bộ chính xác lần cuối trước khi fade-in
     const targetTime = Math.max(0, audio.currentTime || 0);
-    if (vocalAudio.readyState >= 2 && !vocalAudio.seeking && Math.abs((vocalAudio.currentTime || 0) - targetTime) > 0.18) {
-      try { vocalAudio.currentTime = targetTime; } catch (_) {}
+    if (vocalAudio.readyState >= 2 && !vocalAudio.seeking && Math.abs((vocalAudio.currentTime || 0) - targetTime) > 0.10) {
+      _seekVocalToAudio(targetTime);
     }
     if (!audio.paused && vocalAudio.paused) {
       vocalAudio.play().catch(() => {});
@@ -789,7 +789,8 @@ function startGuideVocal(durationMs = 3000) {
     Boolean(vocalAudio.getAttribute("src")) &&
     vocalAudio.readyState >= 3 &&
     !vocalAudio.seeking &&
-    driftNow < 0.35;
+    driftNow < 0.15 &&
+    (audio.paused || !vocalAudio.paused);
 
   if (isReadyNow || audio.paused) {
     beginAudibleGuide();
@@ -906,7 +907,8 @@ function _whenVocalSyncedReady(onReady) {
     Boolean(vocalAudio.getAttribute("src")) &&
     vocalAudio.readyState >= 3 &&
     !vocalAudio.seeking &&
-    driftNow <= 0.30
+    driftNow <= 0.10 &&
+    (audio.paused || !vocalAudio.paused)
   ) {
     onReady();
     return;
@@ -924,8 +926,8 @@ function _whenVocalSyncedReady(onReady) {
     _vocalMixWaitCleanup = null;
     if (!currentSong || vocalLevel <= 0) return;
     const t = Math.max(0, audio.currentTime || 0);
-    if (vocalAudio.readyState >= 1 && !vocalAudio.seeking && Math.abs((vocalAudio.currentTime || 0) - t) > 0.25) {
-      try { vocalAudio.currentTime = t; } catch (_) {}
+    if (vocalAudio.readyState >= 1 && !vocalAudio.seeking && Math.abs((vocalAudio.currentTime || 0) - t) > 0.08) {
+      _seekVocalToAudio(t);
     }
     if (!audio.paused && vocalAudio.paused) {
       vocalAudio.play().catch(() => {});
@@ -933,8 +935,17 @@ function _whenVocalSyncedReady(onReady) {
     onReady();
   };
   const check = () => {
-    if (vocalAudio.seeking) return;
-    if (vocalAudio.readyState >= 3) finish();
+    if (vocalAudio.seeking || vocalAudio.readyState < 3) return;
+    if (!audio.paused && vocalAudio.paused) {
+      const t = Math.max(0, audio.currentTime || 0);
+      if (Math.abs((vocalAudio.currentTime || 0) - t) > 0.08) {
+        _seekVocalToAudio(t);
+        return;
+      }
+      vocalAudio.play().catch(() => {});
+      return;
+    }
+    finish();
   };
   _vocalMixWaitCleanup = () => {
     done = true;
@@ -1092,11 +1103,12 @@ function initAMLL() {
     lastTime = now;
 
     if (lyricPlayer) {
-      const rawSec = audio.currentTime || 0;
+      const clockAudio = _getActiveAudioEl();
+      const rawSec = clockAudio.currentTime || 0;
       const targetMs = Math.max(0, rawSec * 1000 + syncOffsetMs);
-      if (!audio.paused && !audio.seeking) {
+      if (!clockAudio.paused && !clockAudio.seeking) {
         // Interpolate between coarse HTMLAudio currentTime ticks for silky 60/120Hz word sweeps
-        const rate = Number.isFinite(audio.playbackRate) ? audio.playbackRate : 1;
+        const rate = Number.isFinite(clockAudio.playbackRate) ? clockAudio.playbackRate : 1;
         if (Math.abs(rawSec - _lastAudioRaw) > 0.0005) {
           _lastAudioRaw = rawSec;
           _smoothMs = Math.abs(_smoothMs - targetMs) > 45 ? targetMs : _smoothMs + (targetMs - _smoothMs) * 0.35;
@@ -1908,6 +1920,7 @@ function loadSong(data, fromAutoplay = false) {
 
   clearTimeout(_vocalPreloadTimer);
   _vocalPreloadTimer = null;
+  _pendingVocalSeek = null;
   _cancelVocalMixWait();
   stopGuideVocal();
   audio.pause();
@@ -2888,6 +2901,38 @@ function togglePlay() {
 }
 
 let _lastVocalSeekMs = 0;
+let _vocalSeekLeadSec = 0;
+let _pendingVocalSeek = null;
+
+function _seekVocalToAudio(targetSec) {
+  if (!vocalAudio || vocalAudio.readyState < 1) return;
+  const dur = Number.isFinite(vocalAudio.duration) && vocalAudio.duration > 0 ? vocalAudio.duration : 0;
+  const rate = Number.isFinite(playbackTempo) ? playbackTempo : 1;
+  // While master audio is playing, add measured seek-latency lead so Safari's decoder refill doesn't leave vocal behind.
+  const lead = !audio.paused ? Math.max(0, Math.min(0.28, _vocalSeekLeadSec)) * rate : 0;
+  let nextTime = Math.max(0, targetSec + lead);
+  if (dur > 0) nextTime = Math.min(dur, nextTime);
+  _pendingVocalSeek = !audio.paused ? { lead, startMs: performance.now() } : null;
+  try {
+    vocalAudio.currentTime = nextTime;
+    _lastVocalSeekMs = Date.now();
+  } catch (_) {
+    _pendingVocalSeek = null;
+  }
+}
+
+function _isSoloOriginalMode() {
+  return (
+    !hasSeparateVocals &&
+    effectiveVocalLevel >= 0.99 &&
+    Boolean(vocalAudio && vocalAudio.getAttribute("src") && vocalAudio.readyState >= 1)
+  );
+}
+
+// Returns whichever <audio> element the user is actually hearing (prevents 0ms-impossible drift on original.mp3 solo!).
+function _getActiveAudioEl() {
+  return _isSoloOriginalMode() ? vocalAudio : audio;
+}
 
 function syncVocalNow(forcePlay = false, tight = false) {
   if (!vocalAudio || !vocalAudio.getAttribute("src")) return;
@@ -2901,24 +2946,44 @@ function syncVocalNow(forcePlay = false, tight = false) {
       vocalAudio.playbackRate = baseRate;
     }
 
+    const nowMs = Date.now();
+
+    // In solo original.mp3 mode, vocalAudio IS what the user hears — never seek it; gently pull silent audio instead.
+    if (_isSoloOriginalMode() && !tight) {
+      if (
+        !audio.paused &&
+        audio.readyState >= 1 &&
+        !audio.seeking &&
+        Math.abs((audio.currentTime || 0) - (vocalAudio.currentTime || 0)) > 0.35 &&
+        nowMs - _lastVocalSeekMs > 1500
+      ) {
+        try {
+          audio.currentTime = vocalAudio.currentTime || 0;
+          _lastVocalSeekMs = nowMs;
+        } catch (_) {}
+      }
+      if (forcePlay && !audio.paused && vocalAudio.paused && vocalAudio.readyState >= 2) {
+        vocalAudio.play().catch(() => {});
+      }
+      return;
+    }
+
     const target = Math.max(0, audio.currentTime || 0);
     const cur = vocalAudio.currentTime || 0;
     const drift = Math.abs(target - cur);
-    const nowMs = Date.now();
+    const isAudible = effectiveVocalLevel > 0.005 || guideVocalActive;
 
     if (tight) {
-      if (drift > 0.12 && vocalAudio.readyState >= 1) {
-        vocalAudio.currentTime = target;
-        _lastVocalSeekMs = nowMs;
+      if (drift > 0.06 && vocalAudio.readyState >= 1) {
+        _seekVocalToAudio(target);
       }
     } else if (
-      drift > 0.45 &&
+      drift > (isAudible ? 0.14 : 0.50) &&
       (vocalAudio.readyState >= 2 || (cur < 0.05 && target > 0.5)) &&
-      nowMs - _lastVocalSeekMs > 2000
+      nowMs - _lastVocalSeekMs > 1500
     ) {
-      // Chỉ hard-seek khi lệch > 450ms và đã qua cooldown 2s (0 vòng lặp seek, 0 lệch tốc độ)
-      vocalAudio.currentTime = target;
-      _lastVocalSeekMs = nowMs;
+      // Tighten audible threshold to 140ms with lead compensation + 1.5s cooldown (no playbackRate warble!)
+      _seekVocalToAudio(target);
     }
 
     if (forcePlay && !audio.paused && vocalAudio.paused && vocalAudio.readyState >= 2) {
@@ -2958,32 +3023,62 @@ audio.addEventListener("pause", () => {
 });
 
 audio.addEventListener("waiting", () => {
-  if (vocalAudio && !vocalAudio.paused) vocalAudio.pause();
+  if (!_isSoloOriginalMode() && vocalAudio && !vocalAudio.paused) vocalAudio.pause();
 });
 audio.addEventListener("playing", () => {
   syncVocalNow(true, false);
 });
 audio.addEventListener("seeked", () => syncVocalNow(!audio.paused, true));
-vocalAudio.addEventListener("canplay", () => { if (!audio.paused) syncVocalNow(true, false); });
+vocalAudio.addEventListener("canplay", () => {
+  if (!audio.paused) syncVocalNow(true, vocalAudio.paused);
+});
+vocalAudio.addEventListener("seeked", () => {
+  if (!_pendingVocalSeek) return;
+  const pending = _pendingVocalSeek;
+  _pendingVocalSeek = null;
+  if (audio.paused || _isSoloOriginalMode()) return;
+  const signedLag = (audio.currentTime || 0) - (vocalAudio.currentTime || 0);
+  if (Math.abs(signedLag) < 0.8) {
+    if (signedLag < -0.05) {
+      _vocalSeekLeadSec = Math.max(0, _vocalSeekLeadSec + signedLag);
+    } else {
+      const measured = Math.max(0, Math.min(0.28, pending.lead + signedLag));
+      _vocalSeekLeadSec = _vocalSeekLeadSec * 0.5 + measured * 0.5;
+    }
+  }
+});
 
-audio.addEventListener("timeupdate", () => {
-  if (!audio.paused) syncVocalNow(true);
-  if (!isNaN(audio.duration)) {
-    seekBar.max = audio.duration;
-    seekBar.value = audio.currentTime;
-    document.getElementById("time-cur").textContent = fmtTime(audio.currentTime);
-    document.getElementById("time-dur").textContent = fmtTime(audio.duration);
+function _updateSeekUI() {
+  const clockAudio = _getActiveAudioEl();
+  if (!isNaN(clockAudio.duration)) {
+    seekBar.max = clockAudio.duration;
+    seekBar.value = clockAudio.currentTime;
+    document.getElementById("time-cur").textContent = fmtTime(clockAudio.currentTime);
+    document.getElementById("time-dur").textContent = fmtTime(clockAudio.duration);
   }
   updateSkipIntroButton();
   updateRapAssistTick();
   updateUpNextBanner();
+}
+
+audio.addEventListener("timeupdate", () => {
+  if (!audio.paused) syncVocalNow(true);
+  if (!_isSoloOriginalMode()) _updateSeekUI();
+});
+
+vocalAudio.addEventListener("timeupdate", () => {
+  if (_isSoloOriginalMode()) _updateSeekUI();
 });
 
 seekBar.addEventListener("input", () => {
-  audio.currentTime = parseFloat(seekBar.value);
-  if (vocalAudio.src) vocalAudio.currentTime = audio.currentTime;
+  const nextSec = parseFloat(seekBar.value);
+  if (!Number.isFinite(nextSec)) return;
+  audio.currentTime = nextSec;
+  if (vocalAudio && vocalAudio.getAttribute("src") && vocalAudio.readyState >= 1 && !vocalAudio.seeking) {
+    try { vocalAudio.currentTime = nextSec; } catch (_) {}
+  }
   if (lyricPlayer) {
-    const ms = Math.max(0, Math.round(audio.currentTime * 1000 + syncOffsetMs));
+    const ms = Math.max(0, Math.round(nextSec * 1000 + syncOffsetMs));
     lyricPlayer.setCurrentTime(ms, true);
   }
   updateSkipIntroButton();

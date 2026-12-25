@@ -318,7 +318,8 @@
 
     const profile = {
       mode: "personal_local",
-      gateway_url: DEFAULT_SHARED_GATEWAY_URL,
+      gateway_url: DEFAULT_SHARED_WEB_URL,
+      worker_url: DEFAULT_SHARED_GATEWAY_URL,
       sep_engine: sepEngine,
       local_model: localModel,
       local_cache_dir: cacheDir,
@@ -331,7 +332,7 @@
         await _tauriInvoke("save_app_profile", {
           profile: {
             mode: "personal_local",
-            gateway_url: DEFAULT_SHARED_GATEWAY_URL,
+            gateway_url: DEFAULT_SHARED_WEB_URL,
             local_cache_dir: cacheDir,
             max_cache_gb: maxCacheGb,
           },
@@ -340,36 +341,49 @@
       } catch (_) {}
     }
 
-    // Best-effort sync to running local FastAPI backend
-    try {
-      await fetch("/api/separator-config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          engine: sepEngine,
-          colab_url: "",
-          local_model: localModel,
-          karaoke_mode: "backing",
-          auto_align_lyrics: true,
-          prefer_official_inst: true,
-        }),
-      });
-    } catch (_) {}
-
-    if (cookiesTxt) {
+    // Only sync settings to a real Local backend (never POST to Cloudflare Pages!)
+    const isLocalOrigin = /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "");
+    const localBase = isLocalOrigin ? "" : (_isTauri() ? "http://127.0.0.1:8000" : "");
+    if (isLocalOrigin || _isTauri()) {
       try {
-        await fetch("/api/system/cookies", {
+        await fetch(`${localBase}/api/separator-config`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cookies_text: cookiesTxt }),
+          body: JSON.stringify({
+            engine: sepEngine,
+            colab_url: "",
+            local_model: localModel,
+            karaoke_mode: "backing",
+            auto_align_lyrics: true,
+            prefer_official_inst: true,
+          }),
         });
       } catch (_) {}
-    }
 
-    if (mvsepKey) {
-      try {
-        localStorage.setItem("karaoke_mvsep_key_hint", "saved");
-      } catch (_) {}
+      if (cookiesTxt) {
+        try {
+          await fetch(`${localBase}/api/system/cookies`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cookies_text: cookiesTxt }),
+          });
+        } catch (_) {}
+      }
+
+      if (mvsepKey) {
+        try {
+          await fetch(`${localBase}/api/system/mvsep-key`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ api_key: mvsepKey }),
+          });
+        } catch (_) {}
+      }
+
+      if (!isLocalOrigin && _isTauri()) {
+        window.location.href = "http://127.0.0.1:8000/";
+        return;
+      }
     }
 
     closeDesktopModeModal();

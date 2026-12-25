@@ -73,9 +73,20 @@ jobs:
 
       - name: Build Private Admin Variant (manual dispatch only)
         if: ${{ inputs.build_admin == true }}
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          cargo install tauri-cli --version "^2" --locked || true
+          cargo tauri build ${{ matrix.args }} ${{ matrix.bundle_targets }} --config src-tauri/tauri.admin.conf.json --features admin-mode
+
+      - name: Upload Private Admin Artifacts
+        if: ${{ inputs.build_admin == true }}
+        uses: actions/upload-artifact@v4
         with:
-          projectPath: .
-          args: ${{ matrix.args }} ${{ matrix.bundle_targets }} --config src-tauri/tauri.admin.conf.json --features admin-mode
+          name: karaoke-studio-admin-${{ matrix.platform }}
+          path: |
+            src-tauri/target/*/release/bundle/dmg/*.dmg
+            src-tauri/target/*/release/bundle/macos/*.app
+            src-tauri/target/*/release/bundle/nsis/*.exe
+            src-tauri/target/*/release/bundle/msi/*.msi
+          if-no-files-found: warn
+          retention-days: 7
