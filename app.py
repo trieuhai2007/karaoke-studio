@@ -2001,11 +2001,30 @@ def admin_batch_refetch_lyrics(req: AdminBatchIdsRequest):
             data["ttml"] = lrc_found
         else:
             data.pop("ttml", None)
+        data["lyrics_source"] = src
+        try:
+            from server.lyrics_verify import verify_lyrics_match
+            data["lyrics_verify"] = verify_lyrics_match(
+                lrc=data.get("lrc") or "",
+                ttml=data.get("ttml") or "",
+                title=title,
+                artist=artist,
+                duration=dur,
+            )
+        except Exception:
+            pass
         _attach_jp_romanization_safe(data, force=False, try_online=True)
         data["updated_at"] = now
         mf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         found_vids.append(vid)
-        results.append({"video_id": vid, "ok": True, "source": src, "is_word": new_is_word, "title": title})
+        results.append({
+            "video_id": vid,
+            "ok": True,
+            "source": src,
+            "is_word": new_is_word,
+            "title": title,
+            "verify_status": (data.get("lyrics_verify") or {}).get("status", ""),
+        })
 
     if found_vids:
         upload_meta_batch_async(found_vids, "admin-batch-lyrics")
@@ -2652,6 +2671,17 @@ def refetch_lyrics(video_id: str, req: RefetchLyricsRequest):
         data["lrc"] = found_lrc
         data.pop("ttml", None)
     data["lyrics_source"] = source
+    try:
+        from server.lyrics_verify import verify_lyrics_match
+        data["lyrics_verify"] = verify_lyrics_match(
+            lrc=data.get("lrc") or "",
+            ttml=data.get("ttml") or "",
+            title=title,
+            artist=artist,
+            duration=duration,
+        )
+    except Exception:
+        pass
     _attach_jp_romanization_safe(data, force=False, try_online=True)
     data["updated_at"] = round(time.time(), 3)
     meta_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

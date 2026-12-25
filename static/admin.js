@@ -93,6 +93,7 @@ function renderStats() {
   setVal("kpi-duplicates", st.duplicates || 0);
   setVal("kpi-messy", st.messy_titles || 0);
   setVal("kpi-bad-art", st.bad_artwork || 0);
+  setVal("kpi-lyr-mismatch", st.lyrics_mismatch || 0);
   setVal("kpi-jp-rom", st.jp_no_official_romaji || 0);
   setVal("kpi-approved", st.approved || 0);
 
@@ -154,6 +155,7 @@ function getFilteredSongs() {
     if (activeIssue === "duplicates" && !s.duplicate_group) return false;
     if (activeIssue === "messy_title" && !s.messy_title) return false;
     if (activeIssue === "bad_artwork" && s.artwork_status === "ok") return false;
+    if (activeIssue === "lyrics_mismatch" && !(s.lyrics_verify_status === "mismatch" || Boolean(s.lyrics_timing_issue))) return false;
     if (activeIssue === "missing_audio" && !s.missing_audio) return false;
     if (activeIssue === "has_rap" && !(s.rap_count > 0)) return false;
     if (activeIssue === "official_inst" && s.karaoke_mode !== "official_inst") return false;
@@ -245,10 +247,17 @@ function renderTable() {
     const thumbVer = Math.floor(Number(s.updated_at) || 0);
     const thumbSrc = `/api/thumb/${vid}${thumbVer > 0 ? `?v=${thumbVer}` : ""}`;
 
+    const lyrMismatchBadge = s.lyrics_verify_status === "mismatch"
+      ? `<span class="tag none" title="Nghi lệch lời (${s.lyrics_verify_score != null ? Math.round(s.lyrics_verify_score * 100) + '%' : '?'})">⚠️ Lệch ${s.lyrics_verify_score != null ? Math.round(s.lyrics_verify_score * 100) + "%" : "lời"}</span>`
+      : s.lyrics_timing_issue
+        ? `<span class="tag messy" title="Timing bất thường: ${escapeHtml(s.lyrics_timing_issue)}">⏱️ Timing</span>`
+        : "";
+
     const extraBadges = [
       s.duplicate_group ? `<span class="tag dup">👯 ${escapeHtml(s.duplicate_group)} (${s.duplicate_count})</span>` : "",
       s.messy_title ? `<span class="tag messy">🏷️ Tên rác</span>` : "",
       artBadge,
+      lyrMismatchBadge,
     ].filter(Boolean).join(" ");
 
     const statusBtn = s.approved

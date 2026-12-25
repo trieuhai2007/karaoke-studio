@@ -53,6 +53,10 @@
         <span class="kpi-label">🖼️ Bìa lỗi / 16:9</span>
         <span class="kpi-val warn" id="kpi-bad-art">—</span>
       </button>
+      <button class="kpi-card" data-issue="lyrics_mismatch" onclick="setIssueFilter('lyrics_mismatch')">
+        <span class="kpi-label">⚠️ Nghi lệch lời</span>
+        <span class="kpi-val err" id="kpi-lyr-mismatch">—</span>
+      </button>
       <button class="kpi-card" data-issue="jp_romaji" onclick="setIssueFilter('jp_romaji')">
         <span class="kpi-label">🇯🇵 Thiếu Romaji chuẩn</span>
         <span class="kpi-val sky" id="kpi-jp-rom">—</span>
@@ -230,6 +234,6 @@
   <div id="toast" class="toast"></div>
   <audio id="dock-audio-inst" preload="auto"></audio>
   <audio id="dock-audio-voc" preload="auto"></audio>
-  <script src="/static/admin.js?v=20261225a"></script>
+  <script src="/static/admin.js?v=20261225b"></script>
 </body>
 </html>

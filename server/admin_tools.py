@@ -320,6 +320,10 @@ def scan_admin_library() -> dict:
             missing_audio = (not has_local_inst) and (not has_inst_url)
             art_info = inspect_song_artwork(entry)
             art_size = f"{art_info['width']}x{art_info['height']}" if art_info["width"] and art_info["height"] else ""
+            lv = data.get("lyrics_verify") if isinstance(data.get("lyrics_verify"), dict) else {}
+            lv_status = str(lv.get("status") or "")
+            lv_score = lv.get("score")
+            lv_timing = str(lv.get("timing_issue") or "")
 
             songs.append({
                 "video_id": vid,
@@ -347,6 +351,9 @@ def scan_admin_library() -> dict:
                 "artwork_status": art_info["status"],
                 "artwork_size": art_size,
                 "artwork_source": str(data.get("artwork_source") or ""),
+                "lyrics_verify_status": lv_status,
+                "lyrics_verify_score": float(lv_score) if isinstance(lv_score, (int, float)) else None,
+                "lyrics_timing_issue": lv_timing,
                 "size_mb": round(total_bytes / (1024 * 1024), 2),
                 "updated_at": float(data.get("updated_at") or meta_file.stat().st_mtime),
                 "duplicate_group": "",
@@ -384,6 +391,9 @@ def scan_admin_library() -> dict:
         "duplicate_groups": dup_idx,
         "messy_titles": sum(1 for s in songs if s["messy_title"]),
         "bad_artwork": sum(1 for s in songs if s["artwork_status"] != "ok"),
+        "lyrics_mismatch": sum(
+            1 for s in songs if s["lyrics_verify_status"] == "mismatch" or bool(s["lyrics_timing_issue"])
+        ),
         "missing_audio": sum(1 for s in songs if s["missing_audio"]),
         "jp_no_official_romaji": sum(
             1 for s in songs if s["category"] == "jp" and s["has_lyrics"] and s["roman_source"] not in ("lyrical_nonsense", "manual")
