@@ -899,8 +899,21 @@ function setVocalLevel(val) {
   if (!guideVocalActive) {
     cancelAnimationFrame(_guideAnimRaf);
     _guideAnimRaf = null;
-    effectiveVocalLevel = vocalLevel;
-    applyAudioMix(effectiveVocalLevel);
+    // Với bài không có track vocals.mp3 riêng (chỉ có original.mp3), trộn 2 bản 1%–99% gây dội pha/glitch kép beat.
+    // Tự chuyển mượt sang bản gốc (100%) khi mở > 0% để nghe sạch tuyệt đối!
+    if (!hasSeparateVocals && vocalLevel > 0 && vocalLevel < 1) {
+      effectiveVocalLevel = 1;
+      _animateVocalMixTo(1, 140);
+      if (window._combToastVid !== currentSong?.video_id) {
+        window._combToastVid = currentSong?.video_id || "__shown__";
+        if (typeof showToast === "function") {
+          showToast("ℹ️ Bài này dùng Official Inst (không có vocals riêng) — chuyển mượt sang bản gốc để tránh dội pha.");
+        }
+      }
+    } else {
+      effectiveVocalLevel = vocalLevel;
+      applyAudioMix(effectiveVocalLevel);
+    }
   }
 }
 
@@ -2761,18 +2774,54 @@ function togglePlay() {
   if (audio.paused) audio.play(); else audio.pause();
 }
 
+let _lastVocalSeekMs = 0;
+
 function syncVocalNow(forcePlay = false, tight = false) {
   if (!vocalAudio || !vocalAudio.getAttribute("src")) return;
   // KHÔNG bao giờ gọi lại vocalAudio.currentTime khi trình duyệt đang seek/đệm HTTP Range từ mạng,
   // tránh vòng lặp hủy-và-tải-lại vô tận trên bản Online/Cloud!
   if (vocalAudio.readyState < 1 || vocalAudio.seeking) return;
   try {
+    const baseRate = Number.isFinite(playbackTempo) ? playbackTempo : 1;
     const target = Math.max(0, audio.currentTime || 0);
-    const drift = Math.abs((vocalAudio.currentTime || 0) - target);
-    const maxDrift = tight ? 0.08 : 0.25;
-    if (drift > maxDrift && (vocalAudio.readyState >= 2 || (vocalAudio.currentTime < 0.05 && target > 0.5))) {
+    const cur = vocalAudio.currentTime || 0;
+    const diff = target - cur; // > 0 nghĩa là vocalAudio đang trễ sau audio
+    const drift = Math.abs(diff);
+    const nowMs = Date.now();
+
+    if (tight) {
+      // Chỉ hard-seek khi người dùng chủ động tua / play từ đầu / đổi dòng lời
+      if (drift > 0.09 && vocalAudio.readyState >= 1) {
+        vocalAudio.currentTime = target;
+        _lastVocalSeekMs = nowMs;
+      }
+      if (Math.abs((vocalAudio.playbackRate || 1) - baseRate) > 0.002) {
+        vocalAudio.playbackRate = baseRate;
+      }
+    } else if (drift <= 0.04) {
+      // Đã khóa pha mượt: trả về đúng tốc độ gốc
+      if (Math.abs((vocalAudio.playbackRate || 1) - baseRate) > 0.002) {
+        vocalAudio.playbackRate = baseRate;
+      }
+    } else if (drift <= 0.55) {
+      // Lệch nhỏ (40–550ms): chỉnh nhẹ playbackRate ±5% để trượt mượt về đúng nhịp (0 glitch, 0 click!)
+      const nudge = Math.max(-0.05, Math.min(0.05, diff * 0.18));
+      const wantRate = Math.max(0.75, Math.min(1.25, baseRate * (1 + nudge)));
+      vocalAudio.preservesPitch = true;
+      vocalAudio.webkitPreservesPitch = true;
+      if (Math.abs((vocalAudio.playbackRate || 1) - wantRate) > 0.004) {
+        vocalAudio.playbackRate = wantRate;
+      }
+    } else if (
+      (vocalAudio.readyState >= 2 || (cur < 0.05 && target > 0.5)) &&
+      nowMs - _lastVocalSeekMs > 1500
+    ) {
+      // Lệch lớn > 550ms & đã qua cooldown 1.5s: hard-seek 1 lần duy nhất
       vocalAudio.currentTime = target;
+      vocalAudio.playbackRate = baseRate;
+      _lastVocalSeekMs = nowMs;
     }
+
     if (forcePlay && !audio.paused && vocalAudio.paused && vocalAudio.readyState >= 2) {
       vocalAudio.play().catch(() => {});
     }
@@ -2809,8 +2858,14 @@ audio.addEventListener("pause", () => {
   if (lyricPlayer && lyricPlayer.pause) lyricPlayer.pause();
 });
 
+audio.addEventListener("waiting", () => {
+  if (vocalAudio && !vocalAudio.paused) vocalAudio.pause();
+});
+audio.addEventListener("playing", () => {
+  syncVocalNow(true, false);
+});
 audio.addEventListener("seeked", () => syncVocalNow(!audio.paused, true));
-vocalAudio.addEventListener("canplay", () => { if (!audio.paused) syncVocalNow(true, true); });
+vocalAudio.addEventListener("canplay", () => { if (!audio.paused) syncVocalNow(true, false); });
 
 audio.addEventListener("timeupdate", () => {
   if (!audio.paused) syncVocalNow(true);
