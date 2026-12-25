@@ -1,16 +1,21 @@
+mod media_cache;
+
+use media_cache::{extract_https_host, start_local_media_server, MediaCacheState, MediaCacheStats};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 /// Live Cloudflare Pages web UI URL (serves index.html and proxies /api/* & /media/* to Worker).
 pub const DEFAULT_SHARED_WEB_URL: &str = "https://karaoke-studio-el8.pages.dev";
 /// Deployed Cloudflare Worker gateway URL for the shared karaoke library.
 pub const DEFAULT_SHARED_GATEWAY_URL: &str = "https://karaoke-media-gateway.karaohyeah.workers.dev";
+pub const APP_VERSION: &str = "0.0.1-alpha";
 pub const LOCAL_BACKEND_PORT: u16 = 8000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,10 +23,12 @@ pub const LOCAL_BACKEND_PORT: u16 = 8000;
 pub struct AppProfile {
     /// "unset" | "shared_cloud" | "personal_local"
     pub mode: String,
-    /// Configured shared library / Cloudflare Worker URL
+    /// Configured shared library web UI URL
     pub gateway_url: String,
     /// Optional local library folder override for personal_local mode
     pub local_cache_dir: String,
+    /// Path to karaoke-local repository containing app.py and venv/ (needed when launching from /Applications/)
+    pub repo_dir: String,
     /// Max local cache size in GB (0 = unlimited)
     pub max_cache_gb: u32,
 }
@@ -32,12 +39,74 @@ impl Default for AppProfile {
             mode: "unset".to_string(),
             gateway_url: DEFAULT_SHARED_WEB_URL.to_string(),
             local_cache_dir: String::new(),
+            repo_dir: default_repo_dir(),
             max_cache_gb: 20,
         }
     }
 }
 
-struct BackendState(Mutex<Option<Child>>);
+#[derive(Debug, Clone, Serialize)]
+pub struct BackendStatus {
+    pub running: bool,
+    pub port: u16,
+    pub repo_dir: String,
+    pub venv_found: bool,
+    pub last_error: Option<String>,
+}
+
+struct BackendState {
+    child: Mutex<Option<Child>>,
+    last_error: Mutex<Option<String>>,
+}
+
+fn default_repo_dir() -> String {
+    if let Ok(env_dir) = std::env::var("KARAOKE_REPO_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("app.py").is_file() && find_python_in_repo(&cwd).is_some() {
+            return cwd.to_string_lossy().to_string();
+        }
+    }
+    String::new()
+}
+
+fn resolve_repo_dir(profile: &AppProfile) -> Option<PathBuf> {
+    let configured = profile.repo_dir.trim();
+    if !configured.is_empty() {
+        return Some(PathBuf::from(configured));
+    }
+    if let Ok(env_dir) = std::env::var("KARAOKE_REPO_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("app.py").is_file() {
+            return Some(cwd);
+        }
+    }
+    None
+}
+
+fn find_python_in_repo(repo_dir: &Path) -> Option<PathBuf> {
+    let candidates: &[&str] = if cfg!(windows) {
+        &["venv/Scripts/python.exe", ".venv/Scripts/python.exe"]
+    } else {
+        &["venv/bin/python", ".venv/bin/python"]
+    };
+    for rel in candidates {
+        let p = repo_dir.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
 
 fn profile_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app
@@ -51,7 +120,10 @@ fn profile_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 fn load_profile_internal(app: &tauri::AppHandle) -> AppProfile {
     if let Ok(path) = profile_path(app) {
         if let Ok(raw) = fs::read_to_string(path) {
-            if let Ok(p) = serde_json::from_str::<AppProfile>(&raw) {
+            if let Ok(mut p) = serde_json::from_str::<AppProfile>(&raw) {
+                if p.repo_dir.trim().is_empty() {
+                    p.repo_dir = default_repo_dir();
+                }
                 return p;
             }
         }
@@ -66,33 +138,62 @@ fn is_port_open(port: u16) -> bool {
     false
 }
 
-fn find_python_bin() -> &'static str {
-    if PathBuf::from("./venv/bin/python").exists() {
-        "./venv/bin/python"
-    } else if PathBuf::from("venv/Scripts/python.exe").exists() {
-        "venv/Scripts/python.exe"
-    } else if cfg!(windows) {
-        "python"
-    } else {
-        "python3"
+fn wait_for_port(port: u16, timeout: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if is_port_open(port) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(150));
     }
+    false
+}
+
+fn allowed_media_hosts(profile: &AppProfile) -> Vec<String> {
+    let mut hosts = Vec::new();
+    if let Some(h) = extract_https_host(DEFAULT_SHARED_GATEWAY_URL) {
+        hosts.push(h);
+    }
+    if let Some(h) = extract_https_host(&profile.gateway_url) {
+        if !hosts.iter().any(|x| x.eq_ignore_ascii_case(&h)) {
+            hosts.push(h);
+        }
+    }
+    hosts
 }
 
 fn spawn_local_backend(profile: &AppProfile) -> Result<Option<Child>, String> {
     if is_port_open(LOCAL_BACKEND_PORT) {
         return Ok(None);
     }
-    let mut cmd = Command::new(find_python_bin());
-    cmd.args([
-        "-m",
-        "uvicorn",
-        "app:app",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        &LOCAL_BACKEND_PORT.to_string(),
-    ])
-    .env("CLOUD_MODE", "0");
+    let repo_dir = resolve_repo_dir(profile).ok_or_else(|| {
+        "MISSING_VENV: Chưa đặt thư mục repo (repo_dir) chứa app.py và venv/.".to_string()
+    })?;
+    if !repo_dir.join("app.py").is_file() {
+        return Err(format!(
+            "MISSING_VENV: Không tìm thấy app.py trong '{}'.",
+            repo_dir.to_string_lossy()
+        ));
+    }
+    let python_bin = find_python_in_repo(&repo_dir).ok_or_else(|| {
+        format!(
+            "MISSING_VENV: Không tìm thấy venv Python trong '{}'. Hãy chọn đúng thư mục repo hoặc tạo venv.",
+            repo_dir.to_string_lossy()
+        )
+    })?;
+
+    let mut cmd = Command::new(&python_bin);
+    cmd.current_dir(&repo_dir)
+        .args([
+            "-m",
+            "uvicorn",
+            "app:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &LOCAL_BACKEND_PORT.to_string(),
+        ])
+        .env("CLOUD_MODE", "0");
     if !profile.local_cache_dir.trim().is_empty() {
         cmd.env("KARAOKE_CACHE_DIR", profile.local_cache_dir.trim());
     }
@@ -100,6 +201,14 @@ fn spawn_local_backend(profile: &AppProfile) -> Result<Option<Child>, String> {
         .spawn()
         .map_err(|e| format!("Cannot start local FastAPI backend: {e}"))?;
     Ok(Some(child))
+}
+
+fn set_backend_error(app: &tauri::AppHandle, err: Option<String>) {
+    if let Some(state) = app.try_state::<BackendState>() {
+        if let Ok(mut guard) = state.last_error.lock() {
+            *guard = err;
+        }
+    }
 }
 
 #[tauri::command]
@@ -122,22 +231,85 @@ fn save_app_profile(app: tauri::AppHandle, profile: AppProfile) -> Result<AppPro
 }
 
 #[tauri::command]
+fn get_backend_status(app: tauri::AppHandle) -> BackendStatus {
+    let profile = load_profile_internal(&app);
+    let repo_dir_opt = resolve_repo_dir(&profile);
+    let venv_found = repo_dir_opt
+        .as_ref()
+        .map(|d| d.join("app.py").is_file() && find_python_in_repo(d).is_some())
+        .unwrap_or(false);
+    let last_error = app
+        .try_state::<BackendState>()
+        .and_then(|s| s.last_error.lock().ok().and_then(|g| g.clone()));
+    BackendStatus {
+        running: is_port_open(LOCAL_BACKEND_PORT),
+        port: LOCAL_BACKEND_PORT,
+        repo_dir: repo_dir_opt
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_else(|| profile.repo_dir.clone()),
+        venv_found,
+        last_error,
+    }
+}
+
+#[tauri::command]
 fn start_local_backend(app: tauri::AppHandle) -> Result<bool, String> {
     let profile = load_profile_internal(&app);
-    match spawn_local_backend(&profile)? {
-        Some(child) => {
+    match spawn_local_backend(&profile) {
+        Ok(Some(child)) => {
+            set_backend_error(&app, None);
             if let Some(state) = app.try_state::<BackendState>() {
-                if let Ok(mut guard) = state.0.lock() {
+                if let Ok(mut guard) = state.child.lock() {
                     if let Some(mut old) = guard.take() {
                         let _ = old.kill();
                     }
                     *guard = Some(child);
                 }
             }
+            let _ = wait_for_port(LOCAL_BACKEND_PORT, Duration::from_secs(5));
             Ok(true)
         }
-        None => Ok(false), // Already running
+        Ok(None) => {
+            set_backend_error(&app, None);
+            Ok(false) // Already running
+        }
+        Err(err) => {
+            set_backend_error(&app, Some(err.clone()));
+            Err(err)
+        }
     }
+}
+
+#[tauri::command]
+fn cache_song_media(
+    app: tauri::AppHandle,
+    video_id: String,
+    filename: String,
+    url: String,
+) -> Result<String, String> {
+    let profile = load_profile_internal(&app);
+    let hosts = allowed_media_hosts(&profile);
+    let cache = app
+        .try_state::<MediaCacheState>()
+        .ok_or_else(|| "Media cache state not initialized".to_string())?;
+    cache.ensure_cached(&video_id, &filename, &url, &hosts, profile.max_cache_gb)
+}
+
+#[tauri::command]
+fn get_media_cache_stats(app: tauri::AppHandle) -> Result<MediaCacheStats, String> {
+    let profile = load_profile_internal(&app);
+    let cache = app
+        .try_state::<MediaCacheState>()
+        .ok_or_else(|| "Media cache state not initialized".to_string())?;
+    Ok(cache.stats(profile.max_cache_gb))
+}
+
+#[tauri::command]
+fn clear_media_cache(app: tauri::AppHandle) -> Result<u64, String> {
+    let cache = app
+        .try_state::<MediaCacheState>()
+        .ok_or_else(|| "Media cache state not initialized".to_string())?;
+    Ok(cache.clear())
 }
 
 fn resolve_shared_web_url(profile: &AppProfile) -> String {
@@ -155,47 +327,103 @@ pub fn run() {
     let is_admin = cfg!(feature = "admin-mode");
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .manage(BackendState(Mutex::new(None)))
+        .manage(BackendState {
+            child: Mutex::new(None),
+            last_error: Mutex::new(None),
+        })
         .invoke_handler(tauri::generate_handler![
             is_admin_build,
             get_app_profile,
             save_app_profile,
+            get_backend_status,
             start_local_backend,
+            cache_song_media,
+            get_media_cache_stats,
+            clear_media_cache,
         ])
         .setup(move |app| {
             let profile = load_profile_internal(app.handle());
+
+            // Start local HTTP Range MP3 cache server for shared_cloud desktop playback from SSD.
+            let cache_base = app
+                .path()
+                .app_cache_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("karaoke-studio-cache"))
+                .join("mp3_cache");
+            let cache_base_url = match start_local_media_server(cache_base.clone()) {
+                Ok(port) => {
+                    let state = MediaCacheState::new(cache_base, port);
+                    let base = state.base_url();
+                    app.manage(state);
+                    base
+                }
+                Err(err) => {
+                    eprintln!("[MediaCache] disabled: {err}");
+                    String::new()
+                }
+            };
+
+            let mut backend_ready = false;
             if is_admin || profile.mode == "personal_local" {
-                if let Ok(Some(child)) = spawn_local_backend(&profile) {
-                    if let Some(state) = app.try_state::<BackendState>() {
-                        if let Ok(mut guard) = state.0.lock() {
-                            *guard = Some(child);
+                match spawn_local_backend(&profile) {
+                    Ok(Some(child)) => {
+                        set_backend_error(app.handle(), None);
+                        if let Some(state) = app.try_state::<BackendState>() {
+                            if let Ok(mut guard) = state.child.lock() {
+                                *guard = Some(child);
+                            }
                         }
+                        backend_ready = wait_for_port(LOCAL_BACKEND_PORT, Duration::from_secs(5));
+                    }
+                    Ok(None) => {
+                        set_backend_error(app.handle(), None);
+                        backend_ready = true;
+                    }
+                    Err(err) => {
+                        eprintln!("[LocalBackend] {err}");
+                        set_backend_error(app.handle(), Some(err));
                     }
                 }
             }
 
+            let cache_base_json =
+                serde_json::to_string(&cache_base_url).unwrap_or_else(|_| "\"\"".to_string());
+            let worker_json = serde_json::to_string(DEFAULT_SHARED_GATEWAY_URL)
+                .unwrap_or_else(|_| "\"\"".to_string());
+            let version_json =
+                serde_json::to_string(APP_VERSION).unwrap_or_else(|_| "\"\"".to_string());
             let init_js = format!(
-                "window.__KARAOKE_TAURI__ = true; window.__KARAOKE_ADMIN_BUILD__ = {};",
-                if is_admin { "true" } else { "false" }
+                "window.__KARAOKE_TAURI__ = true; window.__KARAOKE_ADMIN_BUILD__ = {}; window.__KARAOKE_CACHE_BASE__ = {}; window.__KARAOKE_WORKER_URL__ = {}; window.__KARAOKE_VERSION__ = {};",
+                if is_admin { "true" } else { "false" },
+                cache_base_json,
+                worker_json,
+                version_json,
             );
 
-            // Always create main window with initialization_script so flags persist across every navigation.
-            let target_url = if is_admin || profile.mode == "personal_local" {
-                format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/")
+            // Create main window with initialization_script so flags persist across every navigation.
+            // If Admin/Local couldn't find venv/repo_dir, fall back to bundled static/index.html so user can set repo_dir.
+            let use_bundled_fallback = (is_admin || profile.mode == "personal_local") && !backend_ready;
+            let parsed_url = if use_bundled_fallback {
+                WebviewUrl::App("index.html".into())
             } else {
-                resolve_shared_web_url(&profile)
+                let target_url = if is_admin || profile.mode == "personal_local" {
+                    format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/")
+                } else {
+                    resolve_shared_web_url(&profile)
+                };
+                target_url
+                    .parse::<tauri::Url>()
+                    .map(WebviewUrl::External)
+                    .unwrap_or_else(|_| WebviewUrl::App("index.html".into()))
             };
+
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.eval(&init_js);
-                if let Ok(url) = target_url.parse::<tauri::Url>() {
+                if let WebviewUrl::External(url) = parsed_url {
                     let _ = win.navigate(url);
                 }
             } else {
-                let parsed = target_url
-                    .parse::<tauri::Url>()
-                    .map(WebviewUrl::External)
-                    .unwrap_or_else(|_| WebviewUrl::App("index.html".into()));
-                WebviewWindowBuilder::new(app, "main", parsed)
+                WebviewWindowBuilder::new(app, "main", parsed_url)
                     .title(if is_admin {
                         "Karaoke Studio Admin"
                     } else {
@@ -215,7 +443,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<BackendState>() {
-                if let Ok(mut guard) = state.0.lock() {
+                if let Ok(mut guard) = state.child.lock() {
                     if let Some(mut child) = guard.take() {
                         let _ = child.kill();
                     }

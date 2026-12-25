@@ -1,11 +1,12 @@
-/* Karaoke Studio v1.0.0 — 2-Mode Onboarding (Shared Library vs Local Only)
+/* Karaoke Studio v0.0.1-alpha — 2-Mode Onboarding (Shared Library vs Local Only)
  * - Public Tauri build hides /admin completely.
- * - Mode 1 ("Kết nối thư viện chung"): 1-click connect to pre-configured Worker URL, zero extra input.
- * - Mode 2 ("Thư viện riêng của tôi"): Local-only storage, mechanism overview + guides for each field.
+ * - Mode 1 ("Kết nối thư viện chung"): 1-click connect to pre-configured Worker URL, plays from Rust SSD cache when running in Tauri.
+ * - Mode 2 ("Thư viện riêng của tôi"): Local-only storage, repo_dir picker for venv/app.py, mechanism overview + guides for each field.
  */
 (function () {
   "use strict";
 
+  const APP_VERSION = "0.0.1-alpha";
   // Live Cloudflare Pages web app URL (serves HTML + same-origin /api/* & /media/* proxy)
   const DEFAULT_SHARED_WEB_URL = "https://karaoke-studio-el8.pages.dev";
   // Pre-configured shared library gateway URL (Cloudflare Worker + Durable Objects)
@@ -46,9 +47,13 @@
       local_model: "htdemucs",
       mvsep_api_key: "",
       local_cache_dir: "",
+      repo_dir: "",
       max_cache_gb: 20,
     };
   }
+
+  let _backendNotice = "";
+  let _cacheStats = null;
 
   function _saveLocalProfile(profile) {
     try {
@@ -86,9 +91,16 @@
     const profile = _loadLocalProfile();
 
     if (_activeView === "pick") {
+      const displayVer = window.__KARAOKE_VERSION__ || APP_VERSION;
+      const cacheInfoHtml = (_isTauri() && _cacheStats)
+        ? `<div class="dm-guide" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <span>💾 Cache nhạc SSD: <strong>${(_cacheStats.bytes / (1024 * 1024)).toFixed(1)} MB</strong> (${_cacheStats.files} file / tối đa ${_cacheStats.max_cache_gb || "∞"} GB)</span>
+            <button type="button" class="dm-btn" id="dm-clear-mp3-cache" style="padding:4px 10px;font-size:12px;">Dọn cache</button>
+          </div>`
+        : "";
       box.innerHTML = `
         <div class="dm-head">
-          <span class="dm-badge">Karaoke Studio v1.0.0</span>
+          <span class="dm-badge">Karaoke Studio v${_esc(displayVer)}</span>
           ${canClose ? `<button type="button" class="dm-btn" style="padding:5px 10px;" onclick="closeDesktopModeModal()">✕</button>` : ""}
         </div>
         <h2 id="dm-modal-title" class="dm-title">Chọn chế độ thư viện</h2>
@@ -97,7 +109,7 @@
           <button type="button" class="dm-card primary-card" id="dm-btn-connect-shared">
             <div class="dm-card-icon">🌐</div>
             <div class="dm-card-title">Kết nối thư viện chung</div>
-            <div class="dm-card-desc">Nhấn 1 phát để vào thẳng kho nhạc chung đã tách sẵn beat & lời chạy từng chữ. Không cần cấu hình, không cần đăng nhập.</div>
+            <div class="dm-card-desc">Nhấn 1 phát vào thẳng kho nhạc chung. Bản Desktop tự tải & phát từ cache SSD cục bộ cho mượt, không lag.</div>
             <div class="dm-card-cta">Vào hát ngay →</div>
           </button>
           <button type="button" class="dm-card" id="dm-btn-choose-local">
@@ -107,6 +119,7 @@
             <div class="dm-card-cta">Xem cơ chế & thiết lập →</div>
           </button>
         </div>
+        ${cacheInfoHtml}
         <div id="dm-status" class="dm-status"></div>
       `;
       box.querySelector("#dm-btn-connect-shared").onclick = _connectSharedLibrary;
@@ -115,6 +128,18 @@
         _localTab = "overview";
         _render();
       };
+      const clrBtn = box.querySelector("#dm-clear-mp3-cache");
+      if (clrBtn) {
+        clrBtn.onclick = async () => {
+          try {
+            const freed = await _tauriInvoke("clear_media_cache", {});
+            _cacheStats = await _tauriInvoke("get_media_cache_stats", {});
+            const st = document.getElementById("dm-status");
+            if (st) st.textContent = `🧹 Đã dọn ${(Number(freed || 0) / (1024 * 1024)).toFixed(1)} MB cache MP3.`;
+            _render();
+          } catch (_) {}
+        };
+      }
       return;
     }
 
@@ -147,7 +172,24 @@
       </div>
     `;
 
+    const noticeHtml = _backendNotice
+      ? `<div class="dm-guide" style="margin-bottom:12px;border-color:rgba(251,191,36,0.5);background:rgba(251,191,36,0.12);color:#fde68a;">⚠️ ${_esc(_backendNotice)}</div>`
+      : "";
+
     const setupHtml = `
+      ${noticeHtml}
+      ${_isTauri() ? `
+      <div class="dm-field">
+        <label for="dm-repo-dir">Thư mục mã nguồn repo (chứa <code>app.py</code> &amp; <code>venv/</code>)</label>
+        <input id="dm-repo-dir" class="dm-input" type="text" placeholder="/Users/ban/Documents/karaoke-local" value="${_esc(profile.repo_dir || "")}" />
+        <details class="dm-guide">
+          <summary>📖 Khi nào cần điền mục này?</summary>
+          <ol>
+            <li>Khi mở bản Desktop / Admin từ <code>/Applications/</code>, app cần biết đường dẫn tới thư mục repo có <code>venv/bin/python</code> (macOS) hoặc <code>venv\\Scripts\\python.exe</code> (Windows).</li>
+            <li>Nếu cổng <code>8000</code> đã chạy sẵn, app sẽ tự dùng luôn mà không khởi động lại backend.</li>
+          </ol>
+        </details>
+      </div>` : ""}
       <div class="dm-field">
         <label for="dm-sep-engine">Cách tách beat</label>
         <select id="dm-sep-engine" class="dm-select">
@@ -223,7 +265,7 @@
 
     box.innerHTML = `
       <div class="dm-head">
-        <span class="dm-badge">Thư viện riêng (Local)</span>
+        <span class="dm-badge">Thư viện riêng (Local) · v${_esc(window.__KARAOKE_VERSION__ || APP_VERSION)}</span>
         ${canClose ? `<button type="button" class="dm-btn" style="padding:5px 10px;" onclick="closeDesktopModeModal()">✕</button>` : ""}
       </div>
       <h2 id="dm-modal-title" class="dm-title">Thiết lập thư viện Local trên máy</h2>
@@ -290,6 +332,7 @@
             mode: "shared_cloud",
             gateway_url: DEFAULT_SHARED_WEB_URL,
             local_cache_dir: profile.local_cache_dir || "",
+            repo_dir: profile.repo_dir || "",
             max_cache_gb: Number(profile.max_cache_gb ?? 20),
           },
         });
@@ -311,6 +354,8 @@
     const localModel = document.getElementById("dm-local-model")?.value || "htdemucs";
     const mvsepKey = (document.getElementById("dm-mvsep-key")?.value || "").trim();
     const cacheDir = (document.getElementById("dm-cache-dir")?.value || "").trim();
+    const repoDirEl = document.getElementById("dm-repo-dir");
+    const repoDir = repoDirEl ? repoDirEl.value.trim() : (_loadLocalProfile().repo_dir || "");
     const maxCacheGb = Math.max(0, Number(document.getElementById("dm-max-cache")?.value || 20));
     const cookiesTxt = (document.getElementById("dm-cookies")?.value || "").trim();
 
@@ -323,6 +368,7 @@
       sep_engine: sepEngine,
       local_model: localModel,
       local_cache_dir: cacheDir,
+      repo_dir: repoDir,
       max_cache_gb: maxCacheGb,
     };
     _saveLocalProfile(profile);
@@ -334,11 +380,17 @@
             mode: "personal_local",
             gateway_url: DEFAULT_SHARED_WEB_URL,
             local_cache_dir: cacheDir,
+            repo_dir: repoDir,
             max_cache_gb: maxCacheGb,
           },
         });
         await _tauriInvoke("start_local_backend", {});
-      } catch (_) {}
+        _backendNotice = "";
+      } catch (err) {
+        _backendNotice = String(err || "Không tìm thấy venv trong thư mục repo.");
+        if (st) st.textContent = `⚠️ ${_backendNotice}`;
+        return;
+      }
     }
 
     // Only sync settings to a real Local backend (never POST to Cloudflare Pages!)
@@ -390,21 +442,96 @@
     if (typeof showToast === "function") showToast("💻 Đã lưu cấu hình thư viện Local!");
   }
 
-  window.openDesktopModeModal = function (startView) {
+  // Option A (Tauri desktop): download & cache Worker MP3s to local SSD and return 127.0.0.1 Range URLs.
+  // Falls back cleanly to original HTTPS Worker URLs on normal web or any download error.
+  window.karaokeResolveCachedSongUrls = async function (song) {
+    const fallback = {
+      instrumental_url: song?.instrumental_url || "",
+      vocals_url: song?.vocals_url || "",
+      original_url: song?.original_url || "",
+      cached: false,
+    };
+    if (!_isTauri() || !window.__KARAOKE_CACHE_BASE__ || !song || !song.video_id) {
+      return fallback;
+    }
+    const vid = String(song.video_id);
+    const tasks = [];
+    const out = { ...fallback };
+    const queueFile = (field, fname) => {
+      const rawUrl = String(song[field] || "");
+      if (!rawUrl || !rawUrl.startsWith("https://")) return;
+      tasks.push(
+        _tauriInvoke("cache_song_media", {
+          videoId: vid,
+          filename: fname,
+          url: rawUrl,
+        })
+          .then((localUrl) => {
+            if (typeof localUrl === "string" && localUrl.startsWith("http://127.0.0.1:")) {
+              out[field] = localUrl;
+              out.cached = true;
+            }
+          })
+          .catch(() => {})
+      );
+    };
+    queueFile("instrumental_url", "instrumental.mp3");
+    if (song.vocals_url) queueFile("vocals_url", "vocals.mp3");
+    else if (song.original_url) queueFile("original_url", "original.mp3");
+    if (tasks.length) await Promise.allSettled(tasks);
+    return out;
+  };
+
+  window.openDesktopModeModal = function (startView, startTab) {
     _activeView = startView === "local" ? "local" : "pick";
-    _localTab = "overview";
+    _localTab = startTab === "setup" ? "setup" : "overview";
     _render();
     _ensureModal().classList.add("open");
+    if (_isTauri()) {
+      Promise.all([
+        _tauriInvoke("get_app_profile", {}),
+        _tauriInvoke("get_media_cache_stats", {}),
+      ])
+        .then(([rustProfile, stats]) => {
+          if (rustProfile && typeof rustProfile === "object") {
+            const merged = { ..._loadLocalProfile(), ...rustProfile };
+            try { localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(merged)); } catch (_) {}
+          }
+          if (stats && typeof stats === "object") _cacheStats = stats;
+          _render();
+        })
+        .catch(() => {});
+    }
   };
 
   window.closeDesktopModeModal = function () {
     if (_modalEl) _modalEl.classList.remove("open");
   };
 
-  function _init() {
+  async function _init() {
     _applyAdminVisibility();
+    if (!_isTauri()) return;
+    try {
+      const rustProfile = await _tauriInvoke("get_app_profile", {});
+      if (rustProfile && typeof rustProfile === "object") {
+        try {
+          localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify({ ..._loadLocalProfile(), ...rustProfile }));
+        } catch (_) {}
+      }
+      const needLocal = window.__KARAOKE_ADMIN_BUILD__ === true || rustProfile?.mode === "personal_local";
+      if (needLocal) {
+        const status = await _tauriInvoke("get_backend_status", {});
+        if (status && !status.running && (!status.venv_found || status.last_error)) {
+          _backendNotice =
+            status.last_error ||
+            "Chưa tìm thấy venv Python trong thư mục repo. Hãy nhập repo_dir để khởi động backend Local/Admin.";
+          setTimeout(() => window.openDesktopModeModal("local", "setup"), 180);
+          return;
+        }
+      }
+    } catch (_) {}
     // Auto-open on first launch inside Tauri desktop app
-    if (_isTauri() && localStorage.getItem(STORAGE_KEY_CHOSEN) !== "1") {
+    if (localStorage.getItem(STORAGE_KEY_CHOSEN) !== "1") {
       setTimeout(() => window.openDesktopModeModal("pick"), 250);
     }
   }

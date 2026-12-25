@@ -21,3 +21,7 @@ models_cache/
 # Thành phần cục bộ macOS / build frontend
 Karaoke Studio.app/
 amll_build/node_modules/
+
+# Tauri build output
+src-tauri/target/
+src-tauri/gen/

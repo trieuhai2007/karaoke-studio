@@ -21,14 +21,35 @@ jobs:
         include:
           - platform: macos-latest
             args: --target aarch64-apple-darwin
-            bundle_targets: --bundles dmg,app
+            stable_bundles: --bundles dmg,app
+            prerelease_bundles: --bundles dmg,app
           - platform: windows-latest
             args: --target x86_64-pc-windows-msvc
-            bundle_targets: --bundles nsis,msi
+            stable_bundles: --bundles nsis,msi
+            # WiX MSI ProductVersion rejects semver prerelease suffixes like "-alpha".
+            # Skip MSI on alpha/beta/rc tags so Windows NSIS (.exe) always builds cleanly.
+            prerelease_bundles: --bundles nsis
     runs-on: ${{ matrix.platform }}
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Detect version & prerelease bundle targets
+        id: meta
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "bundle_targets=${{ matrix.prerelease_bundles }}" >> "$GITHUB_OUTPUT"
+            echo "is_alpha=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "bundle_targets=${{ matrix.stable_bundles }}" >> "$GITHUB_OUTPUT"
+            echo "is_alpha=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version=$VERSION"
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -51,32 +72,31 @@ jobs:
           releaseBody: |
             ## 🎤 Karaoke Studio Desktop v__VERSION__
 
-            Phiên bản desktop đầu tiên đóng gói bằng **Tauri v2** — mở phát hát ngay, **không cần mở tab Chrome**, nhẹ RAM và giữ trọn trải nghiệm mượt kiểu Apple Music.
+            Bản đóng gói **Tauri v2** (prerelease/alpha khi tag chứa `-alpha`) — mở phát hát ngay, **không cần mở tab Chrome**, nhẹ RAM và tự cache nhạc MP3 cục bộ lên SSD.
 
             ### ✨ Điểm nổi bật
-            - **Siêu nhẹ & mượt:** Dùng WebView gốc của hệ điều hành (WKWebView trên macOS, WebView2 trên Windows) — **không đóng gói Chromium**, file cài gọn nhẹ (~10–15 MB).
-            - **Giữ trọn 100% tính năng:** Chạy chữ **Word-by-Word AMLL** mượt mà, Romaji/Pinyin, nền động WebGL, chấm điểm Microphone, tách tone/nhắc giọng & Rap Assist.
+            - **Phát từ cache SSD cục bộ (`127.0.0.1` HTTP Range):** Tự tải & lưu `instrumental.mp3` + `vocals.mp3`/`original.mp3` về ổ cứng theo giới hạn `max_cache_gb` (tự dọn bài cũ nhất LRU), giảm tối đa trễ mạng & lỗi Safari 2 `<audio>`.
+            - **Siêu nhẹ & mượt:** Dùng WebView gốc của hệ điều hành (WKWebView trên macOS, WebView2 trên Windows) — **không đóng gói Chromium**.
             - **2 chế độ thư viện ngay lần đầu mở app** *(đổi lại trong ☰ → Hệ thống → Chế độ thư viện)*:
-              - **Kết nối thư viện chung:** Nhấn 1 phát vào thẳng kho nhạc chung qua Cloudflare Worker Edge, không cần cấu hình hay đăng nhập.
-              - **Thư viện riêng của tôi (Local):** Có hướng dẫn cơ chế & từng bước thiết lập (tách beat trên máy / MVSep API key, thư mục lưu Local, YouTube cookies & giới hạn cache).
-            - **Phòng QR & Mic Remote HTTPS:** Hoạt động qua Cloudflare Durable Objects (SQLite) — quét QR trên điện thoại mở mic chấm điểm mượt, không lo ngủ server.
-            - **Tách biệt bản Public & Admin:** Bản phát hành Public tự động ẩn trang quản trị `/admin`.
+              - **Kết nối thư viện chung:** Nhấn 1 phát vào thẳng kho nhạc chung qua Cloudflare Worker Edge.
+              - **Thư viện riêng của tôi (Local):** Hỗ trợ đặt `repo_dir` để chạy backend Python từ `/Applications/`, tách beat trên máy / MVSep API key, YouTube cookies & giới hạn cache.
+            - **Tách biệt bản Public & Admin:** Cùng 1 codebase, bản Public ẩn hoàn toàn `/admin`.
 
             ### 📦 File cài đặt
             - **macOS (Apple Silicon `arm64`):** tải file `.dmg`
-            - **Windows (`x64`):** tải file `-setup.exe` (NSIS) hoặc `.msi`
+            - **Windows (`x64`):** tải file `-setup.exe` (NSIS). *(Bản prerelease `-alpha` tạm bỏ `.msi` vì WiX MSI không chấp nhận hậu tố `-alpha` trong `ProductVersion`.)*
 
             > *Lưu ý macOS:* lần đầu mở nếu thấy cảnh báo Gatekeeper, chuột phải vào ứng dụng → **Open** (hoặc *System Settings → Privacy & Security → Open Anyway*).
           releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }} ${{ matrix.bundle_targets }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          args: ${{ matrix.args }} ${{ steps.meta.outputs.bundle_targets }}
 
       - name: Build Private Admin Variant (manual dispatch only)
         if: ${{ inputs.build_admin == true }}
         shell: bash
         run: |
           cargo install tauri-cli --version "^2" --locked || true
-          cargo tauri build ${{ matrix.args }} ${{ matrix.bundle_targets }} --config src-tauri/tauri.admin.conf.json --features admin-mode
+          cargo tauri build ${{ matrix.args }} ${{ steps.meta.outputs.bundle_targets }} --config src-tauri/tauri.admin.conf.json --features admin-mode
 
       - name: Upload Private Admin Artifacts
         if: ${{ inputs.build_admin == true }}

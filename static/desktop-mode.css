@@ -1,4 +1,4 @@
-/* Karaoke Studio v1.0.0 — 2-Mode Onboarding Modal (Shared Library vs Local Only) */
+/* Karaoke Studio v0.0.1-alpha — 2-Mode Onboarding Modal (Shared Library vs Local Only) */
 
 .dm-backdrop {
   position: fixed;
@@ -86,7 +86,16 @@
   transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
   gap: 8px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  white-space: normal;
+  flex-shrink: 1;
+  overflow: hidden;
+  overflow-wrap: break-word;
 }
 
 .dm-card:hover {
@@ -108,12 +117,17 @@
 .dm-card-title {
   font-size: 16px;
   font-weight: 700;
+  white-space: normal;
+  width: 100%;
 }
 
 .dm-card-desc {
   font-size: 12.5px;
   line-height: 1.5;
   color: rgba(235, 240, 255, 0.74);
+  white-space: normal;
+  word-break: break-word;
+  width: 100%;
 }
 
 .dm-card-cta {

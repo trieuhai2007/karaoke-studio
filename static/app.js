@@ -1912,7 +1912,48 @@ function returnToHomeStage(showNotice = false, hasPending = false) {
   }
 }
 
+let _activeSongLoadToken = 0;
+
+function _attachAndPlaySongAudio(data, resolvedUrls) {
+  const instUrl = resolvedUrls.instrumental_url || data.instrumental_url;
+  const vocUrl = resolvedUrls.vocals_url || "";
+  const origUrl = resolvedUrls.original_url || "";
+  if (vocUrl) data.vocals_url = vocUrl;
+  if (origUrl) data.original_url = origUrl;
+  hasSeparateVocals = Boolean(vocUrl);
+
+  audio.pause();
+  audio.currentTime = 0;
+  audio.src = instUrl;
+  audio.load();
+  vocalAudio.pause();
+  vocalAudio.currentTime = 0;
+  const guideTrackUrl = hasSeparateVocals ? vocUrl : origUrl;
+  // Ở Chế độ Máy nhẹ (liteMode) khi mức giọng 0%: tải lười hẳn để nhẹ RAM/CPU.
+  // Ở bản Cloud (!liteMode) khi mức giọng 0%: chờ 0.8s sau khi phát rồi âm thầm đệm trước vocals.mp3.
+  if (liteMode && vocalLevel === 0) {
+    vocalAudio.removeAttribute("src");
+    vocalAudio.load();
+  } else if (cloudModeActive && vocalLevel === 0 && !resolvedUrls.cached) {
+    vocalAudio.removeAttribute("src");
+    vocalAudio.load();
+    _scheduleVocalPreload(data, guideTrackUrl);
+  } else {
+    vocalAudio.preload = "auto";
+    vocalAudio.src = guideTrackUrl;
+    if (vocalAudio.src) vocalAudio.load();
+  }
+  applyAudioMix();
+  applyPlaybackRate();
+  if (vocalLevel > 0 && guideTrackUrl && vocalAudio.getAttribute("src")) {
+    _startDualAudioTogether(data.video_id);
+  } else {
+    audio.play().catch(() => {});
+  }
+}
+
 function loadSong(data, fromAutoplay = false) {
+  const loadToken = ++_activeSongLoadToken;
   window.Screensaver?.close();
   window.MicHandoff?.cancel();
   window.BirthdayFX?.onSongLoaded(data);
@@ -1972,32 +2013,33 @@ function loadSong(data, fromAutoplay = false) {
   _cancelVocalMixWait();
   stopGuideVocal();
   audio.pause();
-  audio.currentTime = 0;
-  audio.src = data.instrumental_url;
-  audio.load();
   vocalAudio.pause();
-  vocalAudio.currentTime = 0;
-  const guideTrackUrl = hasSeparateVocals ? data.vocals_url : (data.original_url || "");
-  // Ở Chế độ Máy nhẹ (liteMode) khi mức giọng 0%: tải lười hẳn để nhẹ RAM/CPU.
-  // Ở bản Cloud (!liteMode) khi mức giọng 0%: chờ 3.5s sau khi phát rồi âm thầm đệm trước vocals.mp3 (vừa không tốn băng thông khi lướt bài, vừa Nhắc giọng tức thì 0ms!)
-  if (liteMode && vocalLevel === 0) {
-    vocalAudio.removeAttribute("src");
-    vocalAudio.load();
-  } else if (cloudModeActive && vocalLevel === 0) {
-    vocalAudio.removeAttribute("src");
-    vocalAudio.load();
-    _scheduleVocalPreload(data, guideTrackUrl);
+
+  const useDesktopCache =
+    cloudModeActive &&
+    Boolean(window.__KARAOKE_TAURI__ && window.__KARAOKE_CACHE_BASE__) &&
+    typeof window.karaokeResolveCachedSongUrls === "function";
+
+  if (useDesktopCache) {
+    const slowToastTimer = setTimeout(() => {
+      if (loadToken === _activeSongLoadToken && typeof showToast === "function") {
+        showToast("💾 Đang tải nhạc về cache máy để phát mượt...");
+      }
+    }, 450);
+    window
+      .karaokeResolveCachedSongUrls(data)
+      .then((resolved) => {
+        clearTimeout(slowToastTimer);
+        if (loadToken !== _activeSongLoadToken) return;
+        _attachAndPlaySongAudio(data, resolved);
+      })
+      .catch(() => {
+        clearTimeout(slowToastTimer);
+        if (loadToken !== _activeSongLoadToken) return;
+        _attachAndPlaySongAudio(data, data);
+      });
   } else {
-    vocalAudio.preload = "auto";
-    vocalAudio.src = guideTrackUrl;
-    if (vocalAudio.src) vocalAudio.load();
-  }
-  applyAudioMix();
-  applyPlaybackRate();
-  if (vocalLevel > 0 && guideTrackUrl && vocalAudio.getAttribute("src")) {
-    _startDualAudioTogether(data.video_id);
-  } else {
-    audio.play().catch(() => {});
+    _attachAndPlaySongAudio(data, data);
   }
 
   applyLyricsToPlayer(data);
