@@ -224,10 +224,23 @@ export default {
       return jsonResponse(
         {
           ok: true,
+          cloud_mode: true,
           gateway: "karaoke-media-gateway",
           storage_backend: String(env.STORAGE_BACKEND || "hf"),
           signed_urls: Boolean(String(env.SIGNING_SECRET || "").trim()),
           hf_configured: Boolean(String(env.HF_TOKEN || "").trim()),
+        },
+        200,
+        cors
+      );
+    }
+
+    if (path === "/api/auth/status") {
+      return jsonResponse(
+        {
+          cloud_mode: true,
+          pin_required: false,
+          authenticated: true,
         },
         200,
         cors
@@ -310,10 +323,11 @@ export default {
       );
     }
 
-    // 2) GET /api/songs/{vid} — Metadata JSON with short-lived signed URLs for media streams
-    const songMatch = /^\/api\/songs\/([^/]+)$/.exec(path);
+    // 2) GET /api/songs/{vid} & GET /api/status/{vid} — Metadata JSON with short-lived signed URLs
+    const songMatch = /^\/api\/(songs|status)\/([^/]+)$/.exec(path);
     if (songMatch) {
-      const vid = safeId(decodeURIComponent(songMatch[1]));
+      const routeKind = songMatch[1];
+      const vid = safeId(decodeURIComponent(songMatch[2]));
       if (!vid) return jsonResponse({ error: "Invalid video_id" }, 400, cors);
 
       const metaTtl = Math.max(30, Number(env.META_CACHE_TTL_SEC || 300));
@@ -347,7 +361,8 @@ export default {
       out.thumbnail = `${url.origin}/api/thumb/${encodeURIComponent(vid)}${ver > 0 ? `?v=${ver}` : ""}`;
       out.signed_expires_at = exp;
 
-      return jsonResponse(out, 200, {
+      const bodyPayload = routeKind === "status" ? { status: "done", data: out } : out;
+      return jsonResponse(bodyPayload, 200, {
         "Cache-Control": "private, max-age=60",
         ...cors,
       });

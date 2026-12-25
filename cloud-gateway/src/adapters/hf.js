@@ -76,35 +76,43 @@ export function createHfAdapter(env) {
         }
       }
 
-      // 2) Fallback: list songs_cache/ folders via HF Hub API tree (lightweight metadata stubs)
+      // 2) Fallback: paginate songs_cache/ tree (only used when library_index.json is missing)
       const repo = String(env.HF_DATASET_REPO || "zunlogi/karaoke-studio-library").trim();
       const rev = String(env.HF_REVISION || "main").trim();
-      const treeUrl = `https://huggingface.co/api/datasets/${repo}/tree/${rev}/songs_cache`;
-      const res = await fetch(treeUrl, { headers: hfHeaders(env) });
-      if (!res.ok) {
-        throw new Error(`HF tree fetch failed with HTTP ${res.status}`);
-      }
-      const entries = await res.json();
       const songs = [];
-      for (const ent of Array.isArray(entries) ? entries : []) {
-        if (ent?.type !== "directory") continue;
-        const path = String(ent.path || "");
-        const vid = path.split("/").pop() || "";
-        if (!vid || vid.startsWith("_") || vid.startsWith(".")) continue;
-        songs.push({
-          video_id: vid,
-          title: vid,
-          artist: "Karaoke Library",
-          duration: 0,
-          has_lyrics: true,
-          has_vocals: true,
-          play_count: 0,
-          approved: true,
-          pitch: 0,
-          karaoke_mode: "",
-          category: "",
-          updated_at: 0,
-        });
+      let nextUrl = `https://huggingface.co/api/datasets/${repo}/tree/${rev}/songs_cache`;
+      let pages = 0;
+      while (nextUrl && pages < 10) {
+        pages += 1;
+        const res = await fetch(nextUrl, { headers: hfHeaders(env) });
+        if (!res.ok) {
+          if (songs.length > 0) break;
+          throw new Error(`HF tree fetch failed with HTTP ${res.status}`);
+        }
+        const entries = await res.json();
+        for (const ent of Array.isArray(entries) ? entries : []) {
+          if (ent?.type !== "directory") continue;
+          const path = String(ent.path || "");
+          const vid = path.split("/").pop() || "";
+          if (!vid || vid.startsWith("_") || vid.startsWith(".")) continue;
+          songs.push({
+            video_id: vid,
+            title: vid,
+            artist: "Karaoke Library",
+            duration: 0,
+            has_lyrics: true,
+            has_vocals: true,
+            play_count: 0,
+            approved: true,
+            pitch: 0,
+            karaoke_mode: "",
+            category: "",
+            updated_at: 0,
+          });
+        }
+        const link = res.headers.get("Link") || "";
+        const m = /<([^>]+)>;\s*rel="next"/.exec(link);
+        nextUrl = m ? m[1] : "";
       }
       return {
         songs,
