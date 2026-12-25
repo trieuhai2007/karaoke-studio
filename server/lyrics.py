@@ -129,133 +129,392 @@ def _find_ttml_in_json(obj) -> str:
     return ""
 
 
-def _yaml_ms(item: dict, keys: tuple[str, ...]) -> float | None:
+_YAML_START_KEYS = ("start_ms", "startTimeMs", "start_time_ms", "startTime", "begin_ms", "begin", "start", "time_ms", "time", "t")
+_YAML_END_KEYS = ("end_ms", "endTimeMs", "end_time_ms", "endTime", "end")
+_YAML_DUR_KEYS = ("duration_ms", "durationMs", "dur_ms", "duration", "dur")
+_YAML_WORD_LIST_KEYS = ("words", "syllables", "tokens", "segments")
+_YAML_TEXT_KEYS = ("text", "word", "lyric", "content", "str")
+
+
+def _is_cjk_char(ch: str) -> bool:
+    if not ch:
+        return False
+    cp = ord(ch)
+    return (
+        0x3040 <= cp <= 0x30FF  # Hiragana + Katakana
+        or 0x3400 <= cp <= 0x4DBF  # CJK Ext A
+        or 0x4E00 <= cp <= 0x9FFF  # CJK Unified
+        or 0xAC00 <= cp <= 0xD7AF  # Hangul
+        or 0xFF66 <= cp <= 0xFF9F  # Halfwidth Katakana
+    )
+
+
+def _needs_space_between(prev_text: str, next_text: str, join_flag: bool = False) -> bool:
+    if join_flag or not prev_text or not next_text:
+        return False
+    if prev_text[-1].isspace() or next_text[0].isspace():
+        return False
+    if prev_text[-1] in "([{\"'“‘/-" or next_text[0] in ",.!?;:)]}\"'”’…":
+        return False
+    if _is_cjk_char(prev_text[-1]) and _is_cjk_char(next_text[0]):
+        return False
+    return True
+
+
+def _parse_yaml_ts_ms(val: object, key: str, scale_ms: float = 1.0) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, str):
+        raw = val.strip()
+        if not raw:
+            return None
+        low = raw.lower()
+        if low.endswith("ms"):
+            try:
+                return float(low[:-2].strip())
+            except ValueError:
+                return None
+        if low.endswith("s") and ":" not in low:
+            try:
+                return float(low[:-1].strip()) * 1000.0
+            except ValueError:
+                return None
+        if ":" in raw:
+            sec = _parse_ttml_time(raw)
+            return sec * 1000.0 if sec >= 0.0 else None
+        try:
+            num = float(raw)
+        except ValueError:
+            return None
+    elif isinstance(val, (int, float)):
+        num = float(val)
+    else:
+        return None
+
+    if num < 0:
+        return None
+    kl = key.lower()
+    if "ms" in kl or "millis" in kl:
+        return num
+    return num * scale_ms
+
+
+def _yaml_ms(item: dict, keys: tuple[str, ...], scale_ms: float = 1.0) -> float | None:
     for k in keys:
         if k in item and item[k] is not None:
-            try:
-                v = float(item[k])
-                # Nếu key không chứa 'ms' và giá trị nhỏ hơn 1000 -> đang ở đơn vị giây
-                if "ms" not in k.lower() and v < 1000.0:
-                    return v * 1000.0
-                return v
-            except (TypeError, ValueError):
-                pass
+            parsed = _parse_yaml_ts_ms(item[k], k, scale_ms=scale_ms)
+            if parsed is not None:
+                return parsed
     return None
 
 
+def _detect_yaml_time_scale(raw_lines: list[dict]) -> float:
+    """Phát hiện đơn vị thời gian toàn văn bản (1.0 = ms, 1000.0 = giây) để tránh nhầm start=500ms thành 500,000ms."""
+    plain_nums: list[float] = []
+    has_fractional = False
+
+    def _collect(d: dict) -> None:
+        nonlocal has_fractional
+        for k in (*_YAML_START_KEYS, *_YAML_END_KEYS):
+            if "ms" in k.lower() or "millis" in k.lower():
+                continue
+            v = d.get(k)
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, (int, float)):
+                fv = float(v)
+                if fv > 0:
+                    plain_nums.append(fv)
+                    if isinstance(v, float) and abs(fv - round(fv)) > 1e-4:
+                        has_fractional = True
+
+    for ln in raw_lines:
+        _collect(ln)
+        for wk in _YAML_WORD_LIST_KEYS:
+            wlist = ln.get(wk)
+            if isinstance(wlist, list):
+                for w in wlist:
+                    if isinstance(w, dict):
+                        _collect(w)
+
+    if not plain_nums:
+        return 1.0
+    max_v = max(plain_nums)
+    if max_v >= 1800.0:
+        return 1.0
+    if has_fractional or max_v <= 900.0:
+        return 1000.0
+    return 1.0
+
+
+def _yaml_text_of(item: dict) -> str:
+    for k in _YAML_TEXT_KEYS:
+        v = item.get(k)
+        if v is not None:
+            return str(v)
+    return ""
+
+
+def _yaml_words_of(item: dict) -> list[dict]:
+    for k in _YAML_WORD_LIST_KEYS:
+        wlist = item.get(k)
+        if isinstance(wlist, list) and wlist:
+            return [w for w in wlist if isinstance(w, dict) and _yaml_text_of(w)]
+    return []
+
+
+def _normalize_yaml_agent(raw: object) -> str:
+    s = str(raw or "").strip().lower()
+    if s in ("v2", "2", "right", "female", "opposite", "duet", "b"):
+        return "v2"
+    return "v1"
+
+
+def _build_word_spans(
+    valid_words: list[dict],
+    line_start: float,
+    line_end: float | None,
+    next_line_start: float | None,
+    scale_ms: float,
+    xml_escape,
+) -> tuple[str, float, float]:
+    """Chuẩn hóa timing từng từ (đơn điệu, chống chồng chéo, không treo từ cuối, giữ khoảng trắng chuẩn AMLL)."""
+    parsed: list[dict] = []
+    for w in valid_words:
+        w_text = _yaml_text_of(w)
+        if not w_text:
+            continue
+        wb = _yaml_ms(w, _YAML_START_KEYS, scale_ms=scale_ms)
+        we = _yaml_ms(w, _YAML_END_KEYS, scale_ms=scale_ms)
+        if we is None and wb is not None:
+            wdur = _yaml_ms(w, _YAML_DUR_KEYS, scale_ms=scale_ms)
+            if wdur is not None and wdur > 0:
+                we = wb + wdur
+        join_flag = bool(w.get("join") or w.get("part") or w.get("is_syllable"))
+        parsed.append({"text": w_text, "wb": wb, "we": we, "join": join_flag})
+
+    if not parsed:
+        return "", line_start, line_end or (line_start + 400.0)
+
+    # Pass 1: điền wb còn thiếu & chuẩn hóa đơn điệu
+    prev_wb = line_start
+    for idx, item in enumerate(parsed):
+        wb = item["wb"]
+        if wb is None:
+            wb = parsed[idx - 1]["we"] if (idx > 0 and parsed[idx - 1]["we"] is not None) else prev_wb
+        if wb < prev_wb:
+            wb = prev_wb
+        item["wb"] = wb
+        prev_wb = wb
+
+    # Pass 2: điền we còn thiếu + xử lý overlap nhẹ giữa từ liền kề
+    n = len(parsed)
+    for idx, item in enumerate(parsed):
+        wb = item["wb"]
+        we = item["we"]
+        next_wb = parsed[idx + 1]["wb"] if idx + 1 < n else None
+        if we is None:
+            if next_wb is not None and next_wb > wb:
+                we = next_wb
+            elif line_end is not None and line_end > wb:
+                we = line_end
+            elif idx + 1 == n and next_line_start is not None and next_line_start > wb + 60.0:
+                we = min(next_line_start - 40.0, wb + 600.0)
+            else:
+                we = wb + (500.0 if idx + 1 == n else 350.0)
+        if next_wb is not None and we > next_wb and next_wb > wb + 30.0:
+            we = next_wb
+        if we <= wb:
+            pad = min(next_wb - wb, 250.0) if (next_wb is not None and next_wb > wb) else 150.0
+            we = wb + max(60.0, pad)
+        item["we"] = we
+
+    # Pass 3: ghép span + tự chèn khoảng trắng giữa các từ Latin/Việt nếu YAML không có sẵn
+    parts: list[str] = []
+    for idx, item in enumerate(parsed):
+        if idx > 0 and _needs_space_between(parsed[idx - 1]["text"], item["text"], join_flag=item["join"]):
+            parts.append(" ")
+        parts.append(
+            f'<span begin="{_fmt_ttml_time(item["wb"] / 1000.0)}" '
+            f'end="{_fmt_ttml_time(item["we"] / 1000.0)}">{xml_escape(item["text"])}</span>'
+        )
+    return "".join(parts), parsed[0]["wb"], max(it["we"] for it in parsed)
+
+
 def yaml_lyrics_to_ttml(text: str) -> str:
-    """Chuyển đổi định dạng lời bài hát YAML (word-by-word hoặc line-by-line có start_ms/end_ms) sang AMLL TTML chuẩn."""
+    """Chuyển đổi định dạng lời bài hát YAML (word-by-word, line-by-line, bg vocal, dịch/phiên âm, section) sang AMLL TTML chuẩn."""
     if not text:
         return ""
     s = text.lstrip("\ufeff").strip()
-    if not s or "lines:" not in s or ("start_ms:" not in s and "startTime" not in s and "start:" not in s):
+    if not s or s.startswith("<") or s.startswith("{"):
+        return ""
+    # Nhanh chóng bỏ qua văn bản không có dấu hiệu YAML cấu trúc
+    if ":" not in s:
         return ""
     try:
         import yaml
         doc = yaml.safe_load(s)
     except Exception:
         return ""
-    if not isinstance(doc, dict) or not isinstance(doc.get("lines"), list):
+
+    meta: dict = {}
+    raw_lines_obj = None
+    if isinstance(doc, dict):
+        meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+        raw_lines_obj = doc.get("lines") if isinstance(doc.get("lines"), list) else doc.get("lyrics")
+    elif isinstance(doc, list):
+        raw_lines_obj = doc
+
+    if not isinstance(raw_lines_obj, list):
         return ""
 
-    raw_lines = [ln for ln in doc["lines"] if isinstance(ln, dict)]
+    raw_lines = [ln for ln in raw_lines_obj if isinstance(ln, dict)]
     if not raw_lines:
         return ""
+
+    scale_ms = _detect_yaml_time_scale(raw_lines)
+
+    # Suy luận line_start (nếu thiếu thì lấy từ từ đầu tiên) và sắp xếp ổn định theo thời gian
+    prepared: list[tuple[float, int, dict]] = []
+    for orig_idx, ln in enumerate(raw_lines):
+        ls = _yaml_ms(ln, _YAML_START_KEYS, scale_ms=scale_ms)
+        if ls is None:
+            words = _yaml_words_of(ln)
+            w_starts = [ws for ws in (_yaml_ms(w, _YAML_START_KEYS, scale_ms=scale_ms) for w in words) if ws is not None]
+            if w_starts:
+                ls = min(w_starts)
+        if ls is None:
+            continue
+        prepared.append((ls, orig_idx, ln))
+
+    if not prepared:
+        return ""
+
+    prepared.sort(key=lambda t: (t[0], t[1]))
 
     from xml.sax.saxutils import escape as xml_escape
 
     has_any_words = False
-    p_nodes: list[str] = []
     max_end_ms = 0.0
+    # Nhóm các câu theo section/songPart để xuất <div itunes:songPart="...">
+    sections: list[tuple[str, list[str]]] = []
+    line_counter = 0
 
-    for idx, ln in enumerate(raw_lines):
-        line_start = _yaml_ms(ln, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
-        if line_start is None:
-            continue
+    for idx, (line_start, _orig_idx, ln) in enumerate(prepared):
+        next_line_start = None
+        for nxt_start, _, _ in prepared[idx + 1 :]:
+            if nxt_start > line_start:
+                next_line_start = nxt_start
+                break
 
-        words = ln.get("words")
-        word_spans: list[str] = []
-        word_ends: list[float] = []
-        line_end = _yaml_ms(ln, ("end_ms", "endTimeMs", "end_time_ms", "endTime", "end"))
-
-        if isinstance(words, list) and words:
-            valid_words = [w for w in words if isinstance(w, dict) and w.get("text") is not None]
-            for wi, w in enumerate(valid_words):
-                w_text = str(w.get("text") or "")
-                if not w_text:
-                    continue
-                wb = _yaml_ms(w, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
-                if wb is None:
-                    wb = line_start
-                we = _yaml_ms(w, ("end_ms", "endTimeMs", "end_time_ms", "endTime", "end"))
-                if we is None:
-                    if wi + 1 < len(valid_words):
-                        nwb = _yaml_ms(valid_words[wi + 1], ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
-                        we = nwb if (nwb is not None and nwb > wb) else (line_end if line_end is not None else wb + 3500.0)
-                    else:
-                        we = line_end if line_end is not None else wb + 3500.0
-                if we <= wb:
-                    we = wb + 60.0
-                word_ends.append(we)
-                max_end_ms = max(max_end_ms, we)
-                word_spans.append(
-                    f'<span begin="{_fmt_ttml_time(wb / 1000.0)}" end="{_fmt_ttml_time(we / 1000.0)}">{xml_escape(w_text)}</span>'
-                )
-
-        # Determine line_end: prefer explicit line end, else max of word ends, else infer from next line, else default
+        line_end = _yaml_ms(ln, _YAML_END_KEYS, scale_ms=scale_ms)
         if line_end is None:
-            if word_ends:
-                line_end = max(word_ends)
-            else:
-                next_start = None
-                for nxt in raw_lines[idx + 1 :]:
-                    ns = _yaml_ms(nxt, ("start_ms", "startTimeMs", "start_time_ms", "startTime", "start"))
-                    if ns is not None and ns > line_start:
-                        next_start = ns
-                        break
-                line_end = min(next_start, line_start + 8000.0) if next_start else (line_start + 3500.0)
+            ldur = _yaml_ms(ln, _YAML_DUR_KEYS, scale_ms=scale_ms)
+            if ldur is not None and ldur > 0:
+                line_end = line_start + ldur
+
+        valid_words = _yaml_words_of(ln)
+        inner_html = ""
+        if valid_words:
+            has_any_words = True
+            spans_html, first_wb, last_we = _build_word_spans(
+                valid_words, line_start, line_end, next_line_start, scale_ms, xml_escape
+            )
+            inner_html = spans_html
+            line_start = min(line_start, first_wb)
+            line_end = max(line_end, last_we) if line_end is not None else last_we
         else:
-            # If explicit line_end exists but words extend beyond it, extend line_end to cover all words
-            if word_ends:
-                line_end = max(line_end, max(word_ends))
+            line_text = _yaml_text_of(ln).strip()
+            if not line_text:
+                continue
+            inner_html = xml_escape(line_text)
+            if line_end is None:
+                line_end = min(next_line_start, line_start + 8000.0) if next_line_start else (line_start + 3500.0)
+
+        # Hỗ trợ background vocal (ttm:role="x-bg")
+        bg_obj = ln.get("bg") or ln.get("background") or ln.get("background_vocal") or ln.get("bg_words")
+        if bg_obj:
+            bg_html = ""
+            bg_begin = line_start
+            bg_end = line_end
+            if isinstance(bg_obj, list):
+                bg_words = [w for w in bg_obj if isinstance(w, dict) and _yaml_text_of(w)]
+                if bg_words:
+                    has_any_words = True
+                    bg_html, bg_begin, bg_end = _build_word_spans(
+                        bg_words, line_start, line_end, next_line_start, scale_ms, xml_escape
+                    )
+            elif isinstance(bg_obj, dict):
+                bg_words = _yaml_words_of(bg_obj)
+                bg_s = _yaml_ms(bg_obj, _YAML_START_KEYS, scale_ms=scale_ms) or line_start
+                bg_e = _yaml_ms(bg_obj, _YAML_END_KEYS, scale_ms=scale_ms)
+                if bg_words:
+                    has_any_words = True
+                    bg_html, bg_begin, bg_end = _build_word_spans(
+                        bg_words, bg_s, bg_e, next_line_start, scale_ms, xml_escape
+                    )
+                else:
+                    bg_txt = _yaml_text_of(bg_obj).strip()
+                    if bg_txt:
+                        bg_html = xml_escape(bg_txt)
+                        bg_begin = bg_s
+                        bg_end = bg_e if (bg_e is not None and bg_e > bg_s) else max(line_end, bg_s + 400.0)
+            elif isinstance(bg_obj, str) and bg_obj.strip():
+                bg_html = xml_escape(bg_obj.strip())
+            if bg_html:
+                inner_html += (
+                    f'<span ttm:role="x-bg" begin="{_fmt_ttml_time(bg_begin / 1000.0)}" '
+                    f'end="{_fmt_ttml_time(bg_end / 1000.0)}">{bg_html}</span>'
+                )
+                line_end = max(line_end, bg_end)
+
+        # Hỗ trợ dịch & phiên âm inline chuẩn AMLL
+        trans_txt = str(ln.get("translation") or ln.get("trans") or "").strip()
+        if trans_txt:
+            inner_html += f'<span ttm:role="x-translation">{xml_escape(trans_txt)}</span>'
+        roman_txt = str(
+            ln.get("romanization") or ln.get("romaji") or ln.get("pinyin") or ln.get("transliteration") or ""
+        ).strip()
+        if roman_txt:
+            inner_html += f'<span ttm:role="x-roman">{xml_escape(roman_txt)}</span>'
 
         if line_end <= line_start:
             line_end = line_start + 400.0
-
         max_end_ms = max(max_end_ms, line_end)
-        agent = str(ln.get("agent") or ln.get("singer") or "v1").strip() or "v1"
-        if agent not in ("v1", "v2"):
-            agent = "v1"
 
-        if word_spans:
-            has_any_words = True
-            p_nodes.append(
-                f'      <p begin="{_fmt_ttml_time(line_start / 1000.0)}" end="{_fmt_ttml_time(line_end / 1000.0)}" '
-                f'ttm:agent="{agent}" itunes:key="L{len(p_nodes) + 1}">{"".join(word_spans)}</p>'
-            )
+        agent = _normalize_yaml_agent(ln.get("agent") or ln.get("singer") or ln.get("voice") or ("v2" if ln.get("opposite") else "v1"))
+        line_counter += 1
+        p_xml = (
+            f'      <p begin="{_fmt_ttml_time(line_start / 1000.0)}" end="{_fmt_ttml_time(line_end / 1000.0)}" '
+            f'ttm:agent="{agent}" itunes:key="L{line_counter}">{inner_html}</p>'
+        )
+
+        part_name = str(ln.get("part") or ln.get("section") or ln.get("song_part") or "").strip()
+        if not sections or sections[-1][0] != part_name:
+            sections.append((part_name, [p_xml]))
         else:
-            line_text = str(ln.get("text") or "").strip()
-            if not line_text:
-                continue
-            p_nodes.append(
-                f'      <p begin="{_fmt_ttml_time(line_start / 1000.0)}" end="{_fmt_ttml_time(line_end / 1000.0)}" '
-                f'ttm:agent="{agent}" itunes:key="L{len(p_nodes) + 1}">{xml_escape(line_text)}</p>'
-            )
+            sections[-1][1].append(p_xml)
 
-    if not p_nodes:
+    if not sections:
         return ""
 
-    meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
-    dur_ms = _yaml_ms(meta, ("duration_ms", "durationMs", "duration")) or max_end_ms
+    dur_ms = _yaml_ms(meta, _YAML_DUR_KEYS, scale_ms=scale_ms) or max_end_ms
+    dur_ms = max(dur_ms, max_end_ms)
     timing_attr = "Word" if has_any_words else "Line"
+
+    div_blocks: list[str] = []
+    for part_name, nodes in sections:
+        part_attr = f' itunes:songPart="{xml_escape(part_name)}"' if part_name else ""
+        div_blocks.append(f"    <div{part_attr}>\n" + "\n".join(nodes) + "\n    </div>")
+
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         f'<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" '
         f'xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="{timing_attr}">\n'
         '  <head><metadata><ttm:agent type="person" xml:id="v1"/><ttm:agent type="person" xml:id="v2"/></metadata></head>\n'
-        f'  <body dur="{_fmt_ttml_time(dur_ms / 1000.0)}"><div>\n'
-        + "\n".join(p_nodes)
-        + "\n  </div></body>\n</tt>\n"
+        f'  <body dur="{_fmt_ttml_time(dur_ms / 1000.0)}">\n'
+        + "\n".join(div_blocks)
+        + "\n  </body>\n</tt>\n"
     )
 
 

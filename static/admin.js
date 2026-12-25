@@ -526,7 +526,10 @@ async function runBatchItunesMeta() {
   if (!vids.length) return;
   const total = vids.length;
   const CHUNK_SIZE = 50;
-  if (!confirm(`Tìm và áp dụng tên bài, ca sĩ, album, năm & ảnh bìa vuông chuẩn (Spotify → iTunes → Deezer) cho ${total} bài đã chọn? (Tự chia từng lô ${CHUNK_SIZE} bài để không timeout)`)) return;
+  const ok = await (window.uiConfirm
+    ? window.uiConfirm(`Tìm và áp dụng tên bài, ca sĩ, album, năm & ảnh bìa vuông chuẩn (Spotify → iTunes → Deezer) cho ${total} bài đã chọn? (Tự chia từng lô ${CHUNK_SIZE} bài để không timeout)`, { title: "🍎 Chuẩn hoá Meta + Bìa" })
+    : Promise.resolve(confirm(`Tìm và áp dụng tên bài, ca sĩ, album, năm & ảnh bìa vuông chuẩn cho ${total} bài đã chọn?`)));
+  if (!ok) return;
   const btn = document.getElementById("btn-batch-itunes");
   let doneCount = 0;
   let updatedTotal = 0;
@@ -566,7 +569,10 @@ async function runBatchUpdateArtwork() {
   if (!vids.length) return;
   const total = vids.length;
   const CHUNK_SIZE = 40;
-  if (!confirm(`Cập nhật CHỈ ảnh bìa vuông 1:1 (Spotify → iTunes → Deezer, nếu không có sẽ cắt vuông ảnh hiện tại) cho ${total} bài đã chọn?\n\nTên bài & ca sĩ đã sửa tay sẽ được giữ nguyên.`)) return;
+  const ok = await (window.uiConfirm
+    ? window.uiConfirm(`Cập nhật CHỈ ảnh bìa vuông 1:1 (Spotify → iTunes → Deezer, nếu không có sẽ cắt vuông ảnh hiện tại) cho ${total} bài đã chọn?\n\nTên bài & ca sĩ đã sửa tay sẽ được giữ nguyên.`, { title: "🖼️ Cập nhật ảnh bìa vuông" })
+    : Promise.resolve(confirm(`Cập nhật CHỈ ảnh bìa vuông 1:1 cho ${total} bài đã chọn?`)));
+  if (!ok) return;
   const btn = document.getElementById("btn-batch-artwork");
   let doneCount = 0;
   let storeTotal = 0;
@@ -896,7 +902,10 @@ async function approveAndNextPreview() {
 async function deleteCurrentPreviewAndNext() {
   if (!previewSong) return;
   const curVid = previewSong.video_id;
-  if (!confirm(`Xóa vĩnh viễn "${previewSong.title}" khỏi máy và Hugging Face?`)) return;
+  const ok = await (window.uiConfirm
+    ? window.uiConfirm(`Xóa vĩnh viễn "${previewSong.title}" khỏi máy và Hugging Face?`, { title: "🗑️ Xác nhận xóa", okText: "Xóa vĩnh viễn", danger: true })
+    : Promise.resolve(confirm(`Xóa vĩnh viễn "${previewSong.title}" khỏi máy và Hugging Face?`)));
+  if (!ok) return;
   const curIdx = filteredSongs.findIndex((s) => s.video_id === curVid);
   const nextCandidate = filteredSongs[curIdx + 1]?.video_id || filteredSongs[curIdx - 1]?.video_id || "";
   try {
@@ -987,7 +996,8 @@ async function inspectRefetchLyrics(force = false) {
     });
     const d = await res.json();
     if (res.status === 409) {
-      if (confirm(d.message)) return await inspectRefetchLyrics(true);
+      const okForce = await (window.uiConfirm ? window.uiConfirm(d.message, { title: "⚠️ Ghi đè lời bài hát?" }) : Promise.resolve(confirm(d.message)));
+      if (okForce) return await inspectRefetchLyrics(true);
       document.getElementById("ins-status").textContent = "⏸️ Đã giữ bản lời Word-by-Word hiện tại.";
       return;
     }

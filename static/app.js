@@ -2764,7 +2764,8 @@ async function runDirectSearch(queryText) {
   panel.innerHTML = `<div style="padding:10px;font-size:13px;color:var(--muted);">🔍 Đang tìm trong thư viện & YouTube Music cho "${escapeHtml(queryText)}"...</div>`;
   try {
     const res = await fetch(`/api/search?q=${encodeURIComponent(queryText)}&limit=8`);
-    const data = await res.json();
+    const data = window.safeJson ? await window.safeJson(res) : await res.json();
+    if (!res.ok) throw new Error(data.detail || `Lỗi tìm kiếm (HTTP ${res.status})`);
     const list = data.results || [];
     if (!list.length) {
       panel.innerHTML = `<div style="padding:10px;font-size:13px;color:var(--muted);">Không tìm thấy bài phù hợp.</div>`;
@@ -2860,7 +2861,9 @@ async function pasteLinkToQueue() {
       showToast("⚠️ Clipboard chưa có link YouTube/YT Music.");
     }
   } catch (_) {
-    const manual = prompt("Dán link bài hát từ YouTube / YT Music:");
+    const manual = await (window.uiPrompt
+      ? window.uiPrompt("Dán link bài hát từ YouTube / YT Music:", "", { title: "📋 Dán link YouTube" })
+      : Promise.resolve(prompt("Dán link bài hát từ YouTube / YT Music:")));
     if (manual && manual.trim()) {
       enqueueSong({ url: manual.trim(), title: manual.trim() }, true);
     }
@@ -3900,7 +3903,10 @@ async function refetchLyricsOnline(force = false) {
     });
     const data = await res.json();
     if (res.status === 409) {
-      if (confirm(data.message)) return await refetchLyricsOnline(true);
+      const okForce = await (window.uiConfirm
+        ? window.uiConfirm(data.message, { title: "⚠️ Ghi đè lời bài hát?" })
+        : Promise.resolve(confirm(data.message)));
+      if (okForce) return await refetchLyricsOnline(true);
       st.style.color = "#fcd34d";
       st.textContent = "⏸️ Đã giữ bản lời Word-by-Word hiện tại.";
       return;
@@ -4007,7 +4013,10 @@ async function fetchAndApplyItunesMeta() {
     if (!res.ok) throw new Error(d.detail || "Không tìm thấy trên iTunes.");
     const m = d.meta;
     const summary = `Tìm thấy trên iTunes:\n• Tên bài: ${m.title}\n• Ca sĩ: ${m.artist}${m.album ? `\n• Album: ${m.album}` : ""}${m.year ? `\n• Năm: ${m.year}` : ""}\n\nÁp dụng luôn cho bài hát này?`;
-    if (!confirm(summary)) {
+    const okApply = await (window.uiConfirm
+      ? window.uiConfirm(summary, { title: "🍎 Áp dụng metadata chuẩn?", okText: "Áp dụng" })
+      : Promise.resolve(confirm(summary)));
+    if (!okApply) {
       if (st) {
         st.style.color = "#fcd34d";
         st.textContent = "⏸️ Đã hủy áp dụng metadata iTunes.";
@@ -4080,15 +4089,17 @@ async function saveLyrics() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Lỗi lưu lời");
     currentSong = data.data;
-    const previewCount = cleanTtml ? parseAnyTTMLToAMLL(cleanTtml).length : parseEnhancedLrcToAMLL(text).length;
+    const savedTtml = currentSong.ttml || cleanTtml;
+    const savedLrc = currentSong.lrc || text;
+    const previewCount = savedTtml ? parseAnyTTMLToAMLL(savedTtml).length : parseEnhancedLrcToAMLL(savedLrc).length;
     await applyLyricsToPlayer(currentSong);
     closeLyricsModal();
     if (previewCount > 0) {
-      showToast(`✅ Đã lưu & áp dụng ${previewCount} dòng lời (${cleanTtml ? "TTML" : "LRC"})`);
+      showToast(`✅ Đã lưu & áp dụng ${previewCount} dòng lời (${savedTtml ? "TTML" : "LRC"})`);
     } else {
       showToast("⚠️ Đã lưu nhưng không nhận diện được dòng lời có mốc thời gian.");
     }
-  } catch (e) { alert("Lỗi: " + e.message); }
+  } catch (e) { showToast("❌ Lỗi: " + e.message); }
 }
 
 // Separator Config Modal
@@ -5512,7 +5523,7 @@ async function submitShopRequestNow() {
         note,
       }),
     });
-    const data = await res.json();
+    const data = window.safeJson ? await window.safeJson(res) : await res.json();
     if (!res.ok) throw new Error(data.detail || "Không gửi được yêu cầu");
     closeShopRequestModal();
     await refreshShopRequestsState(false);
@@ -5755,7 +5766,9 @@ function selectLibraryView(viewId) {
 }
 
 async function promptCreatePlaylist() {
-  const name = prompt("Nhập tên Playlist mới (VD: Ballad buồn, Quẩy cuối tuần):");
+  const name = await (window.uiPrompt
+    ? window.uiPrompt("Nhập tên Playlist mới (VD: Ballad buồn, Quẩy cuối tuần):", "", { title: "📂 Tạo Playlist mới" })
+    : Promise.resolve(prompt("Nhập tên Playlist mới (VD: Ballad buồn, Quẩy cuối tuần):")));
   if (!name || !name.trim()) return;
   try {
     const res = await fetch("/api/playlists", {
@@ -5893,7 +5906,9 @@ async function renameActivePlaylist() {
   const pid = activeLibraryView.slice(3);
   const pl = playlistsCache.find(p => p.id === pid);
   if (!pl) return;
-  const name = prompt("Đổi tên Playlist:", pl.name);
+  const name = await (window.uiPrompt
+    ? window.uiPrompt("Đổi tên Playlist:", pl.name, { title: "✏️ Đổi tên Playlist" })
+    : Promise.resolve(prompt("Đổi tên Playlist:", pl.name)));
   if (!name || !name.trim()) return;
   try {
     const res = await fetch("/api/playlists", {
@@ -5916,7 +5931,10 @@ async function deleteActivePlaylist() {
   const pid = activeLibraryView.slice(3);
   const pl = playlistsCache.find(p => p.id === pid);
   if (!pl) return;
-  if (!confirm(`Xóa Playlist "${pl.name}"? (Các bài hát trong Thư viện vẫn giữ nguyên)`)) return;
+  const okDel = await (window.uiConfirm
+    ? window.uiConfirm(`Xóa Playlist "${pl.name}"? (Các bài hát trong Thư viện vẫn giữ nguyên)`, { title: "🗑️ Xóa Playlist", okText: "Xóa", danger: true })
+    : Promise.resolve(confirm(`Xóa Playlist "${pl.name}"? (Các bài hát trong Thư viện vẫn giữ nguyên)`)));
+  if (!okDel) return;
   try {
     await fetch(`/api/playlists/${encodeURIComponent(pid)}`, { method: "DELETE" });
     playlistsCache = playlistsCache.filter(p => p.id !== pid);
@@ -6269,7 +6287,8 @@ function _roomHttpsBase() {
   const loc = window.location;
   // On normal HTTPS web deployments (Cloudflare Pages / Render / custom domain), stay same-origin.
   if (!isTauri && loc.protocol === "https:") return "";
-  // Inside Tauri (or non-HTTPS desktop shells), route QR & /api/rooms/* over HTTPS so phones can open mic!
+  // Inside Tauri or local HTTP (127.0.0.1:8000), route QR & /api/rooms/* via Cloudflare Pages/Worker HTTPS
+  // (has CORS for 127.0.0.1:8000 & never sleeps, and HTTPS lets phones open the scoring mic!).
   let candidate = String(window.KARAOKE_ROOM_BASE_URL || "").trim();
   if (!candidate) {
     try {
@@ -6279,19 +6298,19 @@ function _roomHttpsBase() {
       }
     } catch (_) {}
   }
-  if (!candidate || !candidate.startsWith("https://")) {
-    candidate = "https://karaoke.is-local.org";
+  if (!candidate || !candidate.startsWith("https://") || candidate.includes("karaoke.is-local.org")) {
+    candidate = "https://karaoke-studio-el8.pages.dev";
   }
   return candidate.replace(/\/+$/, "");
 }
 
-function _roomApiUrl(path) {
-  const base = _roomHttpsBase();
+function _roomApiUrl(path, baseOverride = undefined) {
+  const base = baseOverride !== undefined ? baseOverride : _roomHttpsBase();
   return base ? `${base}${path}` : path;
 }
 
-function _buildRoomJoinUrl(code, lanIp = "") {
-  const httpsBase = _roomHttpsBase();
+function _buildRoomJoinUrl(code, lanIp = "", baseOverride = undefined) {
+  const httpsBase = baseOverride !== undefined ? baseOverride : _roomHttpsBase();
   if (httpsBase) {
     return `${httpsBase}/?room=${encodeURIComponent(code)}`;
   }
@@ -6338,19 +6357,35 @@ function _renderHostRoomModalUI() {
 }
 
 async function createKaraokeRoom() {
+  const payload = JSON.stringify({ host_name: cloudModeActive ? "Karaoke Studio Web" : "Karaoke Studio Mac" });
+  const primaryBase = _roomHttpsBase();
+  let usedBase = primaryBase;
   try {
-    const res = await fetch(_roomApiUrl("/api/rooms/create"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ host_name: cloudModeActive ? "Karaoke Studio Web" : "Karaoke Studio Mac" }),
-    });
-    const d = await res.json();
+    let res;
+    try {
+      res = await fetch(_roomApiUrl("/api/rooms/create", primaryBase), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      });
+    } catch (netErr) {
+      // Offline / CORS fallback to same-origin local LAN room when running on local HTTP backend
+      if (!primaryBase) throw netErr;
+      usedBase = "";
+      res = await fetch("/api/rooms/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      });
+    }
+    const d = window.safeJson ? await window.safeJson(res) : await res.json();
     if (!res.ok) throw new Error(d.detail || "Không thể mở phòng hát");
-    const joinUrl = _buildRoomJoinUrl(d.code, d.lan_ip || "");
+    const joinUrl = _buildRoomJoinUrl(d.code, d.lan_ip || "", usedBase);
     activeHostRoom = {
       code: d.code,
       host_token: d.host_token,
       join_url: joinUrl,
+      api_base: usedBase,
       last_cmd_id: 0,
       guest_count: 0,
       timer: null,
@@ -6375,13 +6410,13 @@ function copyRoomJoinUrl() {
 
 async function closeActiveKaraokeRoom() {
   if (!activeHostRoom) return;
-  const { code, host_token, timer } = activeHostRoom;
+  const { code, host_token, timer, api_base } = activeHostRoom;
   if (timer) clearInterval(timer);
   activeHostRoom = null;
   _renderHostRoomModalUI();
   closeRoomModal();
   try {
-    await fetch(_roomApiUrl(`/api/rooms/${encodeURIComponent(code)}`), {
+    await fetch(_roomApiUrl(`/api/rooms/${encodeURIComponent(code)}`, api_base), {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ host_token }),
@@ -6430,7 +6465,7 @@ async function _syncHostRoomTick() {
     status: it.status || "ready",
   }));
   try {
-    const res = await fetch(_roomApiUrl(`/api/rooms/${encodeURIComponent(activeHostRoom.code)}/sync`), {
+    const res = await fetch(_roomApiUrl(`/api/rooms/${encodeURIComponent(activeHostRoom.code)}/sync`, activeHostRoom.api_base), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -8174,7 +8209,10 @@ async function deleteSongFromReview() {
   const song = _reviewConfirmSong || currentSong;
   if (!song || !song.video_id) return;
   const vid = song.video_id;
-  if (!confirm(`Xóa vĩnh viễn bài "${song.title || vid}" khỏi máy & Cloud?`)) return;
+  const okDel = await (window.uiConfirm
+    ? window.uiConfirm(`Xóa vĩnh viễn bài "${song.title || vid}" khỏi máy & Cloud?`, { title: "🗑️ Xác nhận xóa", okText: "Xóa vĩnh viễn", danger: true })
+    : Promise.resolve(confirm(`Xóa vĩnh viễn bài "${song.title || vid}" khỏi máy & Cloud?`)));
+  if (!okDel) return;
   closeReviewConfirmBar();
   try {
     const res = await fetch(`/api/library/${encodeURIComponent(vid)}`, { method: "DELETE" });

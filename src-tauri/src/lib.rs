@@ -401,10 +401,10 @@ pub fn run() {
             );
 
             // Create main window with initialization_script so flags persist across every navigation.
-            // If Admin/Local couldn't find venv/repo_dir, fall back to bundled static/index.html so user can set repo_dir.
+            // If Admin/Local couldn't find venv/repo_dir, fall back to self-contained setup.html (no /static/* paths).
             let use_bundled_fallback = (is_admin || profile.mode == "personal_local") && !backend_ready;
             let parsed_url = if use_bundled_fallback {
-                WebviewUrl::App("index.html".into())
+                WebviewUrl::App("setup.html".into())
             } else {
                 let target_url = if is_admin || profile.mode == "personal_local" {
                     format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/")
@@ -414,7 +414,7 @@ pub fn run() {
                 target_url
                     .parse::<tauri::Url>()
                     .map(WebviewUrl::External)
-                    .unwrap_or_else(|_| WebviewUrl::App("index.html".into()))
+                    .unwrap_or_else(|_| WebviewUrl::App("setup.html".into()))
             };
 
             if let Some(win) = app.get_webview_window("main") {

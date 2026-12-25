@@ -560,3 +560,41 @@ fn handle_client(mut stream: TcpStream, cache_root: &Path) -> std::io::Result<()
     }
     stream.flush()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_ids_and_filenames() {
+        assert!(validate_video_id("hGu7BVQy5G0").is_ok());
+        assert!(validate_video_id("0pXU75B6R-g").is_ok());
+        assert!(validate_video_id("../etc/passwd").is_err());
+        assert!(validate_video_id("").is_err());
+        assert_eq!(validate_media_filename("instrumental.mp3").unwrap(), "instrumental.mp3");
+        assert_eq!(validate_media_filename("vocals.mp3").unwrap(), "vocals.mp3");
+        assert_eq!(validate_media_filename("original.mp3").unwrap(), "original.mp3");
+        assert!(validate_media_filename("meta.json").is_err());
+        assert!(validate_media_filename("../vocals.mp3").is_err());
+    }
+
+    #[test]
+    fn extracts_https_host_and_blocks_spoofing() {
+        assert_eq!(
+            extract_https_host("https://karaoke-media-gateway.karaohyeah.workers.dev/media/abc/vocals.mp3?sig=1"),
+            Some("karaoke-media-gateway.karaohyeah.workers.dev".to_string())
+        );
+        assert_eq!(extract_https_host("http://127.0.0.1:8000/test"), None);
+        assert_eq!(extract_https_host("https://trusted.com@evil.com/x.mp3"), None);
+    }
+
+    #[test]
+    fn parses_byte_ranges_correctly() {
+        assert_eq!(parse_byte_range("bytes=0-1", 1000), Some((0, 1)));
+        assert_eq!(parse_byte_range("bytes=500-", 1000), Some((500, 999)));
+        assert_eq!(parse_byte_range("bytes=-200", 1000), Some((800, 999)));
+        assert_eq!(parse_byte_range("bytes=900-5000", 1000), Some((900, 999)));
+        assert_eq!(parse_byte_range("bytes=1000-1001", 1000), None);
+        assert_eq!(parse_byte_range("bytes=0-1, 2-3", 1000), None);
+    }
+}

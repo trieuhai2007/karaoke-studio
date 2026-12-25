@@ -511,6 +511,8 @@
   async function _init() {
     _applyAdminVisibility();
     if (!_isTauri()) return;
+    const isAdminBuild = window.__KARAOKE_ADMIN_BUILD__ === true;
+    const isLocalOrigin = /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "");
     try {
       const rustProfile = await _tauriInvoke("get_app_profile", {});
       if (rustProfile && typeof rustProfile === "object") {
@@ -518,7 +520,7 @@
           localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify({ ..._loadLocalProfile(), ...rustProfile }));
         } catch (_) {}
       }
-      const needLocal = window.__KARAOKE_ADMIN_BUILD__ === true || rustProfile?.mode === "personal_local";
+      const needLocal = isAdminBuild || rustProfile?.mode === "personal_local";
       if (needLocal) {
         const status = await _tauriInvoke("get_backend_status", {});
         if (status && !status.running && (!status.venv_found || status.last_error)) {
@@ -528,9 +530,18 @@
           setTimeout(() => window.openDesktopModeModal("local", "setup"), 180);
           return;
         }
+        // Admin build (or already configured Local mode) running on 127.0.0.1 should never pop up the server picker!
+        if (isLocalOrigin) {
+          try { localStorage.setItem(STORAGE_KEY_CHOSEN, "1"); } catch (_) {}
+          return;
+        }
       }
     } catch (_) {}
-    // Auto-open on first launch inside Tauri desktop app
+    if (isAdminBuild && isLocalOrigin) {
+      try { localStorage.setItem(STORAGE_KEY_CHOSEN, "1"); } catch (_) {}
+      return;
+    }
+    // Auto-open on first launch inside Public Tauri desktop app only
     if (localStorage.getItem(STORAGE_KEY_CHOSEN) !== "1") {
       setTimeout(() => window.openDesktopModeModal("pick"), 250);
     }

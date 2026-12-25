@@ -7,9 +7,10 @@ let _libraryFetchPromise = null;
 function fetchLibraryCached() {
   if (_libraryFetchPromise) return _libraryFetchPromise;
   const promise = fetch("/api/library")
-    .then((res) => {
-      if (!res.ok) throw new Error("Không tải được thư viện");
-      return res.json();
+    .then(async (res) => {
+      const data = window.safeJson ? await window.safeJson(res) : await res.json();
+      if (!res.ok) throw new Error(data.detail || `Không tải được thư viện (HTTP ${res.status})`);
+      return data;
     })
     .then((data) => data.songs || [])
     .finally(() => {
@@ -30,8 +31,9 @@ async function fetchLibraryPage({ limit = 80, offset = 0, q = "", category = "al
   if (q) params.set("q", q);
   if (category && category !== "all") params.set("category", category);
   const res = await fetch(`/api/library?${params.toString()}`);
-  if (!res.ok) throw new Error("Không tải được trang thư viện");
-  return res.json();
+  const data = window.safeJson ? await window.safeJson(res) : await res.json();
+  if (!res.ok) throw new Error(data.detail || `Không tải được trang thư viện (HTTP ${res.status})`);
+  return data;
 }
 
 // ================= LIBRARY =================
@@ -419,7 +421,10 @@ async function queueLibrarySong(vid) {
 }
 
 async function reseparateLibrarySong(vid, title) {
-  if (!confirm(`Tách beat lại bài "${title || vid}" bằng engine hiện tại?`)) return;
+  const ok = await (window.uiConfirm
+    ? window.uiConfirm(`Tách beat lại bài "${title || vid}" bằng engine hiện tại?`, { title: "🔄 Tách beat lại" })
+    : Promise.resolve(confirm(`Tách beat lại bài "${title || vid}" bằng engine hiện tại?`)));
+  if (!ok) return;
   try {
     const res = await fetch(`/api/library/${encodeURIComponent(vid)}/reseparate`, { method: "POST" });
     if (!res.ok) throw new Error((await res.json()).detail || "Không thể tách lại");
@@ -463,11 +468,17 @@ function triggerImportAudio() {
 async function handleImportAudioFile(ev) {
   const file = ev.target?.files?.[0];
   if (!file) return;
-  const titleInput = prompt("Tên bài hát:", file.name.replace(/\.[^.]+$/, ""));
+  const titleInput = await (window.uiPrompt
+    ? window.uiPrompt("Tên bài hát:", file.name.replace(/\.[^.]+$/, ""), { title: "📥 Import nhạc" })
+    : Promise.resolve(prompt("Tên bài hát:", file.name.replace(/\.[^.]+$/, ""))));
   if (titleInput === null) { ev.target.value = ""; return; }
-  const artistInput = prompt("Ca sĩ / Nghệ sĩ:", "Imported");
+  const artistInput = await (window.uiPrompt
+    ? window.uiPrompt("Ca sĩ / Nghệ sĩ:", "Imported", { title: "📥 Import nhạc" })
+    : Promise.resolve(prompt("Ca sĩ / Nghệ sĩ:", "Imported")));
   if (artistInput === null) { ev.target.value = ""; return; }
-  const separateNow = confirm("Tách beat bằng AI (Colab/MVSep) ngay cho bài này?\n(Chọn Cancel nếu đây đã là file beat hoặc chỉ lưu gốc)");
+  const separateNow = await (window.uiConfirm
+    ? window.uiConfirm("Tách beat bằng AI (Colab/MVSep) ngay cho bài này?\n(Chọn Hủy nếu đây đã là file beat hoặc chỉ lưu gốc)", { title: "📥 Tách beat AI?", okText: "Tách beat AI", cancelText: "Chỉ lưu beat" })
+    : Promise.resolve(confirm("Tách beat bằng AI (Colab/MVSep) ngay cho bài này?\n(Chọn Cancel nếu đây đã là file beat hoặc chỉ lưu gốc)")));
   const useAsInst = !separateNow;
 
   const fd = new FormData();
@@ -521,9 +532,13 @@ async function normalizeLibraryAll() {
 async function editLibrarySong(vid) {
   const song = libraryCache.find(s => s.video_id === vid);
   if (!song) return;
-  const newTitle = prompt("Tên bài hát mới:", song.title || "");
+  const newTitle = await (window.uiPrompt
+    ? window.uiPrompt("Tên bài hát mới:", song.title || "", { title: "✏️ Sửa thông tin bài hát" })
+    : Promise.resolve(prompt("Tên bài hát mới:", song.title || "")));
   if (newTitle === null) return;
-  const newArtist = prompt("Tên ca sĩ mới:", song.artist || "");
+  const newArtist = await (window.uiPrompt
+    ? window.uiPrompt("Tên ca sĩ mới:", song.artist || "", { title: "✏️ Sửa thông tin bài hát" })
+    : Promise.resolve(prompt("Tên ca sĩ mới:", song.artist || "")));
   if (newArtist === null) return;
   try {
     const res = await fetch(`/api/library/${encodeURIComponent(vid)}`, {
@@ -537,12 +552,15 @@ async function editLibrarySong(vid) {
     invalidateLibraryCache();
     renderLibraryList();
     showToast("✅ Đã cập nhật thông tin bài hát");
-  } catch (e) { alert("Lỗi: " + e.message); }
+  } catch (e) { showToast("❌ Lỗi: " + e.message); }
 }
 
 async function deleteLibrarySong(vid) {
   const song = libraryCache.find(s => s.video_id === vid);
-  if (!confirm(`Xóa vĩnh viễn bài "${song?.title || vid}" khỏi máy?`)) return;
+  const ok = await (window.uiConfirm
+    ? window.uiConfirm(`Xóa vĩnh viễn bài "${song?.title || vid}" khỏi máy?`, { title: "🗑️ Xác nhận xóa", okText: "Xóa vĩnh viễn", danger: true })
+    : Promise.resolve(confirm(`Xóa vĩnh viễn bài "${song?.title || vid}" khỏi máy?`)));
+  if (!ok) return;
   try {
     const res = await fetch(`/api/library/${encodeURIComponent(vid)}`, { method: "DELETE" });
     if (!res.ok) throw new Error("Không thể xóa bài");
@@ -550,7 +568,7 @@ async function deleteLibrarySong(vid) {
     invalidateLibraryCache();
     renderLibraryList();
     showToast("🗑️ Đã xóa bài hát khỏi thư viện");
-  } catch (e) { alert("Lỗi: " + e.message); }
+  } catch (e) { showToast("❌ Lỗi: " + e.message); }
 }
 
 function _syncPanelTabButtons(mode) {
