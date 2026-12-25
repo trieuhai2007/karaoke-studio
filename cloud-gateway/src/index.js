@@ -1,0 +1,421 @@
+/**
+ * Karaoke Studio Cloud Media Gateway (Cloudflare Worker)
+ *
+ * - Default backend: Hugging Face Private Dataset proxy (via Worker Secret HF_TOKEN — zero R2 needed)
+ * - Adapter-ready: swap STORAGE_BACKEND="r2" in wrangler.toml later without changing routes
+ * - No invite code / no login required
+ * - Short-lived HMAC-SHA256 signed URLs (5-10 min TTL) for /media/{vid}/{file} to limit hotlinking & scraping
+ * - Edge caching for /api/library, /api/songs/{vid}, and /api/thumb/{vid}
+ * - Forwards HTTP Range headers for smooth MP3 seeking (206 Partial Content)
+ */
+
+import { createHfAdapter } from "./adapters/hf.js";
+import { createR2Adapter } from "./adapters/r2.js";
+export { KaraokeRoomDO } from "./room_do.js";
+
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function generateRoomCode() {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
+  }
+  return out;
+}
+
+function safeRoomCode(raw) {
+  const c = String(raw || "").trim().toUpperCase();
+  return /^[A-Z0-9]{6}$/.test(c) ? c : "";
+}
+
+const ALLOWED_MEDIA_FILES = new Set([
+  "meta.json",
+  "thumb.jpg",
+  "instrumental.mp3",
+  "vocals.mp3",
+  "original.mp3",
+  "pitch.json",
+]);
+
+const ipBuckets = new Map();
+
+export function createAdapter(env) {
+  const kind = String(env.STORAGE_BACKEND || "hf").trim().toLowerCase();
+  if (kind === "r2") return createR2Adapter(env);
+  return createHfAdapter(env);
+}
+
+export function corsHeaders(request, env) {
+  const origin = request.headers.get("Origin") || "";
+  const allowed = String(env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowOrigin =
+    !origin || allowed.includes("*") || allowed.includes(origin) ? origin || "*" : allowed[0] || "*";
+  return {
+    "Access-Control-Allow-Origin": allowOrigin,
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Range",
+    "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length",
+    "Vary": "Origin",
+  };
+}
+
+export function timingSafeEqual(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function checkRateLimit(ip, env) {
+  const limit = Math.max(20, Number(env.RATE_LIMIT_PER_MIN || 240));
+  const now = Date.now();
+  const entry = ipBuckets.get(ip);
+  if (!entry || now > entry.resetAt) {
+    ipBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= limit;
+}
+
+export async function signPath(path, exp, secret) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, enc.encode(`${path}:${exp}`));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function verifySignedMedia(path, url, env) {
+  const secret = String(env.SIGNING_SECRET || "").trim();
+  if (!secret) return true; // Allows local dev smoke test before secret is set
+  const exp = Number(url.searchParams.get("exp") || 0);
+  const sig = String(url.searchParams.get("sig") || "").trim();
+  if (!exp || !sig || exp < Math.floor(Date.now() / 1000)) return false;
+  const expected = await signPath(path, exp, secret);
+  return timingSafeEqual(sig, expected);
+}
+
+async function buildSignedMediaUrl(origin, vid, fname, env, exp) {
+  const mpath = `/media/${vid}/${fname}`;
+  const secret = String(env.SIGNING_SECRET || "").trim();
+  if (!secret) return `${origin}${mpath}`;
+  const sig = await signPath(mpath, exp, secret);
+  return `${origin}${mpath}?exp=${exp}&sig=${sig}`;
+}
+
+function normSearch(s) {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/đ/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+}
+
+function jsonResponse(obj, status, extraHeaders = {}) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...extraHeaders },
+  });
+}
+
+function safeId(raw) {
+  const s = String(raw || "").trim();
+  if (!s || !/^[a-zA-Z0-9_-]{1,80}$/.test(s)) return "";
+  return s;
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const cors = corsHeaders(request, env);
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: cors });
+    }
+
+    const ip = request.headers.get("CF-Connecting-IP") || "local";
+    if (!checkRateLimit(ip, env)) {
+      return jsonResponse({ error: "Too many requests" }, 429, cors);
+    }
+
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+
+    // 0) QR Rooms & Remote Mic Sync via SQLite Durable Objects (matches server/rooms.py 100%)
+    if (path === "/api/rooms/create" && request.method === "POST") {
+      if (!env.ROOMS) return jsonResponse({ error: "ROOMS Durable Object binding missing" }, 500, cors);
+      let body = {};
+      try {
+        body = await request.json();
+      } catch (_) {}
+      const code = generateRoomCode();
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
+      const doResp = await stub.fetch("https://room.internal/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, host_name: body.host_name || "Màn hình chính" }),
+      });
+      const respHeaders = new Headers(doResp.headers);
+      for (const [k, v] of Object.entries(cors)) respHeaders.set(k, v);
+      return new Response(doResp.body, { status: doResp.status, headers: respHeaders });
+    }
+
+    const roomRouteMatch = /^\/api\/rooms\/([^/]+)(?:\/(sync|state|command|ws))?$/.exec(path);
+    if (roomRouteMatch) {
+      if (!env.ROOMS) return jsonResponse({ error: "ROOMS Durable Object binding missing" }, 500, cors);
+      const code = safeRoomCode(decodeURIComponent(roomRouteMatch[1]));
+      const sub = roomRouteMatch[2] || "";
+      if (!code) return jsonResponse({ detail: "Mã phòng không hợp lệ." }, 400, cors);
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
+
+      let doResp = null;
+      if (sub === "sync" && request.method === "POST") {
+        doResp = await stub.fetch("https://room.internal/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: request.body,
+        });
+      } else if (sub === "state" && request.method === "GET") {
+        doResp = await stub.fetch(`https://room.internal/state${url.search}`, { method: "GET" });
+      } else if (sub === "command" && request.method === "POST") {
+        doResp = await stub.fetch("https://room.internal/command", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: request.body,
+        });
+      } else if (sub === "" && request.method === "DELETE") {
+        doResp = await stub.fetch("https://room.internal/close", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: request.body,
+        });
+      } else if (sub === "ws" && request.method === "GET") {
+        return stub.fetch(new Request(`https://room.internal/ws${url.search}`, request));
+      } else {
+        return jsonResponse({ error: "Method not allowed" }, 405, cors);
+      }
+
+      const respHeaders = new Headers(doResp.headers);
+      respHeaders.set("Cache-Control", "no-store");
+      for (const [k, v] of Object.entries(cors)) respHeaders.set(k, v);
+      return new Response(doResp.body, { status: doResp.status, headers: respHeaders });
+    }
+
+    if (request.method !== "GET") {
+      return jsonResponse({ error: "Method not allowed" }, 405, cors);
+    }
+
+    if (path === "/api/healthz") {
+      return jsonResponse(
+        {
+          ok: true,
+          gateway: "karaoke-media-gateway",
+          storage_backend: String(env.STORAGE_BACKEND || "hf"),
+          signed_urls: Boolean(String(env.SIGNING_SECRET || "").trim()),
+          hf_configured: Boolean(String(env.HF_TOKEN || "").trim()),
+        },
+        200,
+        cors
+      );
+    }
+
+    // 1) GET /api/library — Edge-cached catalog (supports optional q, category, limit, offset)
+    if (path === "/api/library") {
+      const ttl = Math.max(30, Number(env.LIBRARY_CACHE_TTL_SEC || 300));
+      const bypass = url.searchParams.get("refresh") === "1";
+      const cacheKey = new Request(`${url.origin}/__cache/library_index_v1`, { method: "GET" });
+
+      let indexData = null;
+      if (edgeCache && !bypass) {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) {
+          indexData = await hit.json();
+        }
+      }
+      if (!indexData) {
+        try {
+          const adapter = createAdapter(env);
+          indexData = await adapter.getLibraryIndex();
+          if (edgeCache) {
+            const toStore = jsonResponse(indexData, 200, {
+              "Cache-Control": `public, max-age=${ttl}, s-maxage=${ttl}`,
+            });
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(edgeCache.put(cacheKey, toStore));
+            } else {
+              await edgeCache.put(cacheKey, toStore);
+            }
+          }
+        } catch (err) {
+          return jsonResponse({ error: `Library unavailable: ${err.message}` }, 502, cors);
+        }
+      }
+
+      const q = normSearch(url.searchParams.get("q") || "");
+      const category = String(url.searchParams.get("category") || "").trim().toLowerCase();
+      const limitParam = url.searchParams.get("limit");
+      const offsetParam = Math.max(0, Number(url.searchParams.get("offset") || 0));
+
+      let songs = Array.isArray(indexData.songs) ? indexData.songs : [];
+      if (q || category || limitParam !== null) {
+        if (category && category !== "all") {
+          songs = songs.filter((s) => String(s.category || "").toLowerCase() === category);
+        }
+        if (q) {
+          const toks = q.split(/\s+/).filter(Boolean);
+          songs = songs.filter((s) => {
+            const hay = normSearch(`${s.title || ""} ${s.artist || ""} ${s.video_id || ""}`);
+            return toks.every((t) => hay.includes(t));
+          });
+        }
+        const total = songs.length;
+        const limit = limitParam !== null ? Math.max(1, Math.min(Number(limitParam) || 80, 2000)) : total;
+        const sliced = songs.slice(offsetParam, offsetParam + limit);
+        return jsonResponse(
+          {
+            songs: sliced,
+            total,
+            offset: offsetParam,
+            limit,
+            has_more: offsetParam + sliced.length < total,
+            total_size_mb: Number(indexData.total_size_mb || 0),
+          },
+          200,
+          { "Cache-Control": `public, max-age=${Math.min(ttl, 120)}`, ...cors }
+        );
+      }
+
+      return jsonResponse(
+        {
+          songs,
+          total_size_mb: Number(indexData.total_size_mb || 0),
+        },
+        200,
+        { "Cache-Control": `public, max-age=${Math.min(ttl, 120)}`, ...cors }
+      );
+    }
+
+    // 2) GET /api/songs/{vid} — Metadata JSON with short-lived signed URLs for media streams
+    const songMatch = /^\/api\/songs\/([^/]+)$/.exec(path);
+    if (songMatch) {
+      const vid = safeId(decodeURIComponent(songMatch[1]));
+      if (!vid) return jsonResponse({ error: "Invalid video_id" }, 400, cors);
+
+      const metaTtl = Math.max(30, Number(env.META_CACHE_TTL_SEC || 300));
+      const metaCacheKey = new Request(`${url.origin}/__cache/meta/${vid}`, { method: "GET" });
+      let meta = null;
+      if (edgeCache) {
+        const hit = await edgeCache.match(metaCacheKey);
+        if (hit) meta = await hit.json();
+      }
+      if (!meta) {
+        const adapter = createAdapter(env);
+        meta = await adapter.getSongMeta(vid);
+        if (!meta) return jsonResponse({ error: "Song not found" }, 404, cors);
+        if (edgeCache) {
+          const toStore = jsonResponse(meta, 200, {
+            "Cache-Control": `public, max-age=${metaTtl}, s-maxage=${metaTtl}`,
+          });
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(edgeCache.put(metaCacheKey, toStore));
+          else await edgeCache.put(metaCacheKey, toStore);
+        }
+      }
+
+      const ttlSec = Math.max(300, Math.min(Number(env.SIGNED_URL_TTL_SEC || 480), 600));
+      const exp = Math.floor(Date.now() / 1000) + ttlSec;
+      const out = { ...meta };
+      out.video_id = out.video_id || vid;
+      out.instrumental_url = await buildSignedMediaUrl(url.origin, vid, "instrumental.mp3", env, exp);
+      if (out.vocals_url) out.vocals_url = await buildSignedMediaUrl(url.origin, vid, "vocals.mp3", env, exp);
+      if (out.original_url) out.original_url = await buildSignedMediaUrl(url.origin, vid, "original.mp3", env, exp);
+      const ver = Math.floor(Number(out.updated_at || 0));
+      out.thumbnail = `${url.origin}/api/thumb/${encodeURIComponent(vid)}${ver > 0 ? `?v=${ver}` : ""}`;
+      out.signed_expires_at = exp;
+
+      return jsonResponse(out, 200, {
+        "Cache-Control": "private, max-age=60",
+        ...cors,
+      });
+    }
+
+    // 3) GET /api/thumb/{vid} — Edge-cached album artwork proxied from storage
+    const thumbMatch = /^\/api\/thumb\/([^/]+)$/.exec(path);
+    if (thumbMatch) {
+      const vid = safeId(decodeURIComponent(thumbMatch[1]));
+      if (!vid) return jsonResponse({ error: "Invalid video_id" }, 400, cors);
+
+      const hasVer = Boolean(url.searchParams.get("v"));
+      const thumbTtl = Math.max(300, Number(env.THUMB_CACHE_TTL_SEC || 86400));
+      const cacheKey = new Request(url.toString(), { method: "GET" });
+      if (edgeCache) {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) {
+          const respHeaders = new Headers(hit.headers);
+          for (const [k, v] of Object.entries(cors)) respHeaders.set(k, v);
+          return new Response(hit.body, { status: hit.status, headers: respHeaders });
+        }
+      }
+
+      const adapter = createAdapter(env);
+      const upstream = await adapter.getMediaResponse(vid, "thumb.jpg");
+      if (!upstream.ok) return jsonResponse({ error: "Thumbnail not found" }, 404, cors);
+
+      const hdrs = new Headers(upstream.headers);
+      hdrs.set(
+        "Cache-Control",
+        hasVer ? `public, max-age=${thumbTtl}, s-maxage=${thumbTtl}, immutable` : "public, max-age=3600, s-maxage=3600"
+      );
+      for (const [k, v] of Object.entries(cors)) hdrs.set(k, v);
+      const resp = new Response(upstream.body, { status: 200, headers: hdrs });
+      if (edgeCache) {
+        const clone = resp.clone();
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(edgeCache.put(cacheKey, clone));
+        else await edgeCache.put(cacheKey, clone);
+      }
+      return resp;
+    }
+
+    // 4) GET /media/{vid}/{file} — Signed URL verified proxy forwarding Range header for MP3 seeking
+    const mediaMatch = /^\/media\/([^/]+)\/([^/]+)$/.exec(path);
+    if (mediaMatch) {
+      const vid = safeId(decodeURIComponent(mediaMatch[1]));
+      const fname = decodeURIComponent(mediaMatch[2]);
+      if (!vid || !ALLOWED_MEDIA_FILES.has(fname)) {
+        return jsonResponse({ error: "Invalid media path" }, 400, cors);
+      }
+      const validSig = await verifySignedMedia(path, url, env);
+      if (!validSig) {
+        return jsonResponse({ error: "Signed URL expired or invalid" }, 403, cors);
+      }
+
+      const adapter = createAdapter(env);
+      const rangeHeader = request.headers.get("Range") || "";
+      const upstream = await adapter.getMediaResponse(vid, fname, rangeHeader);
+      if (!upstream.ok && upstream.status !== 206) {
+        return jsonResponse({ error: "Media not found" }, upstream.status === 404 ? 404 : 502, cors);
+      }
+
+      const hdrs = new Headers(upstream.headers);
+      hdrs.set("Cache-Control", fname === "meta.json" ? "private, max-age=120" : "private, max-age=3600");
+      for (const [k, v] of Object.entries(cors)) hdrs.set(k, v);
+      return new Response(upstream.body, { status: upstream.status, headers: hdrs });
+    }
+
+    return jsonResponse({ error: "Not found" }, 404, cors);
+  },
+};

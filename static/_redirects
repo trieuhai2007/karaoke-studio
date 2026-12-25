@@ -1,0 +1,2 @@
+# Keep /static/* asset URLs working identically on Cloudflare Pages when output dir is static/
+/static/*  /:splat  200

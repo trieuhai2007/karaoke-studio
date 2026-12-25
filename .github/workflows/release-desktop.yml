@@ -1,0 +1,81 @@
+name: Release Desktop (Tauri v2)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      build_admin:
+        description: "Build private Admin variant too"
+        type: boolean
+        default: false
+
+jobs:
+  build-tauri:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+            bundle_targets: --bundles dmg,app
+          - platform: windows-latest
+            args: --target x86_64-pc-windows-msvc
+            bundle_targets: --bundles nsis,msi
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Build Public Desktop Installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          tagName: v__VERSION__
+          releaseName: "Karaoke Studio v__VERSION__"
+          releaseBody: |
+            ## 🎤 Karaoke Studio Desktop v__VERSION__
+
+            Phiên bản desktop đầu tiên đóng gói bằng **Tauri v2** — mở phát hát ngay, **không cần mở tab Chrome**, nhẹ RAM và giữ trọn trải nghiệm mượt kiểu Apple Music.
+
+            ### ✨ Điểm nổi bật
+            - **Siêu nhẹ & mượt:** Dùng WebView gốc của hệ điều hành (WKWebView trên macOS, WebView2 trên Windows) — **không đóng gói Chromium**, file cài gọn nhẹ (~10–15 MB).
+            - **Giữ trọn 100% tính năng:** Chạy chữ **Word-by-Word AMLL** mượt mà, Romaji/Pinyin, nền động WebGL, chấm điểm Microphone, tách tone/nhắc giọng & Rap Assist.
+            - **2 chế độ thư viện ngay lần đầu mở app** *(đổi lại trong ☰ → Hệ thống → Chế độ thư viện)*:
+              - **Kết nối thư viện chung:** Nhấn 1 phát vào thẳng kho nhạc chung qua Cloudflare Worker Edge, không cần cấu hình hay đăng nhập.
+              - **Thư viện riêng của tôi (Local):** Có hướng dẫn cơ chế & từng bước thiết lập (tách beat trên máy / MVSep API key, thư mục lưu Local, YouTube cookies & giới hạn cache).
+            - **Phòng QR & Mic Remote HTTPS:** Hoạt động qua Cloudflare Durable Objects (SQLite) — quét QR trên điện thoại mở mic chấm điểm mượt, không lo ngủ server.
+            - **Tách biệt bản Public & Admin:** Bản phát hành Public tự động ẩn trang quản trị `/admin`.
+
+            ### 📦 File cài đặt
+            - **macOS (Apple Silicon `arm64`):** tải file `.dmg`
+            - **Windows (`x64`):** tải file `-setup.exe` (NSIS) hoặc `.msi`
+
+            > *Lưu ý macOS:* lần đầu mở nếu thấy cảnh báo Gatekeeper, chuột phải vào ứng dụng → **Open** (hoặc *System Settings → Privacy & Security → Open Anyway*).
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }} ${{ matrix.bundle_targets }}
+
+      - name: Build Private Admin Variant (manual dispatch only)
+        if: ${{ inputs.build_admin == true }}
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          args: ${{ matrix.args }} ${{ matrix.bundle_targets }} --config src-tauri/tauri.admin.conf.json --features admin-mode

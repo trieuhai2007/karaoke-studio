@@ -5918,7 +5918,37 @@ function closeRoomModal() {
   modal?.querySelector(".qr-popover-box")?.classList.remove("pop-opening");
 }
 
+function _roomHttpsBase() {
+  const isTauri = Boolean(window.__KARAOKE_TAURI__ || window.__TAURI__);
+  const loc = window.location;
+  // On normal HTTPS web deployments (Cloudflare Pages / Render / custom domain), stay same-origin.
+  if (!isTauri && loc.protocol === "https:") return "";
+  // Inside Tauri (or non-HTTPS desktop shells), route QR & /api/rooms/* over HTTPS so phones can open mic!
+  let candidate = String(window.KARAOKE_ROOM_BASE_URL || "").trim();
+  if (!candidate) {
+    try {
+      const saved = JSON.parse(localStorage.getItem("karaoke_desktop_profile_v1") || "{}");
+      if (saved && typeof saved.gateway_url === "string" && saved.gateway_url.startsWith("https://")) {
+        candidate = saved.gateway_url.trim();
+      }
+    } catch (_) {}
+  }
+  if (!candidate || !candidate.startsWith("https://")) {
+    candidate = "https://karaoke.is-local.org";
+  }
+  return candidate.replace(/\/+$/, "");
+}
+
+function _roomApiUrl(path) {
+  const base = _roomHttpsBase();
+  return base ? `${base}${path}` : path;
+}
+
 function _buildRoomJoinUrl(code, lanIp = "") {
+  const httpsBase = _roomHttpsBase();
+  if (httpsBase) {
+    return `${httpsBase}/?room=${encodeURIComponent(code)}`;
+  }
   const loc = window.location;
   let origin = loc.origin;
   if (lanIp && (loc.hostname === "localhost" || loc.hostname === "127.0.0.1")) {
@@ -5963,7 +5993,7 @@ function _renderHostRoomModalUI() {
 
 async function createKaraokeRoom() {
   try {
-    const res = await fetch("/api/rooms/create", {
+    const res = await fetch(_roomApiUrl("/api/rooms/create"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ host_name: cloudModeActive ? "Karaoke Studio Web" : "Karaoke Studio Mac" }),
@@ -6005,7 +6035,7 @@ async function closeActiveKaraokeRoom() {
   _renderHostRoomModalUI();
   closeRoomModal();
   try {
-    await fetch(`/api/rooms/${encodeURIComponent(code)}`, {
+    await fetch(_roomApiUrl(`/api/rooms/${encodeURIComponent(code)}`), {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ host_token }),
@@ -6054,7 +6084,7 @@ async function _syncHostRoomTick() {
     status: it.status || "ready",
   }));
   try {
-    const res = await fetch(`/api/rooms/${encodeURIComponent(activeHostRoom.code)}/sync`, {
+    const res = await fetch(_roomApiUrl(`/api/rooms/${encodeURIComponent(activeHostRoom.code)}/sync`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -6244,7 +6274,7 @@ async function enterGuestRoomMode(code) {
 
   try {
     const res = await _guestFetch(
-      `/api/rooms/${encodeURIComponent(code)}/state?guest_id=${encodeURIComponent(gid)}&guest_name=${encodeURIComponent(gname)}`
+      _roomApiUrl(`/api/rooms/${encodeURIComponent(code)}/state?guest_id=${encodeURIComponent(gid)}&guest_name=${encodeURIComponent(gname)}`)
     );
     if (!res.ok) {
       activeGuestRoom = null;
@@ -6473,7 +6503,7 @@ async function _pollGuestRoomState() {
   if (document.hidden) return;
   try {
     const res = await _guestFetch(
-      `/api/rooms/${encodeURIComponent(activeGuestRoom.code)}/state?guest_id=${encodeURIComponent(activeGuestRoom.guest_id)}&guest_name=${encodeURIComponent(activeGuestRoom.name)}`
+      _roomApiUrl(`/api/rooms/${encodeURIComponent(activeGuestRoom.code)}/state?guest_id=${encodeURIComponent(activeGuestRoom.guest_id)}&guest_name=${encodeURIComponent(activeGuestRoom.name)}`)
     );
     if (res.status === 404) {
       if (activeGuestRoom?.timer) clearInterval(activeGuestRoom.timer);
@@ -6646,7 +6676,7 @@ async function runGuestSearch() {
 async function sendGuestCmd(action, payload = {}) {
   if (!activeGuestRoom) return;
   try {
-    const res = await _guestFetch(`/api/rooms/${encodeURIComponent(activeGuestRoom.code)}/command`, {
+    const res = await _guestFetch(_roomApiUrl(`/api/rooms/${encodeURIComponent(activeGuestRoom.code)}/command`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, payload, sender: activeGuestRoom.name || "Khách" }),

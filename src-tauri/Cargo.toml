@@ -1,0 +1,23 @@
+[package]
+name = "karaoke-studio"
+version = "1.0.0"
+description = "Karaoke Studio Desktop (Tauri v2 — lightweight native shell for macOS & Windows)"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "karaoke_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+admin-mode = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

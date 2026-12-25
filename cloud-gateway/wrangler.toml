@@ -1,0 +1,36 @@
+name = "karaoke-media-gateway"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+# Active storage backend adapter: "hf" (default, zero card/R2 needed) or "r2" (future swap)
+STORAGE_BACKEND = "hf"
+HF_DATASET_REPO = "zunlogi/karaoke-studio-library"
+HF_REVISION = "main"
+# Signed media URL lifetime (seconds): 300-600 recommended (default 8 minutes)
+SIGNED_URL_TTL_SEC = "480"
+# Edge cache TTLs (seconds)
+LIBRARY_CACHE_TTL_SEC = "300"
+THUMB_CACHE_TTL_SEC = "86400"
+META_CACHE_TTL_SEC = "300"
+# Basic per-IP sliding rate limit (requests per minute)
+RATE_LIMIT_PER_MIN = "240"
+ALLOWED_ORIGINS = "https://karaoke.is-local.org,tauri://localhost,http://tauri.localhost,http://127.0.0.1:8000"
+
+# Set secrets via Wrangler CLI (NEVER put tokens in this file or in client apps!):
+#   wrangler secret put HF_TOKEN
+#   wrangler secret put SIGNING_SECRET
+
+# SQLite Durable Object for QR rooms & remote mic sync (Cloudflare Free Tier compatible!)
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "KaraokeRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["KaraokeRoomDO"]
+
+# Future R2 migration: uncomment binding below and set STORAGE_BACKEND = "r2"
+# [[r2_buckets]]
+# binding = "SONGS_BUCKET"
+# bucket_name = "karaoke-studio-library"
