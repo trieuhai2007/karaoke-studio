@@ -1753,16 +1753,7 @@ async function applyLyricsToPlayer(songData) {
   updateSkipIntroButton();
   requestAnimationFrame(() => _applyTv5LineFocusClasses(true));
 
-  const isWordMode = parsedLines.some(l => l.words && l.words.length > 1);
-  const modeLabel = currentSong.karaoke_mode === "official_inst"
-    ? " • 💿 Official Inst"
-    : currentSong.karaoke_mode === "instrumental"
-      ? " • 🎹 Thuần Inst"
-      : currentSong.karaoke_mode === "backing"
-        ? " • 🎤 Có bè"
-        : "";
-  document.getElementById("np-artist").textContent =
-    `${currentSong.artist || "YouTube"}${modeLabel} • ${isWordMode ? "Word-by-Word" : "Line-by-Line"}`;
+  document.getElementById("np-artist").textContent = currentSong.artist || "YouTube";
 
   const curMs = Math.max(0, Math.round((audio.currentTime || 0) * 1000 + syncOffsetMs));
   lyricPlayer.setCurrentTime(curMs, true);
