@@ -689,6 +689,45 @@ export default {
       return jsonResponse({ detail: "Method not allowed" }, 405, cors);
     }
 
+    // 1d) GET /api/songs/{vid}/pitch — Proxy pitch.json from dataset with Edge cache (for live vocal scoring)
+    const pitchMatch = /^\/api\/songs\/([^/]+)\/pitch$/.exec(path);
+    if (pitchMatch) {
+      const vid = safeId(decodeURIComponent(pitchMatch[1]));
+      if (!vid) return jsonResponse({ detail: "Invalid video_id" }, 400, cors);
+
+      const pitchCacheKey = new Request(`${url.origin}/__cache/pitch/${vid}`, { method: "GET" });
+      if (edgeCache) {
+        const hit = await edgeCache.match(pitchCacheKey);
+        if (hit) {
+          const hitHdrs = new Headers(hit.headers);
+          for (const [k, v] of Object.entries(cors)) hitHdrs.set(k, v);
+          return new Response(hit.body, { status: hit.status, headers: hitHdrs });
+        }
+      }
+
+      const adapter = createAdapter(env);
+      const upstream = await adapter.getMediaResponse(vid, "pitch.json");
+      if (!upstream.ok) {
+        return jsonResponse(
+          { detail: "Bài này chưa có dữ liệu cao độ (pitch.json) trên kho Cloud." },
+          404,
+          cors
+        );
+      }
+      const hdrs = new Headers({
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=3600, s-maxage=3600",
+        ...cors,
+      });
+      const resp = new Response(upstream.body, { status: 200, headers: hdrs });
+      if (edgeCache) {
+        const clone = resp.clone();
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(edgeCache.put(pitchCacheKey, clone));
+        else await edgeCache.put(pitchCacheKey, clone);
+      }
+      return resp;
+    }
+
     // 2) GET /api/songs/{vid} & GET /api/status/{vid} — Metadata JSON with short-lived signed URLs
     const songMatch = /^\/api\/(songs|status)\/([^/]+)$/.exec(path);
     if (songMatch) {

@@ -4948,6 +4948,8 @@ function applyCloudModeUI(authInfo) {
     "btn-menu-admin-pro",
     "btn-menu-batch-import",
     "btn-menu-shop-inbox",
+    "settings-admin-group",
+    "settings-local-tools-group",
     "menu-ctrl-offset-row",
     "btn-lib-admin-pro",
     "btn-lib-review-mode",

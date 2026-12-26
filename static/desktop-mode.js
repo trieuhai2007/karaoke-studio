@@ -33,7 +33,8 @@
   }
 
   function _isLocalOrigin() {
-    return /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "");
+    const h = String(window.location.hostname || "");
+    return /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(h) || /\.local$/i.test(h);
   }
 
   function _localApiBase() {
@@ -75,12 +76,29 @@
     return String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
+  function _isPublicWeb() {
+    return !_isTauri() && (!_isLocalOrigin() || (typeof cloudModeActive !== "undefined" && Boolean(cloudModeActive)));
+  }
+
+  function _shouldHideAdmin() {
+    return _isPublicDesktopBuild() || _isPublicWeb();
+  }
+
   function _applyAdminVisibility() {
-    if (!_isPublicDesktopBuild()) return;
+    const hideAdmin = _shouldHideAdmin();
     const adminGroup = document.getElementById("settings-admin-group");
-    if (adminGroup) adminGroup.style.display = "none";
+    if (adminGroup) adminGroup.style.display = hideAdmin ? "none" : "";
     const adminBtn = document.getElementById("btn-menu-admin-pro");
-    if (adminBtn) adminBtn.style.display = "none";
+    if (adminBtn) adminBtn.style.display = hideAdmin ? "none" : "";
+
+    const hideLocalTools = _isPublicWeb();
+    const localToolsGroup = document.getElementById("settings-local-tools-group");
+    if (localToolsGroup) localToolsGroup.style.display = hideLocalTools ? "none" : "";
+    const cacheTabBtn = document.querySelector('.st-nav-item[data-st-tab="audio-cache"]');
+    if (cacheTabBtn) cacheTabBtn.style.display = hideLocalTools ? "none" : "";
+    if (hideLocalTools && _activeTab === "audio-cache") {
+      _activeTab = "account";
+    }
   }
 
   function _syncHeaderAccountPill() {
@@ -446,7 +464,11 @@
       el.classList.toggle("active", el.getAttribute("data-st-pane") === tab);
     });
     const heading = document.getElementById("st-pane-heading");
-    if (heading) heading.textContent = TAB_TITLES[tab] || "Cài đặt";
+    if (heading) {
+      heading.textContent = (tab === "system" && _shouldHideAdmin())
+        ? "Hệ thống"
+        : (TAB_TITLES[tab] || "Cài đặt");
+    }
     _syncPinRowVisibility();
   };
 
