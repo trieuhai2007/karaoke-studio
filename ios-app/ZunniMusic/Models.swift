@@ -9,7 +9,7 @@ struct AvailableResponse: Decodable {
     let total: Int?
 }
 
-struct SongSummary: Decodable {
+struct SongSummary: Codable {
     let video_id: String
     let title: String?
     let artist: String?
@@ -77,10 +77,23 @@ struct SongDetail: Decodable {
     }
 }
 
+struct LyricWord {
+    let startMs: Double
+    let endMs: Double
+    let text: String
+    let range: NSRange
+}
+
 struct LyricLine {
     let startMs: Double
     let endMs: Double
     let text: String
+    let words: [LyricWord]
+    let isBackground: Bool
+
+    var isWordLevel: Bool {
+        return !words.isEmpty
+    }
 }
 
 enum TextNorm {
@@ -180,13 +193,7 @@ enum LyricsParser {
     }
 
     private static func stripXmlTags(_ raw: String) -> String {
-        // Drop translation / romanization spans cleanly
-        let noSub = raw.replacingOccurrences(
-            of: "<span[^>]*ttm:role=[\"']x-(?:translation|roman)[\"'][^>]*>[\\s\\S]*?</span>",
-            with: "",
-            options: [.regularExpression, .caseInsensitive]
-        )
-        let plain = noSub.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        let plain = raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
         return decodeEntities(plain)
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -194,25 +201,113 @@ enum LyricsParser {
 
     private static func parseTTML(_ raw: String) -> [LyricLine] {
         var out: [LyricLine] = []
-        let pattern = "<p\\b[^>]*begin=[\"']([^\"']+)[\"'](?:[^>]*end=[\"']([^\"']+)[\"'])?[^>]*>([\\s\\S]*?)</p>"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+        let pPattern = "<p\\b([^>]*)>([\\s\\S]*?)</p>"
+        let attrBeginRe = try? NSRegularExpression(pattern: "\\bbegin=[\"']([^\"']+)[\"']", options: [.caseInsensitive])
+        let attrEndRe = try? NSRegularExpression(pattern: "\\bend=[\"']([^\"']+)[\"']", options: [.caseInsensitive])
+        let spanRe = try? NSRegularExpression(pattern: "<span\\b([^>]*)>([\\s\\S]*?)</span>", options: [.caseInsensitive])
+
+        guard let pRe = try? NSRegularExpression(pattern: pPattern, options: [.caseInsensitive]) else {
             return out
         }
+
         let ns = raw as NSString
-        let matches = regex.matches(in: raw, options: [], range: NSRange(location: 0, length: ns.length))
+        let matches = pRe.matches(in: raw, options: [], range: NSRange(location: 0, length: ns.length))
         for m in matches {
-            let beginStr = ns.substring(with: m.range(at: 1))
-            let startMs = parseTimestampMs(beginStr)
+            let attrs = ns.substring(with: m.range(at: 1))
+            let attrsNs = attrs as NSString
+            guard let bm = attrBeginRe?.firstMatch(in: attrs, options: [], range: NSRange(location: 0, length: attrsNs.length)) else {
+                continue
+            }
+            let startMs = parseTimestampMs(attrsNs.substring(with: bm.range(at: 1)))
             let endMs: Double
-            if m.range(at: 2).location != NSNotFound {
-                endMs = max(startMs + 400, parseTimestampMs(ns.substring(with: m.range(at: 2))))
+            if let em = attrEndRe?.firstMatch(in: attrs, options: [], range: NSRange(location: 0, length: attrsNs.length)) {
+                endMs = max(startMs + 350, parseTimestampMs(attrsNs.substring(with: em.range(at: 1))))
             } else {
                 endMs = startMs + 4000
             }
-            let body = ns.substring(with: m.range(at: 3))
-            let text = stripXmlTags(body)
-            if !text.isEmpty {
-                out.append(LyricLine(startMs: startMs, endMs: endMs, text: text))
+
+            let isBgLine = attrs.lowercased().contains("x-bg")
+            let rawBody = ns.substring(with: m.range(at: 2))
+            // Remove translation / romanization spans cleanly
+            let body = rawBody.replacingOccurrences(
+                of: "<span[^>]*ttm:role=[\"']x-(?:translation|roman)[\"'][^>]*>[\\s\\S]*?</span>",
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            let bodyNoBg = body.replacingOccurrences(
+                of: "<span[^>]*ttm:role=[\"']x-bg[\"'][^>]*>[\\s\\S]*?</span>",
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+
+            // Parse word-level spans while preserving syllable joins (e.g. Mo+tor+ways) and trailing spaces
+            var builtText = ""
+            var words: [LyricWord] = []
+            if let spanRe = spanRe {
+                let bNs = bodyNoBg as NSString
+                let sMatches = spanRe.matches(in: bodyNoBg, options: [], range: NSRange(location: 0, length: bNs.length))
+                if !sMatches.isEmpty {
+                    var cursor = 0
+                    for sm in sMatches {
+                        if sm.range.location > cursor {
+                            let gap = decodeEntities(bNs.substring(with: NSRange(location: cursor, length: sm.range.location - cursor)))
+                            builtText += gap
+                        }
+                        let sAttrs = bNs.substring(with: sm.range(at: 1))
+                        let sAttrsNs = sAttrs as NSString
+                        let sText = decodeEntities(bNs.substring(with: sm.range(at: 2))
+                            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))
+                        if !sText.isEmpty {
+                            let loc = (builtText as NSString).length
+                            let len = (sText as NSString).length
+                            builtText += sText
+                            if let sbm = attrBeginRe?.firstMatch(in: sAttrs, options: [], range: NSRange(location: 0, length: sAttrsNs.length)) {
+                                let ws = parseTimestampMs(sAttrsNs.substring(with: sbm.range(at: 1)))
+                                let we: Double
+                                if let sem = attrEndRe?.firstMatch(in: sAttrs, options: [], range: NSRange(location: 0, length: sAttrsNs.length)) {
+                                    we = max(ws + 60, parseTimestampMs(sAttrsNs.substring(with: sem.range(at: 1))))
+                                } else {
+                                    we = max(ws + 200, endMs)
+                                }
+                                words.append(LyricWord(startMs: ws, endMs: we, text: sText, range: NSRange(location: loc, length: len)))
+                            }
+                        }
+                        cursor = sm.range.location + sm.range.length
+                    }
+                    if cursor < bNs.length {
+                        builtText += decodeEntities(bNs.substring(with: NSRange(location: cursor, length: bNs.length - cursor)))
+                    }
+                }
+            }
+
+            // Trim leading/trailing whitespace safely while adjusting word ranges
+            let finalText: String
+            let finalWords: [LyricWord]
+            if !words.isEmpty {
+                let rawBuilt = builtText as NSString
+                var lead = 0
+                while lead < rawBuilt.length,
+                      let scalar = UnicodeScalar(rawBuilt.character(at: lead)),
+                      CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                    lead += 1
+                }
+                let trimmed = builtText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let maxLen = (trimmed as NSString).length
+                finalText = trimmed
+                finalWords = words.compactMap { w in
+                    let nLoc = max(0, w.range.location - lead)
+                    if nLoc >= maxLen { return nil }
+                    let nLen = min(w.range.length, maxLen - nLoc)
+                    if nLen <= 0 { return nil }
+                    return LyricWord(startMs: w.startMs, endMs: w.endMs, text: w.text, range: NSRange(location: nLoc, length: nLen))
+                }
+            } else {
+                finalText = stripXmlTags(bodyNoBg)
+                finalWords = []
+            }
+
+            if !finalText.isEmpty {
+                out.append(LyricLine(startMs: startMs, endMs: endMs, text: finalText, words: finalWords, isBackground: isBgLine))
             }
         }
         return out
@@ -220,29 +315,67 @@ enum LyricsParser {
 
     private static func parseLRC(_ raw: String) -> [LyricLine] {
         var out: [LyricLine] = []
-        guard let regex = try? NSRegularExpression(pattern: "^\\[(\\d{1,2}):(\\d{2}(?:\\.\\d{1,3})?)\\](.*)$", options: []) else {
+        guard let lineRe = try? NSRegularExpression(pattern: "^\\[(\\d{1,2}):(\\d{2}(?:\\.\\d{1,3})?)\\](.*)$", options: []),
+              let wordRe = try? NSRegularExpression(pattern: "<(\\d{1,2}):(\\d{2}(?:\\.\\d{1,3})?)>([^<]+)", options: []) else {
             return out
         }
         let rows = raw.components(separatedBy: CharacterSet.newlines)
         for row in rows {
             let ns = row as NSString
-            guard let m = regex.firstMatch(in: row, options: [], range: NSRange(location: 0, length: ns.length)) else {
+            guard let m = lineRe.firstMatch(in: row, options: [], range: NSRange(location: 0, length: ns.length)) else {
                 continue
             }
             let minVal = Double(ns.substring(with: m.range(at: 1))) ?? 0
             let secVal = Double(ns.substring(with: m.range(at: 2))) ?? 0
             let startMs = (minVal * 60.0 + secVal) * 1000.0
-            let body = ns.substring(with: m.range(at: 3))
+            let rawBody = ns.substring(with: m.range(at: 3))
+
+            // Support Enhanced LRC (<mm:ss.xx>word) if present
+            let bodyNs = rawBody as NSString
+            let wMatches = wordRe.matches(in: rawBody, options: [], range: NSRange(location: 0, length: bodyNs.length))
+            if wMatches.count >= 2 {
+                var built = ""
+                var rawWords: [(Double, String, NSRange)] = []
+                for wm in wMatches {
+                    let wmMin = Double(bodyNs.substring(with: wm.range(at: 1))) ?? 0
+                    let wmSec = Double(bodyNs.substring(with: wm.range(at: 2))) ?? 0
+                    let wt = bodyNs.substring(with: wm.range(at: 3))
+                    let loc = (built as NSString).length
+                    built += wt
+                    rawWords.append(((wmMin * 60.0 + wmSec) * 1000.0, wt, NSRange(location: loc, length: (wt as NSString).length)))
+                }
+                let trimmed = built.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    let maxLen = (trimmed as NSString).length
+                    var words: [LyricWord] = []
+                    for i in 0..<rawWords.count {
+                        let ws = rawWords[i].0
+                        let we = (i + 1 < rawWords.count) ? max(ws + 80, rawWords[i + 1].0) : ws + 500
+                        let r = rawWords[i].2
+                        if r.location < maxLen {
+                            let len = min(r.length, maxLen - r.location)
+                            if len > 0 {
+                                words.append(LyricWord(startMs: ws, endMs: we, text: rawWords[i].1, range: NSRange(location: r.location, length: len)))
+                            }
+                        }
+                    }
+                    let lineEnd = words.last?.endMs ?? (startMs + 4000)
+                    out.append(LyricLine(startMs: startMs, endMs: max(startMs + 400, lineEnd), text: trimmed, words: words, isBackground: false))
+                    continue
+                }
+            }
+
+            let plain = rawBody
                 .replacingOccurrences(of: "<\\d{1,2}:\\d{2}(?:\\.\\d{1,3})?>", with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !body.isEmpty {
-                out.append(LyricLine(startMs: startMs, endMs: startMs + 4000, text: body))
+            if !plain.isEmpty {
+                out.append(LyricLine(startMs: startMs, endMs: startMs + 4000, text: plain, words: [], isBackground: false))
             }
         }
         if out.count > 1 {
             for i in 0..<(out.count - 1) {
-                let nextStart = max(out[i].startMs + 500, out[i + 1].startMs)
-                out[i] = LyricLine(startMs: out[i].startMs, endMs: nextStart, text: out[i].text)
+                let nextStart = max(out[i].startMs + 400, out[i + 1].startMs)
+                out[i] = LyricLine(startMs: out[i].startMs, endMs: nextStart, text: out[i].text, words: out[i].words, isBackground: out[i].isBackground)
             }
         }
         return out

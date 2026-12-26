@@ -66,7 +66,9 @@ final class CacheManager {
             let target = self.fileURL(for: videoId)
             let tmp = self.cacheDir.appendingPathComponent("\(target.lastPathComponent).part")
 
-            let task = URLSession.shared.downloadTask(with: remoteURL) { [weak self] loc, resp, err in
+            var req = URLRequest(url: remoteURL)
+            req.setValue("ZunniMusic-iOS12/0.3.0", forHTTPHeaderField: "User-Agent")
+            let task = URLSession.shared.downloadTask(with: req) { [weak self] loc, resp, err in
                 guard let self = self else { return }
                 defer {
                     self.queue.async {

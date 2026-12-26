@@ -16,8 +16,10 @@ final class NowPlayingViewController: UIViewController {
     private let artistLabel = UILabel()
     private let favButton = UIButton(type: .system)
     private let lyricCard = UIView()
-    private let curLyricLabel = UILabel()
+    private let curLyricLabel = WordSweepLabel()
     private let nextLyricLabel = UILabel()
+    private var lyricDisplayLink: CADisplayLink?
+    private var isVisible = false
     private let seekSlider = UISlider()
     private let curTimeLabel = UILabel()
     private let durTimeLabel = UILabel()
@@ -48,6 +50,56 @@ final class NowPlayingViewController: UIViewController {
         observePlayer()
         applyTheme()
         syncAllUI()
+    }
+
+    deinit {
+        stopLyricDisplayLink()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isVisible = true
+        updateLyricDisplayLinkState()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        isVisible = false
+        stopLyricDisplayLink()
+    }
+
+    private func updateLyricDisplayLinkState() {
+        let shouldRun = isVisible && svc.isPlaying && !svc.lyrics.isEmpty && UIApplication.shared.applicationState == .active
+        if shouldRun {
+            if lyricDisplayLink == nil {
+                let dl = CADisplayLink(target: self, selector: #selector(onLyricDisplayTick))
+                dl.add(to: .main, forMode: .common)
+                lyricDisplayLink = dl
+            }
+        } else {
+            stopLyricDisplayLink()
+        }
+    }
+
+    private func stopLyricDisplayLink() {
+        lyricDisplayLink?.invalidate()
+        lyricDisplayLink = nil
+    }
+
+    @objc private func onLyricDisplayTick() {
+        let idx = svc.activeLyricIndex
+        guard idx >= 0, idx < svc.lyrics.count else { return }
+        curLyricLabel.updateProgress(curMs: svc.preciseCurrentTimeMs())
+    }
+
+    @objc private func onAppDidEnterBackground() {
+        stopLyricDisplayLink()
+    }
+
+    @objc private func onAppDidBecomeActive() {
+        updateLyricDisplayLinkState()
+        if isVisible { onLyricDisplayTick() }
     }
 
     override func viewDidLayoutSubviews() {
@@ -161,10 +213,10 @@ final class NowPlayingViewController: UIViewController {
         lyricCard.translatesAutoresizingMaskIntoConstraints = false
         lyricCard.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onOpenLyricsTab)))
 
-        curLyricLabel.text = "—"
         curLyricLabel.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
         curLyricLabel.textAlignment = .center
         curLyricLabel.numberOfLines = 1
+        curLyricLabel.setPlainText("—", highlighted: false)
 
         nextLyricLabel.text = ""
         nextLyricLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
@@ -335,6 +387,8 @@ final class NowPlayingViewController: UIViewController {
         nc.addObserver(self, selector: #selector(syncStatus), name: .zmStatusMessage, object: nil)
         nc.addObserver(self, selector: #selector(syncFav), name: .zmLibraryUpdated, object: nil)
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+        nc.addObserver(self, selector: #selector(onAppDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(onAppDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     @objc private func applyTheme() {
@@ -346,7 +400,8 @@ final class NowPlayingViewController: UIViewController {
         artistLabel.textColor = p.subText
         artworkImageView.backgroundColor = p.isDark ? UIColor(white: 0.14, alpha: 1.0) : UIColor(white: 0.88, alpha: 1.0)
         lyricCard.backgroundColor = p.card
-        curLyricLabel.textColor = p.lyricHighlight
+        curLyricLabel.baseColor = p.subText
+        curLyricLabel.highlightColor = p.lyricHighlight
         nextLyricLabel.textColor = p.subText
         seekSlider.minimumTrackTintColor = p.accent
         seekSlider.maximumTrackTintColor = p.isDark ? UIColor(white: 1.0, alpha: 0.22) : UIColor(white: 0.0, alpha: 0.15)
@@ -396,6 +451,7 @@ final class NowPlayingViewController: UIViewController {
         syncStatus()
         syncModeButtons()
         refreshRecommendations()
+        updateLyricDisplayLinkState()
     }
 
     @objc private func syncArtwork() {
@@ -406,11 +462,18 @@ final class NowPlayingViewController: UIViewController {
     }
 
     @objc private func syncLyrics() {
-        let txt = svc.activeLyricText() ?? (svc.lyrics.first?.text ?? (svc.currentSong == nil ? "—" : "Bài này chưa có lời đồng bộ"))
-        UIView.transition(with: curLyricLabel, duration: 0.18, options: .transitionCrossDissolve, animations: {
-            self.curLyricLabel.text = txt
-        }, completion: nil)
+        let idx = svc.activeLyricIndex
+        if idx >= 0 && idx < svc.lyrics.count {
+            let line = svc.lyrics[idx]
+            curLyricLabel.configure(line: line, isActive: true, curMs: svc.preciseCurrentTimeMs())
+        } else if let first = svc.lyrics.first {
+            curLyricLabel.configure(line: first, isActive: false, curMs: 0)
+        } else {
+            let fallback = svc.currentSong == nil ? "—" : "Bài này chưa có lời đồng bộ"
+            curLyricLabel.setPlainText(fallback, highlighted: false)
+        }
         nextLyricLabel.text = svc.nextLyricText() ?? ""
+        updateLyricDisplayLinkState()
     }
 
     @objc private func syncProgress() {

@@ -31,6 +31,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(reloadTable), name: .zmLibraryUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(reloadTable), name: .zmPlaybackStateChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadTable), name: .zmServerStatusChanged, object: nil)
         applyTheme()
     }
 
@@ -81,7 +82,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         case 0: return 2
         case 1: return 3
         case 2: return 3
-        default: return 2
+        default: return 3
         }
     }
 
@@ -147,11 +148,17 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
             }
         default:
             if indexPath.row == 0 {
+                cell.textLabel?.text = "Trạng thái server"
+                cell.detailTextLabel?.text = svc.serverStatusText
+                cell.detailTextLabel?.textColor = svc.serverConnected
+                    ? (p.isDark ? UIColor(red: 0.45, green: 0.92, blue: 0.62, alpha: 1.0) : UIColor(red: 0.08, green: 0.56, blue: 0.26, alpha: 1.0))
+                    : p.accent
+            } else if indexPath.row == 1 {
                 cell.textLabel?.text = "Làm mới thư viện nhạc"
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.2.2"
+                cell.detailTextLabel?.text = "v0.3.0"
                 cell.selectionStyle = .none
             }
         }
@@ -170,6 +177,15 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         case (2, 2):
             confirmClearCache()
         case (3, 0):
+            svc.checkServerHealth { [weak self] ok, ms in
+                self?.tableView.reloadData()
+                let msg = ok
+                    ? "Kết nối ổn định tới Cloud Gateway (\(ms) ms)."
+                    : "Không kết nối được server. App vẫn phát được các bài đã cache trên máy."
+                self?.showAlert(title: ok ? "Server hoạt động" : "Mất kết nối", message: msg)
+            }
+            svc.refreshCatalog(checkHealth: false)
+        case (3, 1):
             svc.refreshCatalog()
             showAlert(title: "Đang làm mới", message: "Đang tải lại danh sách bài hát mới nhất từ Cloud...")
         default:
