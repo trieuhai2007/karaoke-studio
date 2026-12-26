@@ -73,12 +73,14 @@ jobs:
             CONFIGURATION_BUILD_DIR="$PWD/build" \
             build
 
-      - name: Package unsigned IPA
+      - name: Ad-hoc sign with entitlements (Filza / AppSync Unified) & package IPA
         working-directory: ios-app
         run: |
           rm -rf ipa_stage ZunniMusic-iOS12-unsigned.ipa
           mkdir -p ipa_stage/Payload
           cp -R build/ZunniMusic.app ipa_stage/Payload/
+          codesign --force --deep --sign - --entitlements ZunniMusic/ZunniMusic.entitlements ipa_stage/Payload/ZunniMusic.app
+          codesign -d --entitlements - ipa_stage/Payload/ZunniMusic.app
           cd ipa_stage && zip -r ../ZunniMusic-iOS12-unsigned.ipa Payload
           ls -lh ../ZunniMusic-iOS12-unsigned.ipa
 
