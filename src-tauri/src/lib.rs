@@ -36,7 +36,7 @@ pub struct AppProfile {
 impl Default for AppProfile {
     fn default() -> Self {
         Self {
-            mode: "unset".to_string(),
+            mode: "unified".to_string(),
             gateway_url: DEFAULT_SHARED_WEB_URL.to_string(),
             local_cache_dir: String::new(),
             repo_dir: default_repo_dir(),
@@ -304,6 +304,127 @@ fn get_media_cache_stats(app: tauri::AppHandle) -> Result<MediaCacheStats, Strin
     Ok(cache.stats(profile.max_cache_gb))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportedCookiesResult {
+    pub count: usize,
+    pub path: String,
+    pub cookies_text: String,
+}
+
+const YT_LOGIN_URL: &str =
+    "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F";
+
+#[tauri::command]
+fn open_youtube_login_window(app: tauri::AppHandle) -> Result<bool, String> {
+    if let Some(existing) = app.get_webview_window("yt-login") {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(true);
+    }
+    let parsed = YT_LOGIN_URL
+        .parse::<tauri::Url>()
+        .map_err(|e| format!("Invalid login URL: {e}"))?;
+    let ua = if cfg!(target_os = "macos") {
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+    } else {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    };
+    WebviewWindowBuilder::new(&app, "yt-login", WebviewUrl::External(parsed))
+        .title("Đăng nhập Google / YouTube Music")
+        .inner_size(520.0, 700.0)
+        .user_agent(ua)
+        .build()
+        .map_err(|e| format!("Không mở được cửa sổ đăng nhập YouTube: {e}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn export_youtube_cookies(app: tauri::AppHandle) -> Result<ExportedCookiesResult, String> {
+    let win = app.get_webview_window("yt-login").ok_or_else(|| {
+        "Cửa sổ đăng nhập YouTube chưa mở. Hãy bấm 'Đăng nhập YouTube' trước.".to_string()
+    })?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut lines = vec![
+        "# Netscape HTTP Cookie File".to_string(),
+        "# Exported locally by Karaoke Studio Desktop".to_string(),
+        String::new(),
+    ];
+    let mut has_session = false;
+    let mut count = 0usize;
+
+    for raw_url in ["https://music.youtube.com/", "https://www.youtube.com/"] {
+        if let Ok(u) = raw_url.parse::<tauri::Url>() {
+            if let Ok(cookies) = win.cookies_for_url(u) {
+                for c in cookies {
+                    let name = c.name();
+                    let val = c.value();
+                    if name.is_empty() || val.is_empty() {
+                        continue;
+                    }
+                    let domain = c.domain().unwrap_or(".youtube.com");
+                    let path = c.path().unwrap_or("/");
+                    let key = format!("{domain}|{path}|{name}");
+                    if !seen.insert(key) {
+                        continue;
+                    }
+                    if matches!(
+                        name,
+                        "SAPISID" | "__Secure-3PAPISID" | "SID" | "__Secure-3PSID" | "LOGIN_INFO"
+                    ) {
+                        has_session = true;
+                    }
+                    let include_sub = if domain.starts_with('.') { "TRUE" } else { "FALSE" };
+                    let secure = if c.secure().unwrap_or(true) { "TRUE" } else { "FALSE" };
+                    let exp_ts: i64 = c
+                        .expires_datetime()
+                        .map(|dt| dt.unix_timestamp())
+                        .unwrap_or(0);
+                    lines.push(format!(
+                        "{domain}\t{include_sub}\t{path}\t{secure}\t{exp_ts}\t{name}\t{val}"
+                    ));
+                    count += 1;
+                }
+            }
+        }
+    }
+
+    if !has_session || count < 3 {
+        return Err(
+            "Chưa thấy phiên đăng nhập Google/YouTube. Hãy hoàn tất đăng nhập tới khi hiện trang YouTube Music rồi bấm lại."
+                .to_string(),
+        );
+    }
+
+    let cookies_text = lines.join("\n") + "\n";
+    let profile = load_profile_internal(&app);
+    let save_path = if let Some(repo) = resolve_repo_dir(&profile) {
+        repo.join("cookies.txt")
+    } else {
+        let dir = app
+            .path()
+            .app_config_dir()
+            .map_err(|e| format!("Cannot resolve config dir: {e}"))?;
+        let _ = fs::create_dir_all(&dir);
+        dir.join("cookies.txt")
+    };
+
+    fs::write(&save_path, &cookies_text)
+        .map_err(|e| format!("Không lưu được cookies.txt: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&save_path, fs::Permissions::from_mode(0o600));
+    }
+    let _ = win.close();
+
+    Ok(ExportedCookiesResult {
+        count,
+        path: save_path.to_string_lossy().to_string(),
+        cookies_text,
+    })
+}
+
 #[tauri::command]
 fn clear_media_cache(app: tauri::AppHandle) -> Result<u64, String> {
     let cache = app
@@ -340,6 +461,8 @@ pub fn run() {
             cache_song_media,
             get_media_cache_stats,
             clear_media_cache,
+            open_youtube_login_window,
+            export_youtube_cookies,
         ])
         .setup(move |app| {
             let profile = load_profile_internal(app.handle());

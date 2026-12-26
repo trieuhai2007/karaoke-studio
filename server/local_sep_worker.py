@@ -152,6 +152,111 @@ def _classify_stems(files: list[Path]) -> tuple[Path | None, Path | None]:
     return inst_file, vocal_file
 
 
+_UMXHQ_MODEL_ID = "umxhq_vocals.onnx"
+_UMXHQ_MODEL_URL = "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx"
+
+
+def _run_umxhq_mask_stft(mix_stereo, infer_fn, sr: int = 44100, n_fft: int = 4096, hop: int = 1024, chunk_frames: int = 256, overlap_frames: int = 64):
+    """Run Open-Unmix HQ magnitude ratio-mask separation on stereo float32 array shape (2, N)."""
+    import numpy as np
+    from scipy.signal import istft, stft
+
+    n_samples = mix_stereo.shape[1]
+    _, _, Z = stft(mix_stereo, fs=sr, window="hann", nperseg=n_fft, noverlap=n_fft - hop, boundary="even", padded=True, axis=-1)
+    mag = np.abs(Z).astype(np.float32)
+    total_frames = mag.shape[2]
+    pred_mag = np.zeros_like(mag, dtype=np.float32)
+    weight = np.zeros((1, 1, total_frames), dtype=np.float32)
+
+    step = max(1, chunk_frames - overlap_frames)
+    starts = list(range(0, total_frames, step)) or [0]
+
+    for idx, start in enumerate(starts):
+        end = min(start + chunk_frames, total_frames)
+        chunk = mag[:, :, start:end]
+        inp = chunk[np.newaxis, :, :, :]  # (1, 2, 2049, frames)
+        out = infer_fn(inp)
+        if out.ndim == 4:
+            out = out[0]
+        frames_len = end - start
+        win = np.hanning(frames_len).astype(np.float32) if frames_len > 2 else np.ones(frames_len, dtype=np.float32)
+        if idx == 0:
+            win[: max(1, frames_len // 2)] = 1.0
+        if end == total_frames:
+            win[frames_len // 2 :] = 1.0
+        w3 = win[np.newaxis, np.newaxis, :]
+        pred_mag[:, :, start:end] += np.maximum(0.0, out[:, :, :frames_len]) * w3
+        weight[:, :, start:end] += w3
+
+    pred_mag /= np.maximum(weight, 1e-8)
+    ratio = np.clip(pred_mag / (mag + 1e-10), 0.0, 1.0)
+    Z_voc = Z * ratio
+    Z_inst = Z * (1.0 - ratio)
+    _, voc = istft(Z_voc, fs=sr, window="hann", nperseg=n_fft, noverlap=n_fft - hop, boundary=True, time_axis=-1)
+    _, inst = istft(Z_inst, fs=sr, window="hann", nperseg=n_fft, noverlap=n_fft - hop, boundary=True, time_axis=-1)
+    voc = np.clip(voc[:, :n_samples], -1.0, 1.0).astype(np.float32)
+    inst = np.clip(inst[:, :n_samples], -1.0, 1.0).astype(np.float32)
+    return inst, voc
+
+
+def _separate_umxhq_onnx(input_audio: Path, song_dir: Path, models_dir: Path, model_filename: str) -> int:
+    """Lightweight Open-Unmix HQ ONNX separation (no PyTorch or audio-separator required)."""
+    import numpy as np
+    import onnxruntime as ort
+    import requests
+
+    model_path = models_dir / model_filename
+    if not (model_path.exists() and model_path.stat().st_size > 1_000_000):
+        emit("Đang tải model siêu nhẹ Open-Unmix HQ (~34MB, lưu cache 1 lần)...")
+        tmp_dl = models_dir / f".{model_filename}.downloading"
+        try:
+            with requests.get(_UMXHQ_MODEL_URL, stream=True, timeout=(15, 180)) as resp:
+                resp.raise_for_status()
+                with tmp_dl.open("wb") as out_f:
+                    for chunk in resp.iter_content(chunk_size=512 * 1024):
+                        if chunk:
+                            out_f.write(chunk)
+            if tmp_dl.stat().st_size < 1_000_000:
+                raise RuntimeError("File model umxhq_vocals.onnx tải về bị lỗi.")
+            tmp_dl.replace(model_path)
+        except Exception:
+            tmp_dl.unlink(missing_ok=True)
+            raise
+
+    avail = ort.get_available_providers()
+    providers = [p for p in ("CoreMLExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider") if p in avail] or ["CPUExecutionProvider"]
+    hw_label = providers[0].replace("ExecutionProvider", "")
+    emit(f"Đang nạp model siêu nhẹ {model_filename} trên ONNX ({hw_label})...")
+    sess = ort.InferenceSession(str(model_path), providers=providers)
+    in_name = sess.get_inputs()[0].name
+    out_name = sess.get_outputs()[0].name
+
+    emit("Đang giải mã âm thanh 44.1kHz stereo...")
+    pcm_raw = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", str(input_audio), "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "2", "-ar", "44100", "pipe:1"],
+        stderr=subprocess.DEVNULL,
+    )
+    mix = np.frombuffer(pcm_raw, dtype=np.float32).reshape(-1, 2).T.copy()
+
+    emit(f"Đang tách beat siêu tốc Open-Unmix HQ ({hw_label})...")
+    inst, voc = _run_umxhq_mask_stft(mix, lambda x: sess.run([out_name], {in_name: x})[0])
+
+    inst_bitrate = _resolve_inst_bitrate(input_audio, cap_kbps=256, min_kbps=96)
+    emit(f"Đang lưu instrumental.mp3 ({inst_bitrate}) & vocals.mp3 (96k)...")
+    for arr, out_mp3, br in ((inst, song_dir / "instrumental.mp3", inst_bitrate), (voc, song_dir / "vocals.mp3", "96k")):
+        interleaved = np.ascontiguousarray(arr.T, dtype=np.float32).tobytes()
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", "44100", "-ac", "2", "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", br, str(out_mp3)],
+            input=interleaved,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+
+    emit("Tách beat siêu tốc Open-Unmix HQ hoàn tất!")
+    return 0
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -182,6 +287,9 @@ def main() -> int:
         win_bins = [p for p in (r"C:\ffmpeg\bin", os.path.join(local_app, r"Microsoft\WinGet\Links") if local_app else "") if p and os.path.isdir(p) and p not in path_parts]
         if win_bins:
             os.environ["PATH"] = os.pathsep.join(win_bins + path_parts)
+
+    if model_filename == _UMXHQ_MODEL_ID:
+        return _separate_umxhq_onnx(input_audio, song_dir, models_dir, model_filename)
 
     # Bật fallback CPU cho các op PyTorch chưa hỗ trợ trên Apple Silicon MPS
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")

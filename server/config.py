@@ -59,6 +59,7 @@ def get_mvsep_api_key() -> str:
     return MVSEP_API_KEY
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 HF_DATASET_REPO = os.getenv("HF_DATASET_REPO", "").strip()
+SHARED_GATEWAY_URL = os.getenv("SHARED_GATEWAY_URL", "https://karaoke-media-gateway.karaohyeah.workers.dev").strip().rstrip("/")
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
 KEEP_ALIVE_URL = os.getenv("KEEP_ALIVE_URL", "").strip()
 try:
@@ -66,6 +67,37 @@ try:
 except ValueError:
     logger.warning("Invalid KEEP_ALIVE_INTERVAL_SEC; using 600 seconds")
     KEEP_ALIVE_INTERVAL_SEC = 600
+
+_ALLOWED_COOKIE_BROWSERS = ("", "chrome", "safari", "edge", "firefox", "brave")
+_COOKIES_BROWSER_FILE = CACHE_DIR / ".yt_cookies_browser"
+
+
+def get_cookies_browser() -> str:
+    if _COOKIES_BROWSER_FILE.is_file():
+        try:
+            val = _COOKIES_BROWSER_FILE.read_text(encoding="utf-8").strip().lower()
+            if val in _ALLOWED_COOKIE_BROWSERS:
+                return val
+        except OSError:
+            pass
+    return ""
+
+
+def set_cookies_browser(browser: str) -> str:
+    clean = str(browser or "").strip().lower()
+    if clean not in _ALLOWED_COOKIE_BROWSERS:
+        raise ValueError(f"Trình duyệt không được hỗ trợ: {clean}")
+    if clean:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        _COOKIES_BROWSER_FILE.write_text(clean, encoding="utf-8")
+        YDL_BASE_OPTS["cookiesfrombrowser"] = (clean,)
+    else:
+        _COOKIES_BROWSER_FILE.unlink(missing_ok=True)
+        YDL_BASE_OPTS.pop("cookiesfrombrowser", None)
+    return clean
+
+
+_initial_cookie_browser = get_cookies_browser()
 
 YDL_BASE_OPTS: dict = {
     "quiet": True,
@@ -77,6 +109,7 @@ YDL_BASE_OPTS: dict = {
     "extractor_retries": 2,
     "concurrent_fragment_downloads": 1,
     **({"cookiefile": str(COOKIE_FILE)} if COOKIE_FILE.exists() else {}),
+    **({"cookiesfrombrowser": (_initial_cookie_browser,)} if (_initial_cookie_browser and not COOKIE_FILE.exists()) else {}),
 }
 
 

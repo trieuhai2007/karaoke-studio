@@ -26,13 +26,20 @@ logger = logging.getLogger(__name__)
 MODELS_DIR = Path(os.getenv("KARAOKE_MODELS_DIR", str(BASE_DIR / "models_cache"))).resolve()
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
+UMXHQ_MODEL_ID = "umxhq_vocals.onnx"
+UMXHQ_MODEL_URL = "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx"
+_LEGACY_MODEL_ALIASES: dict[str, str] = {
+    "UVR_MDXNET_KARA_2.onnx": UMXHQ_MODEL_ID,
+    "htdemucs": UMXHQ_MODEL_ID,
+}
+
 LOCAL_MODELS = [
     {
-        "id": "UVR_MDXNET_KARA_2.onnx",
+        "id": UMXHQ_MODEL_ID,
         "mode": "backing",
         "tier": "fast",
-        "name": "⚡ Nhanh & Nhẹ — Giữ lời bè (ONNX ~50MB, khuyên dùng M1)",
-        "desc": "Chạy rất nhanh và nhẹ RAM bằng ONNX CoreML, giữ nguyên giọng hát bè.",
+        "name": "⚡ Siêu nhẹ & Nhanh — Open-Unmix HQ (ONNX ~34MB, chạy mọi máy không cần GPU)",
+        "desc": "Model ONNX siêu nhẹ chạy mượt bằng ONNX Runtime (không cần PyTorch/GPU rời), tách nhanh để hát ngay với YouTube Music.",
     },
     {
         "id": "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt",
@@ -46,7 +53,7 @@ LOCAL_MODELS = [
         "mode": "instrumental",
         "tier": "fast",
         "name": "⚡ Nhanh & Nhẹ — Thuần Instrumental không bè (ONNX ~55MB)",
-        "desc": "Nhẹ & nhanh ngang KARA_2 bằng ONNX CoreML nhưng tách sạch giọng chính lẫn lời bè.",
+        "desc": "Chạy nhanh bằng ONNX nhưng tách sạch cả giọng chính lẫn lời bè.",
     },
     {
         "id": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
@@ -77,8 +84,16 @@ def _mvsep_ready() -> bool:
     return bool(key and key != "API_KEY_CUA_BAN")
 
 
+def _umxhq_onnx_ready() -> bool:
+    return (
+        importlib.util.find_spec("onnxruntime") is not None
+        and importlib.util.find_spec("numpy") is not None
+        and importlib.util.find_spec("scipy") is not None
+    )
+
+
 def _local_ai_ready() -> bool:
-    return importlib.util.find_spec("audio_separator") is not None
+    return importlib.util.find_spec("audio_separator") is not None or _umxhq_onnx_ready()
 
 
 def _normalize_engine(eng: str) -> str:
@@ -110,6 +125,7 @@ def _resolve_model_for_mode(model_id: str | None, mode: str) -> str:
     """Đảm bảo Local AI model khớp với phong cách tách beat (giữ nguyên cấp tốc độ fast/hq nếu đổi mode)."""
     norm_mode = _normalize_karaoke_mode(mode)
     raw = str(model_id or "").strip()
+    raw = _LEGACY_MODEL_ALIASES.get(raw, raw)
     if not raw:
         return _default_model_for_mode(norm_mode, "fast")
     meta = _MODEL_META_MAP.get(raw)
@@ -743,12 +759,15 @@ def separate_via_mvsep(song_dir: Path, video_id: str, karaoke_mode: str = DEFAUL
 
 
 def separate_via_local(song_dir: Path, video_id: str, model_name: str) -> None:
-    """Tách beat trực tiếp trên máy Mac (Apple Silicon MPS / ONNX) trong tiến trình con có thể hủy tức thì."""
-    if importlib.util.find_spec("audio_separator") is None:
+    """Tách beat trực tiếp trên máy (ONNX Open-Unmix HQ nhẹ hoặc audio-separator) trong tiến trình con có thể hủy tức thì."""
+    chosen_model = _LEGACY_MODEL_ALIASES.get((model_name or DEFAULT_LOCAL_MODEL).strip(), (model_name or DEFAULT_LOCAL_MODEL).strip())
+    if chosen_model == UMXHQ_MODEL_ID:
+        if not _umxhq_onnx_ready():
+            raise Exception("Thiếu onnxruntime/numpy/scipy để chạy model nhẹ umxhq_vocals.onnx.")
+    elif importlib.util.find_spec("audio_separator") is None:
         raise Exception("Chưa cài thư viện AI Local (audio-separator).")
 
     src_file = _resolve_source_audio(song_dir)
-    chosen_model = (model_name or DEFAULT_LOCAL_MODEL).strip()
     jobs_status[video_id] = {
         "status": "separating",
         "message": f"Đang khởi chạy tách beat Local ({chosen_model})...",
@@ -1030,20 +1049,22 @@ def run_separation(song_dir: Path, video_id: str, prefer_engine: str = "") -> di
 # ================= CLIENT-SIDE ONNX MODEL SUPPORT (WEBGPU / WASM) =================
 
 CLIENT_ONNX_MODELS: dict[str, str] = {
-    "backing": "UVR_MDXNET_KARA_2.onnx",
+    "backing": UMXHQ_MODEL_ID,
     "instrumental": "UVR-MDX-NET-Inst_HQ_5.onnx",
 }
 
 _CLIENT_ONNX_FALLBACK_PARAMS: dict[str, dict] = {
-    "UVR_MDXNET_KARA_2.onnx": {
-        "n_fft": 5120,
+    UMXHQ_MODEL_ID: {
+        "arch": "umxhq",
+        "n_fft": 4096,
         "hop_length": 1024,
-        "dim_f": 2048,
+        "dim_f": 2049,
         "dim_t": 256,
-        "compensate": 1.065,
-        "primary_stem": "Instrumental",
+        "compensate": 1.0,
+        "primary_stem": "Vocals",
     },
     "UVR-MDX-NET-Inst_HQ_5.onnx": {
+        "arch": "mdx",
         "n_fft": 6144,
         "hop_length": 1024,
         "dim_f": 3072,
@@ -1054,6 +1075,9 @@ _CLIENT_ONNX_FALLBACK_PARAMS: dict[str, dict] = {
 }
 
 _CLIENT_ONNX_ALLOWED = set(CLIENT_ONNX_MODELS.values())
+_CLIENT_ONNX_CUSTOM_URLS: dict[str, str] = {
+    UMXHQ_MODEL_ID: UMXHQ_MODEL_URL,
+}
 _UVR_PUBLIC_MODEL_BASE = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models"
 _UVR_MDX_DATA_URL = "https://raw.githubusercontent.com/TRvlvr/application_data/main/mdx_model_data/model_data_new.json"
 _client_model_dl_lock = threading.Lock()
@@ -1073,7 +1097,9 @@ def _compute_uvr_model_hash(model_path: Path) -> str:
 
 
 def _lookup_mdx_params_for_file(model_id: str, model_path: Path) -> dict:
-    fallback = dict(_CLIENT_ONNX_FALLBACK_PARAMS.get(model_id, _CLIENT_ONNX_FALLBACK_PARAMS["UVR_MDXNET_KARA_2.onnx"]))
+    fallback = dict(_CLIENT_ONNX_FALLBACK_PARAMS.get(model_id, _CLIENT_ONNX_FALLBACK_PARAMS[UMXHQ_MODEL_ID]))
+    if fallback.get("arch") == "umxhq":
+        return fallback
     mdx_json_path = MODELS_DIR / "mdx_model_data.json"
     if not model_path.exists() or not mdx_json_path.exists():
         return fallback
@@ -1132,7 +1158,7 @@ def ensure_client_onnx_model_file(model_id: str) -> tuple[Path, dict]:
                 pass
 
         if not (model_path.exists() and model_path.stat().st_size > 1_000_000):
-            url = f"{_UVR_PUBLIC_MODEL_BASE}/{clean_id}"
+            url = _CLIENT_ONNX_CUSTOM_URLS.get(clean_id) or f"{_UVR_PUBLIC_MODEL_BASE}/{clean_id}"
             tmp_path = MODELS_DIR / f".{clean_id}.downloading"
             logger.info(f"[ClientONNX] Downloading {clean_id} from {url}...")
             try:

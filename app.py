@@ -84,18 +84,22 @@ from server.config import (
     BASE_DIR,
     CACHE_DIR,
     CLOUD_MODE,
+    COOKIE_FILE,
     KEEP_ALIVE_INTERVAL_SEC,
     KEEP_ALIVE_URL,
     JobCancelledError,
     STATIC_DIR,
     THUMBS_DIR,
+    SHARED_GATEWAY_URL,
     YDL_BASE_OPTS,
     apply_runtime_cookies,
     build_ydl_download_attempts,
     cancelled_jobs,
     check_cancelled,
     extract_video_id_from_url,
+    get_cookies_browser,
     jobs_status,
+    set_cookies_browser,
     validate_video_id,
 )
 from server.library import (
@@ -1087,11 +1091,60 @@ def _search_local_from_snapshot(snapshot: dict, query: str, limit: int) -> list[
     return [item for _, item in scored[:limit]]
 
 
+def _search_shared_library(query: str, limit: int = 8) -> list[dict]:
+    """Tra cứu nhanh kho chung Cloudflare Worker (Hybrid mode: phát ngay Roformer HQ nếu có sẵn!)."""
+    if CLOUD_MODE or not SHARED_GATEWAY_URL:
+        return []
+    try:
+        resp = requests.get(
+            f"{SHARED_GATEWAY_URL}/api/search",
+            params={"q": query, "limit": max(1, min(limit, 12))},
+            timeout=2.5,
+        )
+        if not resp.ok:
+            return []
+        payload = resp.json()
+        rows = payload.get("results") if isinstance(payload, dict) else []
+        out: list[dict] = []
+        for item in rows or []:
+            if not isinstance(item, dict) or not item.get("video_id"):
+                continue
+            out.append({
+                **item,
+                "is_cached": True,
+                "source": "shared_cloud",
+                "badge": "☁️ Kho chung",
+            })
+        return out
+    except Exception as exc:
+        log.debug("[SharedLibrary Search Skip]: %s", exc)
+        return []
+
+
+def _fetch_shared_library_song(video_id: str) -> dict | None:
+    """Lấy metadata + signed URL từ kho chung Cloudflare Worker nếu bài chưa có ở máy local."""
+    if CLOUD_MODE or not SHARED_GATEWAY_URL:
+        return None
+    try:
+        resp = requests.get(f"{SHARED_GATEWAY_URL}/api/songs/{video_id}", timeout=3.0)
+        if not resp.ok:
+            return None
+        data = resp.json()
+        if isinstance(data, dict) and data.get("instrumental_url"):
+            data.setdefault("video_id", video_id)
+            data["source"] = "shared_cloud"
+            return data
+    except Exception as exc:
+        log.debug("[SharedLibrary Song Skip] %s: %s", video_id, exc)
+    return None
+
+
 @app.get("/api/search")
 def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1, le=20)):
     from server.playlist_import import _norm_match
 
     online_box: dict = {"hits": [], "error": None}
+    shared_box: dict = {"hits": []}
 
     def _run_online_search() -> None:
         try:
@@ -1099,34 +1152,54 @@ def search_youtube(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1
         except Exception as exc:
             online_box["error"] = exc
 
+    def _run_shared_search() -> None:
+        shared_box["hits"] = _search_shared_library(q, limit=min(10, max(limit, 6)))
+
     online_thread = threading.Thread(target=_run_online_search, daemon=True, name="online-search")
     online_thread.start()
+    shared_thread = None
+    if not CLOUD_MODE and SHARED_GATEWAY_URL:
+        shared_thread = threading.Thread(target=_run_shared_search, daemon=True, name="shared-search")
+        shared_thread.start()
 
     snapshot = _get_library_search_snapshot()
     local_hits = _search_local_from_snapshot(snapshot, q, limit=min(12, max(limit, 8)))
     seen_ids = {item["video_id"] for item in local_hits}
     local_tmap = build_existing_title_map(local_hits)
 
+    if shared_thread is not None:
+        shared_thread.join(timeout=3.0)
+    shared_hits: list[dict] = []
+    for sh in shared_box["hits"]:
+        svid = str(sh.get("video_id") or "")
+        if not svid or svid in seen_ids:
+            continue
+        if is_song_duplicate_in_index(svid, sh.get("title", ""), sh.get("artist", ""), seen_ids, local_tmap):
+            continue
+        seen_ids.add(svid)
+        shared_hits.append(sh)
+
     online_thread.join()
     online_hits = online_box["hits"]
     if online_box["error"] is not None:
         e = online_box["error"]
-        if not local_hits:
+        if not local_hits and not shared_hits:
             raise HTTPException(status_code=500, detail=f"Lỗi tìm kiếm: {e}")
         log.warning(f"[Online Search Warning]: {e}")
 
     existing_ids = snapshot["existing_ids"]
     title_to_vid = snapshot["title_to_vid"]
     all_lib_tmap = snapshot["title_map"]
-    cached_group = list(local_hits)
+    cached_group = list(local_hits) + shared_hits
+    shared_tmap = build_existing_title_map(cached_group)
     online_group: list[dict] = []
 
     for item in online_hits:
         vid = item["video_id"]
         if vid in seen_ids:
             continue
-        # Loại trùng nếu kết quả online trùng (tên + ca sĩ) với bài đã hiện ở nhóm "📚 Có sẵn" phía trên
-        if is_song_duplicate_in_index(vid, item.get("title", ""), item.get("artist", ""), seen_ids, local_tmap):
+        # Loại trùng nếu kết quả online trùng (tên + ca sĩ) với bài đã hiện ở nhóm "📚 Có sẵn" / "☁️ Kho chung"
+        if is_song_duplicate_in_index(vid, item.get("title", ""), item.get("artist", ""), seen_ids, shared_tmap):
             continue
         if is_song_duplicate_in_index(vid, item.get("title", ""), item.get("artist", ""), existing_ids, all_lib_tmap):
             # Hợp nhất về đúng định dạng "📚 Có sẵn" và trỏ về video_id đã lưu trong kho để phát ngay 0ms!
@@ -1238,6 +1311,12 @@ def start_process(req: ProcessRequest, background_tasks: BackgroundTasks):
         enrich_meta_urls(song_dir, cached_data)
         return {"video_id": video_id, "status": "done", "data": cached_data}
 
+    # Hybrid mode: nếu bài đã có sẵn trên kho chung (Roformer HQ) thì phát ngay 0 giây, không cần tách lại!
+    if not req.prefer_engine:
+        shared_song = _fetch_shared_library_song(video_id)
+        if shared_song:
+            return {"video_id": video_id, "status": "done", "data": shared_song}
+
     current = jobs_status.get(video_id, {})
     if current.get("status") not in _ACTIVE_JOB_STATES:
         cancelled_jobs.discard(video_id)
@@ -1298,6 +1377,9 @@ def get_status(video_id: str):
         data = json.loads(meta_file.read_text(encoding="utf-8"))
         enrich_meta_urls(song_dir, data)
         return {"status": "done", "data": data}
+    shared_song = _fetch_shared_library_song(vid)
+    if shared_song:
+        return {"status": "done", "data": shared_song}
     return jobs_status.get(vid, {"status": "not_found", "message": "Không tìm thấy tác vụ."})
 
 
@@ -2886,6 +2968,53 @@ def update_local_mvsep_key(req: UpdateMvsepKeyRequest):
     import server.config as _cfg
     _cfg.MVSEP_API_KEY = key
     return {"status": "ok", "configured": True}
+
+
+class CookiesBrowserRequest(BaseModel):
+    browser: str = ""
+
+
+@app.get("/api/system/youtube-auth-status")
+def get_youtube_auth_status():
+    """Trả trạng thái kết nối YouTube Music cục bộ (cookies.txt hoặc đọc từ trình duyệt)."""
+    cookie_path = Path(YDL_BASE_OPTS.get("cookiefile") or COOKIE_FILE)
+    has_file = False
+    file_bytes = 0
+    try:
+        if cookie_path.exists() and cookie_path.stat().st_size > 20:
+            has_file = True
+            file_bytes = cookie_path.stat().st_size
+    except OSError:
+        pass
+    browser = get_cookies_browser()
+    method = "cookies_file" if has_file else (f"browser:{browser}" if browser else "none")
+    return {
+        "connected": bool(has_file or browser),
+        "has_cookie_file": has_file,
+        "cookie_file_bytes": file_bytes,
+        "cookies_browser": browser,
+        "method": method,
+    }
+
+
+@app.post("/api/system/cookies-browser")
+def update_cookies_browser(req: CookiesBrowserRequest):
+    """Bật/tắt chế độ yt-dlp tự đọc phiên đăng nhập YouTube từ trình duyệt cục bộ."""
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Chỉ hỗ trợ đọc cookie trình duyệt khi chạy trên máy cá nhân.")
+    try:
+        saved = set_cookies_browser(req.browser)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "status": "ok",
+        "cookies_browser": saved,
+        "message": (
+            f"✅ Đã bật tự động dùng phiên YouTube từ trình duyệt {saved.title()}."
+            if saved
+            else "Đã tắt tự động đọc cookie từ trình duyệt."
+        ),
+    }
 
 
 @app.post("/api/system/cookies")
