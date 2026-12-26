@@ -648,15 +648,15 @@ function _resetCrossfadeGain() {
   _crossfadeGain = 1.0;
 }
 
-function _startCrossfadeIn(durationMs = 650) {
+function _startCrossfadeIn(durationMs = 350) {
   _resetCrossfadeGain();
-  _crossfadeGain = 0.06;
+  _crossfadeGain = 0.25;
   applyAudioMix();
   const t0 = performance.now();
   const step = (now) => {
     const p = Math.min(1, (now - t0) / durationMs);
-    // Equal-power fade-in curve
-    _crossfadeGain = Math.max(0.06, Math.sin(p * Math.PI * 0.5));
+    // Equal-power fade-in curve (nhanh, không gây cảm giác trễ tiếng đầu bài)
+    _crossfadeGain = Math.max(0.25, Math.sin(p * Math.PI * 0.5));
     applyAudioMix();
     if (p < 1 && !audio.paused) {
       _crossfadeFadeInRaf = requestAnimationFrame(step);
@@ -683,7 +683,8 @@ function applyAudioMix(levelOverride = null) {
     if (vocalAudio) vocalAudio.volume = 1;
   } else {
     audio.volume = mainVol;
-    if (vocalAudio) vocalAudio.volume = vocVol;
+    // Giữ vocalAudio.volume >= 0.0001 (-80dB, không nghe thấy) khi đang nạp track để trình duyệt không ngủ đông bộ giải mã gây trễ giọng!
+    if (vocalAudio) vocalAudio.volume = (vocVol === 0 && vocalAudio.getAttribute("src")) ? 0.0001 : vocVol;
   }
 }
 
@@ -1164,9 +1165,15 @@ function initAMLL() {
     try {
       const line = e.line?.getLine ? e.line.getLine() : e.line;
       if (line && typeof line.startTime === "number") {
-        audio.currentTime = Math.max(0, (line.startTime - syncOffsetMs) / 1000);
-        if (vocalAudio.src) vocalAudio.currentTime = audio.currentTime;
-        if (audio.paused) audio.play();
+        const targetSec = Math.max(0, (line.startTime - syncOffsetMs) / 1000);
+        if (!audio.paused && vocalAudio && vocalAudio.getAttribute("src") && (effectiveVocalLevel > 0.005 || guideVocalActive)) {
+          _resyncDualTracksTogether(targetSec);
+        } else {
+          audio.currentTime = targetSec;
+          if (vocalAudio.src) vocalAudio.currentTime = targetSec;
+          if (audio.paused) audio.play();
+          window._wakeLyricLoop?.();
+        }
       }
     } catch (_) {}
   });
@@ -1283,6 +1290,7 @@ function initAMLL() {
   let lastTime = performance.now();
   let _smoothMs = 0;
   let _lastAudioRaw = -1;
+  let _lastAudioMoveMs = 0;
   let _lastCountdownCheckMs = 0;
   let _lastPausedSyncMs = -1;
   let _lyricRafId = null;
@@ -1315,21 +1323,28 @@ function initAMLL() {
     lastTime = now;
 
     const clockAudio = _getActiveAudioEl();
-    const isPlayingNow = Boolean(clockAudio && !clockAudio.paused && !clockAudio.seeking);
+    const isPlayingNow = Boolean(clockAudio && !clockAudio.paused && !clockAudio.seeking && clockAudio.readyState >= 3);
 
     if (lyricPlayer) {
       const rawSec = clockAudio.currentTime || 0;
-      const targetMs = Math.max(0, rawSec * 1000 + syncOffsetMs);
+      // Bù độ trễ đầu ra phần cứng (outputLatency / baseLatency) khi có AudioContext để chữ không chạy trước tiếng nhạc
+      const hwLatencyMs = (_audioCtx && Number.isFinite(_audioCtx.outputLatency) && _audioCtx.outputLatency > 0)
+        ? Math.min(250, _audioCtx.outputLatency * 1000)
+        : 0;
+      const targetMs = Math.max(0, rawSec * 1000 + syncOffsetMs - hwLatencyMs);
       if (isPlayingNow) {
         _pausedIdleFrames = 0;
-        // Interpolate between coarse HTMLAudio currentTime ticks for silky 60/120Hz word sweeps
         const rate = Number.isFinite(clockAudio.playbackRate) ? clockAudio.playbackRate : 1;
         if (Math.abs(rawSec - _lastAudioRaw) > 0.0005) {
           _lastAudioRaw = rawSec;
-          _smoothMs = Math.abs(_smoothMs - targetMs) > 45 ? targetMs : _smoothMs + (targetMs - _smoothMs) * 0.35;
-        } else {
+          _lastAudioMoveMs = now;
+          _smoothMs = Math.abs(_smoothMs - targetMs) > 40 ? targetMs : _smoothMs + (targetMs - _smoothMs) * 0.45;
+        } else if (now - _lastAudioMoveMs < 65) {
+          // Chỉ nội suy tối đa 65ms khi audio thực sự đang tiến; nếu audio bị khựng/đệm thì dừng chữ lại theo nhạc!
           _smoothMs += delta * rate;
-          if (Math.abs(_smoothMs - targetMs) > 65) _smoothMs = targetMs;
+          if (_smoothMs > targetMs + 45) _smoothMs = targetMs;
+        } else {
+          _smoothMs = targetMs;
         }
         const roundedMs = Math.max(0, Math.round(_smoothMs));
         lyricPlayer.setCurrentTime(roundedMs);
@@ -2147,6 +2162,7 @@ function loadSong(data, fromAutoplay = false) {
   window.HostScoreboard?.onSongStarted(data);
   if (!fromAutoplay) {
     _autoplayConsecutiveCount = 0;
+    _pendingCrossfadeIn = false;
   }
   stopGuideVocal();
   document.body.classList.add("tv-playing");
@@ -3217,9 +3233,53 @@ function _getActiveAudioEl() {
   return _isSoloOriginalMode() ? vocalAudio : audio;
 }
 
+let _dualResyncInFlight = false;
+
+function _resyncDualTracksTogether(targetSec) {
+  if (!vocalAudio || !vocalAudio.getAttribute("src") || _dualResyncInFlight) return;
+  if (_isSoloOriginalMode() || audio.paused) return;
+  _dualResyncInFlight = true;
+  const t = Math.max(0, Number.isFinite(targetSec) ? targetSec : (audio.currentTime || 0));
+  const vid = currentSong?.video_id || "";
+
+  // Tạm dừng cả 2 track trong ~20-60ms để cùng seek tới đúng 1 mốc rồi mới play() đồng thời (0ms lệch pha!)
+  audio.pause();
+  vocalAudio.pause();
+  try { audio.currentTime = t; } catch (_) {}
+  try { vocalAudio.currentTime = t; } catch (_) {}
+  _lastVocalSeekMs = Date.now();
+
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(safety);
+    audio.removeEventListener("seeked", check);
+    vocalAudio.removeEventListener("seeked", check);
+    audio.removeEventListener("canplay", check);
+    vocalAudio.removeEventListener("canplay", check);
+    _dualResyncInFlight = false;
+    if (!currentSong || currentSong.video_id !== vid) return;
+    audio.play().catch(() => {});
+    vocalAudio.play().catch(() => {});
+    window._wakeLyricLoop?.();
+  };
+  const check = () => {
+    if (!audio.seeking && !vocalAudio.seeking && audio.readyState >= 3 && vocalAudio.readyState >= 3) {
+      finish();
+    }
+  };
+  const safety = setTimeout(finish, 450);
+  audio.addEventListener("seeked", check);
+  vocalAudio.addEventListener("seeked", check);
+  audio.addEventListener("canplay", check);
+  vocalAudio.addEventListener("canplay", check);
+  check();
+}
+
 function syncVocalNow(forcePlay = false, tight = false) {
   if (!vocalAudio || !vocalAudio.getAttribute("src")) return;
-  if (vocalAudio.readyState < 1 || vocalAudio.seeking) return;
+  if (vocalAudio.readyState < 1 || vocalAudio.seeking || _dualResyncInFlight) return;
   try {
     const baseRate = Number.isFinite(playbackTempo) ? playbackTempo : 1;
     // LUÔN giữ playbackRate cố định bằng audio chính — tránh Safari/WebAudio bị warble hoặc chạy nhanh hơn lời!
@@ -3257,16 +3317,18 @@ function syncVocalNow(forcePlay = false, tight = false) {
     const isAudible = effectiveVocalLevel > 0.005 || guideVocalActive;
 
     if (tight) {
-      if (drift > 0.06 && vocalAudio.readyState >= 1) {
-        _seekVocalToAudio(target);
+      if (drift > 0.035 && vocalAudio.readyState >= 1) {
+        if (isAudible && !audio.paused && drift > 0.07) _resyncDualTracksTogether(target);
+        else _seekVocalToAudio(target);
       }
     } else if (
-      drift > (isAudible ? 0.14 : 0.50) &&
+      drift > (isAudible ? 0.055 : 0.40) &&
       (vocalAudio.readyState >= 2 || (cur < 0.05 && target > 0.5)) &&
-      nowMs - _lastVocalSeekMs > 1500
+      nowMs - _lastVocalSeekMs > 1200
     ) {
-      // Tighten audible threshold to 140ms with lead compensation + 1.5s cooldown (no playbackRate warble!)
-      _seekVocalToAudio(target);
+      // Nếu vocal đang nghe được mà lệch > 55ms -> khóa 2 track đồng thời để triệt tiêu độ trễ giọng so với beat!
+      if (isAudible && !audio.paused) _resyncDualTracksTogether(target);
+      else _seekVocalToAudio(target);
     }
 
     if (forcePlay && !audio.paused && vocalAudio.paused && vocalAudio.readyState >= 2) {
@@ -3292,6 +3354,7 @@ function _setPlayButtonState(isPlaying) {
 }
 
 audio.addEventListener("play", () => {
+  if (_dualResyncInFlight) return;
   // Chỉ gắn WebAudio (createMediaElementSource) khi thực sự đổi Tone != 0.
   // Tone = 0 phát thẳng native <audio> để tránh lỗi dồn buffer / speed-up của WebKit (Safari & Tauri WKWebView).
   if (pitchSemitones !== 0 && !_audioCtx) initAudioGraph();
@@ -3303,6 +3366,7 @@ audio.addEventListener("play", () => {
 });
 
 audio.addEventListener("pause", () => {
+  if (_dualResyncInFlight) return;
   _setPlayButtonState(false);
   vocalAudio.pause();
   if (lyricPlayer && lyricPlayer.pause) lyricPlayer.pause();
@@ -8417,12 +8481,17 @@ function reviewJumpTo(point = "first") {
   }
   if (dur > 2) targetSec = Math.max(0, Math.min(dur - 2, targetSec));
   try {
-    audio.currentTime = targetSec;
-    if (vocalAudio && vocalAudio.getAttribute("src") && vocalAudio.readyState >= 1) {
-      vocalAudio.currentTime = targetSec;
+    if (!audio.paused && vocalAudio && vocalAudio.getAttribute("src") && (effectiveVocalLevel > 0.005 || guideVocalActive)) {
+      _resyncDualTracksTogether(targetSec);
+    } else {
+      audio.currentTime = targetSec;
+      if (vocalAudio && vocalAudio.getAttribute("src") && vocalAudio.readyState >= 1) {
+        vocalAudio.currentTime = targetSec;
+      }
+      if (audio.paused) audio.play().catch(() => {});
+      syncVocalNow(true, true);
+      window._wakeLyricLoop?.();
     }
-    if (audio.paused) audio.play().catch(() => {});
-    window._wakeLyricLoop?.();
   } catch (_) {}
 }
 
