@@ -105,8 +105,8 @@
     const pill = document.getElementById("btn-yt-account");
     if (!pill) return;
     const connected = Boolean(_ytAuthStatus.connected);
-    // Đã đăng nhập rồi thì ẩn nút trên header cho gọn diện tích (vẫn quản lý được trong Cài đặt → Tài khoản & YT).
-    pill.style.display = connected ? "none" : "";
+    // Ẩn nút trên header khi đã đăng nhập hoặc đang ở bản Web công khai (chỉ dùng Kho chung).
+    pill.style.display = (connected || _isPublicWeb()) ? "none" : "";
     pill.classList.toggle("connected", connected);
     const lbl = pill.querySelector(".acct-label");
     if (lbl) {

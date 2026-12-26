@@ -116,6 +116,7 @@ header .hdr-roulette-btn {
   background: rgba(18, 20, 32, 0.94);
   box-shadow: 0 32px 84px rgba(0, 0, 0, 0.62);
   overflow: hidden;
+  box-sizing: border-box;
   color: #f5f7ff;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
 }
@@ -127,6 +128,8 @@ header .hdr-roulette-btn {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .st-brand {
@@ -449,8 +452,12 @@ header .hdr-roulette-btn {
 
 /* Responsive: collapse Settings sidebar to top pill bar on narrow screens */
 @media (max-width: 700px) {
+  .st-backdrop {
+    padding: 10px;
+  }
+
   .st-window {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     height: min(92vh, 720px);
   }
@@ -460,11 +467,14 @@ header .hdr-roulette-btn {
     border-bottom: 1px solid rgba(255, 255, 255, 0.09);
     padding: 12px 12px 10px;
     gap: 10px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .st-nav {
     flex-direction: row;
     overflow-x: auto;
+    max-width: 100%;
     padding-bottom: 2px;
   }
 
@@ -473,6 +483,11 @@ header .hdr-roulette-btn {
     white-space: nowrap;
     padding: 7px 11px;
     font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  .st-content-body {
+    padding: 14px 14px 20px;
   }
 
   .st-row {

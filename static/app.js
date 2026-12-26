@@ -1118,13 +1118,17 @@ function initAMLL() {
   });
 
   try {
+    const _probeCanvas = document.createElement("canvas");
+    const _hasWebGL = Boolean(_probeCanvas.getContext("webgl2") || _probeCanvas.getContext("webgl"));
     const Renderer = window.AMLL.MeshGradientRenderer || window.AMLL.PixiRenderer || window.AMLL.EplorRenderer;
-    if (window.AMLL.BackgroundRender && Renderer) {
+    if (_hasWebGL && window.AMLL.BackgroundRender && Renderer) {
       bgRender = window.AMLL.BackgroundRender.new(Renderer);
       document.getElementById("bg-webgl").appendChild(bgRender.getElement());
       if (bgRender.setFPS) bgRender.setFPS(liteMode ? 30 : 60);
       if (bgRender.setRenderScale) bgRender.setRenderScale(liteMode ? 0.45 : 0.55);
       if (bgRender.setFlowSpeed) bgRender.setFlowSpeed(1.8);
+    } else if (!_hasWebGL) {
+      webglEnabled = false;
     }
   } catch (_) {
     webglEnabled = false;
