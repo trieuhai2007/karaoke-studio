@@ -105,6 +105,20 @@ async function initAudioGraph() {
       _mainGain = _audioCtx.createGain();
       _vocalGain = _audioCtx.createGain();
 
+      // Nối đường dẫn trực tiếp ĐỒNG BỘ trước khi tải AudioWorklet (tránh dồn buffer & speed-up trên Safari/WKWebView)
+      srcMain.connect(_mainGain);
+      if (srcVoc) srcVoc.connect(_vocalGain);
+      _pitchRouted = false;
+      _updatePitchRouting(true);
+      _analyser.connect(_audioCtx.destination);
+      // Giữ HTMLMediaElement.volume = 1 để trình duyệt không tạm dừng giải mã vocalAudio khi gain = 0
+      audio.volume = 1;
+      if (vocalAudio) vocalAudio.volume = 1;
+      applyAudioMix(effectiveVocalLevel);
+      if (_audioCtx.state === "suspended") {
+        _audioCtx.resume().catch(() => {});
+      }
+
       if (_audioCtx.audioWorklet) {
         try {
           await _audioCtx.audioWorklet.addModule("/static/pitch-worklet.js");
@@ -119,16 +133,6 @@ async function initAudioGraph() {
           console.warn("[PitchWorklet fallback]", err);
         }
       }
-
-      srcMain.connect(_mainGain);
-      if (srcVoc) srcVoc.connect(_vocalGain);
-      _pitchRouted = false;
-      _updatePitchRouting(true);
-      _analyser.connect(_audioCtx.destination);
-      // Giữ HTMLMediaElement.volume = 1 để trình duyệt không tạm dừng giải mã vocalAudio khi gain = 0
-      audio.volume = 1;
-      if (vocalAudio) vocalAudio.volume = 1;
-      applyAudioMix(effectiveVocalLevel);
 
       const _npThumbEl = document.getElementById("np-thumb");
       const _playBtnEl = document.getElementById("btn-play");
@@ -233,7 +237,10 @@ function setPitch(semi, persist = true) {
   const popOpen = document.getElementById("tone-popover-wrap")?.classList.contains("open");
   document.getElementById("btn-tone-toggle")?.classList.toggle("active", pitchSemitones !== 0 || Boolean(popOpen));
   applyPitchParam();
-  if (pitchSemitones !== 0 && !_audioCtx) initAudioGraph();
+  if (pitchSemitones !== 0) {
+    if (!_audioCtx) initAudioGraph();
+    else if (_audioCtx.state === "suspended") _audioCtx.resume().catch(() => {});
+  }
   if (persist) savePitchToServer();
 }
 
@@ -742,9 +749,6 @@ function _ensureVocalTrackActive() {
   if (!vocalAudio || !currentSong) return false;
   clearTimeout(_vocalPreloadTimer);
   _vocalPreloadTimer = null;
-  if (!_audioCtx && typeof initAudioGraph === "function") {
-    try { initAudioGraph(); } catch (_) {}
-  }
   if (_audioCtx && _audioCtx.state === "suspended") {
     _audioCtx.resume().catch(() => {});
   }
@@ -3106,7 +3110,9 @@ function _setPlayButtonState(isPlaying) {
 }
 
 audio.addEventListener("play", () => {
-  initAudioGraph();
+  // Chỉ gắn WebAudio (createMediaElementSource) khi thực sự đổi Tone != 0.
+  // Tone = 0 phát thẳng native <audio> để tránh lỗi dồn buffer / speed-up của WebKit (Safari & Tauri WKWebView).
+  if (pitchSemitones !== 0 && !_audioCtx) initAudioGraph();
   if (_audioCtx && _audioCtx.state === "suspended") _audioCtx.resume().catch(() => {});
   _setPlayButtonState(true);
   syncVocalNow(true, true);
