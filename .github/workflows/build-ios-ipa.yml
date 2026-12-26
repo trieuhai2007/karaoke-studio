@@ -2,6 +2,16 @@ name: Build iOS 12 Unsigned IPA (Zunni Music)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner pool"
+        type: choice
+        default: macos-14
+        options:
+          - macos-14
+          - macos-15-intel
+          - macos-15
+          - macos-latest
   push:
     paths:
       - "ios-app/**"
@@ -9,7 +19,7 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-14' }}
     steps:
       - uses: actions/checkout@v4
 
