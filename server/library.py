@@ -395,31 +395,8 @@ def probe_audio_duration(audio_path: Path) -> int:
 
 
 def cleanup_redundant_original(song_dir: Path) -> int:
-    """Xóa original.mp3 / source.mp3 nếu bài đã có đủ cả instrumental.mp3 và vocals.mp3 (>10KB) để tiết kiệm ổ cứng."""
-    inst = song_dir / "instrumental.mp3"
-    voc = song_dir / "vocals.mp3"
-    if not (inst.exists() and inst.stat().st_size > 10_000 and voc.exists() and voc.stat().st_size > 10_000):
-        return 0
-    freed = 0
-    for name in ("original.mp3", "source.mp3"):
-        p = song_dir / name
-        if p.exists():
-            try:
-                sz = p.stat().st_size
-                p.unlink()
-                freed += sz
-            except OSError:
-                pass
-    meta_file = song_dir / "meta.json"
-    if freed > 0 and meta_file.exists():
-        try:
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            if isinstance(meta, dict) and meta.get("original_url"):
-                meta["original_url"] = ""
-                meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception:
-            pass
-    return freed
+    """Giữ lại original.mp3 / source.mp3 cho trình phát nhạc (/ios, /music) — không tự động xóa nữa."""
+    return 0
 
 
 def _ensure_reseparate_source(song_dir: Path, video_id: str) -> None:

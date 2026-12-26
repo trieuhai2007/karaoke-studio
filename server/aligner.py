@@ -148,7 +148,10 @@ def align_song_lyrics_sync(song_dir: Path, video_id: str, lyrics_text: str) -> s
                 raise Exception(f"AI căn lời gặp lỗi ({rc}): {err_tail}")
             if not out_file.exists():
                 raise Exception("AI căn lời chạy xong nhưng không xuất ra file TTML.")
-            return out_file.read_text(encoding="utf-8")
+            ttml_out = out_file.read_text(encoding="utf-8")
+            if not ttml_out.strip() or "<p " not in ttml_out:
+                raise Exception("AI căn lời trả về TTML rỗng (không có dòng lời nào) — đã giữ nguyên lời gốc.")
+            return ttml_out
 
 
 def run_auto_align_job(video_id: str, lyrics_override: str = "") -> None:

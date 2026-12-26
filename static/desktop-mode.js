@@ -541,6 +541,23 @@
     return out;
   };
 
+  window.openAdminWindow = async function () {
+    const inv = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+    if (window.__KARAOKE_TAURI__ && typeof inv === "function") {
+      try {
+        await inv("open_admin_window");
+        return;
+      } catch (err) {
+        console.warn("[open_admin_window fallback]", err);
+      }
+    }
+    if (window.__KARAOKE_TAURI__) {
+      window.location.href = "/admin";
+    } else {
+      window.open("/admin", "_blank");
+    }
+  };
+
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       const modal = document.getElementById("settings-modal");

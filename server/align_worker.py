@@ -230,6 +230,40 @@ def tokenize_line_words(text: str, is_chinese_ctx: bool = False) -> list[tuple[s
 _BG_PARENS_RE = re.compile(r"\([^)]*\)|（[^）]*）|\[[^\]]*\]")
 
 
+_COMMON_TTML_NAMESPACES = {
+    "ttm": "http://www.w3.org/ns/ttml#metadata",
+    "itunes": "http://music.apple.com/lyric-ttml-internal",
+    "ttp": "http://www.w3.org/ns/ttml#parameter",
+    "tts": "http://www.w3.org/ns/ttml#styling",
+    "lrc": "http://lrc.red/lyric-ttml-internal",
+    "amll": "http://www.example.com/ns/amll",
+    "composer": "https://composer.boidu.dev/ttml",
+}
+
+
+def _parse_ttml_xml_safe(xml_text: str):
+    """Parse TTML an toàn, tự bổ sung xmlns còn thiếu (vd lrc.red dùng itunes:key mà quên khai báo xmlns:itunes)."""
+    try:
+        return ET.fromstring(xml_text)
+    except ET.ParseError:
+        m = re.search(r"<tt\b([^>]*)>", xml_text, flags=re.IGNORECASE)
+        if m:
+            attrs = m.group(1)
+            inject: list[str] = []
+            for pfx, uri in _COMMON_TTML_NAMESPACES.items():
+                if f"{pfx}:" in xml_text and not re.search(rf"\bxmlns:{re.escape(pfx)}\s*=", attrs):
+                    inject.append(f' xmlns:{pfx}="{uri}"')
+            if inject:
+                patched = xml_text[: m.end() - 1] + "".join(inject) + xml_text[m.end() - 1 :]
+                try:
+                    return ET.fromstring(patched)
+                except ET.ParseError:
+                    pass
+        # Cuối cùng: gỡ các prefix không khai báo trong tên thuộc tính để không bao giờ rớt sang plain-text
+        stripped = re.sub(r"\s+[A-Za-z_][\w.-]*:([A-Za-z_][\w.-]*=)", r" \1", xml_text)
+        return ET.fromstring(stripped)
+
+
 def _strip_bg_parentheses(text: str) -> str:
     """Loại bỏ các đoạn hát nền / bè nằm trong ngoặc (...), （...）, [...] để AI chỉ căn main lyrics."""
     cleaned = _BG_PARENS_RE.sub(" ", str(text or ""))
@@ -259,24 +293,29 @@ def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
 
     # 1. TTML XML
     if re.search(r"<\s*(?:\?xml|tt\b)", s, re.IGNORECASE):
+        parsed_ok = False
         try:
-            root = ET.fromstring(s)
+            root = _parse_ttml_xml_safe(s)
+            parsed_ok = True
             lines: list[dict] = []
             for p in root.iter():
                 if not (p.tag.endswith("}p") or p.tag == "p"):
                     continue
-                # Bỏ qua span dịch nghĩa / phiên âm / giọng bè (x-bg)
-                spans = [sp for sp in p if sp.tag.endswith("}span") or sp.tag == "span"]
-                if spans:
-                    kept = []
-                    for sp in spans:
-                        role = sp.attrib.get("{http://www.w3.org/ns/ttml#metadata}role", "")
-                        if role in ("x-translation", "x-roman", "x-bg"):
-                            continue
-                        kept.append("".join(sp.itertext()))
-                    txt = _strip_bg_parentheses(" ".join(kept))
-                else:
-                    txt = _strip_bg_parentheses("".join(p.itertext()))
+                # Thu thập cả text trực tiếp trong <p> và trong các <span>, bỏ qua dịch nghĩa / phiên âm / giọng bè (x-bg)
+                kept: list[str] = []
+                if p.text:
+                    kept.append(p.text)
+                for child in p:
+                    tag_l = child.tag.lower()
+                    if tag_l.endswith("}span") or tag_l == "span":
+                        role = child.attrib.get("{http://www.w3.org/ns/ttml#metadata}role", "") or child.attrib.get("role", "")
+                        if role not in ("x-translation", "x-roman", "x-bg"):
+                            kept.append("".join(child.itertext()))
+                    else:
+                        kept.append("".join(child.itertext()))
+                    if child.tail:
+                        kept.append(child.tail)
+                txt = _strip_bg_parentheses("".join(kept))
                 if not txt:
                     continue
                 b = p.attrib.get("begin")
@@ -293,6 +332,31 @@ def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
                 return lines, has_ts
         except Exception:
             pass
+        # Regex fallback nếu XML vẫn lỗi cú pháp nặng (vd ký tự & chưa escape) -> tuyệt đối không rơi về 1 dòng XML thô!
+        if not parsed_ok:
+            import html as _html
+            fb_lines: list[dict] = []
+            for pm in re.finditer(r"<p\b([^>]*)>(.*?)</p>", s, flags=re.IGNORECASE | re.DOTALL):
+                p_attrs, p_body = pm.group(1), pm.group(2)
+                p_body = re.sub(r"<span\b[^>]*role=[\"'](?:x-translation|x-roman|x-bg)[\"'][^>]*>.*?</span>", " ", p_body, flags=re.IGNORECASE | re.DOTALL)
+                txt = _strip_bg_parentheses(_html.unescape(re.sub(r"<[^>]+>", " ", p_body)))
+                if not txt:
+                    continue
+                bm = re.search(r'\bbegin=["\']([^"\']+)["\']', p_attrs, flags=re.IGNORECASE)
+                em = re.search(r'\bend=["\']([^"\']+)["\']', p_attrs, flags=re.IGNORECASE)
+                fb_lines.append({
+                    "start": _parse_ttml_time(bm.group(1)) if bm else None,
+                    "end": _parse_ttml_time(em.group(1)) if em else None,
+                    "text": txt,
+                })
+            if fb_lines:
+                has_ts = _validate_timestamps(fb_lines)
+                if has_ts:
+                    fb_lines.sort(key=lambda x: x["start"] if x["start"] is not None else 0.0)
+                return fb_lines, has_ts
+        # Không rơi xuống plain-text nếu đây là XML TTML hợp lệ nhưng không còn dòng hát chính nào
+        if parsed_ok:
+            return [], False
 
     # 2. LRC (có [mm:ss.xx])
     timed_lines: list[dict] = []
@@ -1366,6 +1430,8 @@ def align_song_core(
             "words": refined,
         })
 
+    if not aligned_lines:
+        raise ValueError("AI căn lời không tạo được dòng hợp lệ nào (có thể audio quá ngắn hoặc quá nhiều từ).")
     ttml_str = build_ttml(aligned_lines, total_dur)
     stats = {
         "engine": engine_name,

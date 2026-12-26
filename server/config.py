@@ -59,6 +59,9 @@ def get_mvsep_api_key() -> str:
     return MVSEP_API_KEY
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 HF_DATASET_REPO = os.getenv("HF_DATASET_REPO", "").strip()
+# Zunni Music (kho nhạc original.mp3 tách biệt ở tài khoản/dataset HF Private riêng — không chứa cookies)
+MUSIC_HF_TOKEN = os.getenv("MUSIC_HF_TOKEN", "").strip()
+MUSIC_HF_DATASET_REPO = os.getenv("MUSIC_HF_DATASET_REPO", "").strip()
 SHARED_GATEWAY_URL = os.getenv("SHARED_GATEWAY_URL", "https://karaoke-media-gateway.karaohyeah.workers.dev").strip().rstrip("/")
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
 KEEP_ALIVE_URL = os.getenv("KEEP_ALIVE_URL", "").strip()

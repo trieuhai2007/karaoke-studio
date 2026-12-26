@@ -72,6 +72,23 @@ export function createAdapter(env) {
   return createHfAdapter(env);
 }
 
+export function hasMusicHfConfigured(env) {
+  return Boolean(
+    String(env.MUSIC_HF_TOKEN || "").trim() &&
+      String(env.MUSIC_HF_DATASET_REPO || "").trim()
+  );
+}
+
+export function createMusicAdapter(env) {
+  if (!hasMusicHfConfigured(env)) return createAdapter(env);
+  return createHfAdapter({
+    ...env,
+    HF_TOKEN: String(env.MUSIC_HF_TOKEN || "").trim(),
+    HF_DATASET_REPO: String(env.MUSIC_HF_DATASET_REPO || "").trim(),
+    HF_REVISION: String(env.MUSIC_HF_REVISION || "main").trim(),
+  });
+}
+
 export function corsHeaders(request, env) {
   const origin = request.headers.get("Origin") || "";
   const allowed = String(env.ALLOWED_ORIGINS || "")
@@ -261,6 +278,7 @@ export default {
           storage_backend: String(env.STORAGE_BACKEND || "hf"),
           signed_urls: Boolean(String(env.SIGNING_SECRET || "").trim()),
           hf_configured: Boolean(String(env.HF_TOKEN || "").trim()),
+          music_hf_configured: hasMusicHfConfigured(env),
         },
         200,
         cors
@@ -762,6 +780,9 @@ export default {
       out.instrumental_url = await buildSignedMediaUrl(url.origin, vid, "instrumental.mp3", env, exp);
       if (out.vocals_url) out.vocals_url = await buildSignedMediaUrl(url.origin, vid, "vocals.mp3", env, exp);
       if (out.original_url) out.original_url = await buildSignedMediaUrl(url.origin, vid, "original.mp3", env, exp);
+      if (hasMusicHfConfigured(env)) {
+        out.music_url = await buildSignedMediaUrl(url.origin, vid, "original.mp3", env, exp);
+      }
       const ver = Math.floor(Number(out.updated_at || 0));
       out.thumbnail = `${url.origin}/api/thumb/${encodeURIComponent(vid)}${ver > 0 ? `?v=${ver}` : ""}`;
       out.signed_expires_at = exp;
@@ -847,7 +868,16 @@ export default {
       }
 
       const adapter = createAdapter(env);
-      const upstream = await adapter.getMediaResponse(vid, fname, rangeHeader);
+      let upstream = null;
+      if (fname === "original.mp3" && hasMusicHfConfigured(env)) {
+        const musicAdapter = createMusicAdapter(env);
+        upstream = await musicAdapter.getMediaResponse(vid, fname, rangeHeader);
+        if (!upstream.ok && upstream.status !== 206 && upstream.status === 404) {
+          upstream = await adapter.getMediaResponse(vid, fname, rangeHeader);
+        }
+      } else {
+        upstream = await adapter.getMediaResponse(vid, fname, rangeHeader);
+      }
       if (!upstream.ok && upstream.status !== 206) {
         return jsonResponse({ error: "Media not found" }, upstream.status === 404 ? 404 : 502, cors);
       }

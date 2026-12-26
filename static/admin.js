@@ -312,7 +312,7 @@ function renderTable() {
           <div class="row-actions">
             <button type="button" onclick="startPreviewSong('${vid}')" title="Nghe thử nhanh">▶</button>
             <button type="button" onclick="openInspectModal('${vid}')" title="Xem / Sửa Lời & Romaji">📝</button>
-            <button type="button" onclick="window.open('/?play=${encodeURIComponent(s.video_id)}', '_blank')" title="Mở hát trong phòng Karaoke">🎤</button>
+            <button type="button" onclick="openSongInPlayer('${vid}')" title="Mở hát trong phòng Karaoke">🎤</button>
             <button type="button" class="danger" onclick="openSingleDelete('${vid}')" title="Xóa bài này">🗑️</button>
           </div>
         </td>
@@ -979,9 +979,26 @@ function closeInspectModal() {
   inspectSongData = null;
 }
 
+async function openSongInPlayer(videoId) {
+  const vid = String(videoId || "").trim();
+  if (!vid) return;
+  const inv = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+  if (window.__KARAOKE_TAURI__ && typeof inv === "function") {
+    try {
+      await inv("play_in_main_window", { videoId: vid });
+      return;
+    } catch (err) {
+      console.warn("[play_in_main_window fallback]", err);
+    }
+  }
+  const url = `/?play=${encodeURIComponent(vid)}`;
+  if (window.__KARAOKE_TAURI__) window.location.href = url;
+  else window.open(url, "_blank");
+}
+
 function inspectOpenInPlayer() {
   if (!inspectSongData) return;
-  window.open(`/?play=${encodeURIComponent(inspectSongData.video_id)}`, "_blank");
+  openSongInPlayer(inspectSongData.video_id);
 }
 
 async function inspectRefetchLyrics(force = false) {

@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Karaoke Music" />
+  <meta name="theme-color" content="#0d0d14" />
+  <title>Karaoke Music</title>
+  <link rel="apple-touch-icon" href="/static/icon.png" />
+  <link rel="stylesheet" href="/static/ios.css?v=20261226b" />
+</head>
+<body>
+  <div id="bg-tint"></div>
+
+  <div id="app">
+    <!-- Top bar -->
+    <div id="topbar">
+      <div class="tb-title">Karaoke Music</div>
+      <div class="tb-actions">
+        <button type="button" id="btn-title-lyric" class="tb-pill" onclick="iosToggleTitleLyric()" title="Hiện câu hát trên tiêu đề / màn khóa iOS 12">Lời khóa</button>
+      </div>
+    </div>
+
+    <!-- TAB 1: NOW PLAYING -->
+    <div id="view-player" class="tab-view active">
+      <div class="art-wrap">
+        <div class="art-box">
+          <img id="np-art" src="" alt="" style="display:none;" />
+          <div id="np-art-empty">♪</div>
+        </div>
+      </div>
+
+      <div class="meta-row">
+        <div class="meta-text">
+          <div id="np-title" class="np-title">Chưa chọn bài</div>
+          <div id="np-artist" class="np-artist">Mở Thư viện để chọn nhạc</div>
+        </div>
+        <button type="button" id="btn-fav" class="icon-btn" onclick="iosToggleFavCurrent()" aria-label="Yêu thích">♡</button>
+      </div>
+
+      <!-- Inline live lyric preview (line-level) -->
+      <div id="inline-lyric" class="inline-lyric" onclick="iosSwitchTab('lyrics')">
+        <div id="il-cur" class="il-cur">—</div>
+        <div id="il-next" class="il-next"></div>
+      </div>
+
+      <!-- Progress -->
+      <div class="progress-wrap">
+        <input id="seek-bar" type="range" min="0" max="100" step="0.1" value="0" />
+        <div class="time-row">
+          <span id="time-cur">0:00</span>
+          <span id="time-dur">0:00</span>
+        </div>
+      </div>
+
+      <!-- Transport -->
+      <div class="controls-row">
+        <button type="button" id="btn-shuffle" class="ctrl-sm" onclick="iosToggleShuffle()" aria-label="Trộn bài">⇄</button>
+        <button type="button" id="btn-prev" class="ctrl-md" onclick="iosPrev()" aria-label="Bài trước">⏮</button>
+        <button type="button" id="btn-play" class="ctrl-play" onclick="iosTogglePlay()" aria-label="Phát / Tạm dừng">▶</button>
+        <button type="button" id="btn-next" class="ctrl-md" onclick="iosNext()" aria-label="Bài tiếp">⏭</button>
+        <button type="button" id="btn-repeat" class="ctrl-sm" onclick="iosCycleRepeat()" aria-label="Lặp lại">↻</button>
+      </div>
+
+      <!-- Mood Autoplay -->
+      <div class="mood-section">
+        <div class="mood-head">
+          <span>Tự động phát theo tâm trạng</span>
+          <button type="button" id="btn-autoplay" class="mini-toggle active" onclick="iosToggleAutoplay()">BẬT</button>
+        </div>
+        <div id="mood-chips" class="chip-scroll">
+          <button type="button" class="chip active" data-mood="auto" onclick="iosSetMood('auto')">✨ Tự động</button>
+          <button type="button" class="chip" data-mood="chill" onclick="iosSetMood('chill')">💔 Buồn / Chill</button>
+          <button type="button" class="chip" data-mood="hype" onclick="iosSetMood('hype')">🔥 Sôi động</button>
+          <button type="button" class="chip" data-mood="love" onclick="iosSetMood('love')">💕 Tình yêu</button>
+          <button type="button" class="chip" data-mood="night" onclick="iosSetMood('night')">🌙 Đêm muộn</button>
+          <button type="button" class="chip" data-mood="vi" onclick="iosSetMood('vi')">🇻🇳 Việt</button>
+          <button type="button" class="chip" data-mood="intl" onclick="iosSetMood('intl')">🌍 Quốc tế</button>
+        </div>
+      </div>
+
+      <div id="player-status" class="status-line"></div>
+    </div>
+
+    <!-- TAB 2: LYRICS -->
+    <div id="view-lyrics" class="tab-view">
+      <div class="lyrics-header">
+        <div id="lyr-title" class="lyr-title">Lời bài hát</div>
+        <div id="lyr-sub" class="lyr-sub">Chưa chọn bài</div>
+      </div>
+      <div id="lyrics-box" class="lyrics-box">
+        <div class="lyrics-empty">Chưa có lời bài hát.</div>
+      </div>
+    </div>
+
+    <!-- TAB 3: LIBRARY & SEARCH -->
+    <div id="view-library" class="tab-view">
+      <div class="search-row">
+        <input id="search-input" type="search" placeholder="Tìm bài hát, ca sĩ..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+        <button type="button" id="btn-search-clear" class="search-clear" onclick="iosClearSearch()" style="display:none;">×</button>
+      </div>
+      <div id="cat-chips" class="chip-scroll">
+        <button type="button" class="chip active" data-cat="all" onclick="iosSetCat('all')">Tất cả</button>
+        <button type="button" class="chip" data-cat="fav" onclick="iosSetCat('fav')">❤️ Yêu thích</button>
+        <button type="button" class="chip" data-cat="vi" onclick="iosSetCat('vi')">🇻🇳 V-Pop</button>
+        <button type="button" class="chip" data-cat="en" onclick="iosSetCat('en')">🇺🇸 US-UK</button>
+        <button type="button" class="chip" data-cat="kr" onclick="iosSetCat('kr')">🇰🇷 K-Pop</button>
+        <button type="button" class="chip" data-cat="jp" onclick="iosSetCat('jp')">🇯🇵 J-Pop</button>
+        <button type="button" class="chip" data-cat="cn" onclick="iosSetCat('cn')">🇨🇳 C-Pop</button>
+      </div>
+      <div id="lib-summary" class="lib-summary">Đang tải thư viện...</div>
+      <div id="lib-list" class="lib-list"></div>
+      <button type="button" id="btn-load-more" class="load-more-btn" onclick="iosLoadMore()" style="display:none;">Xem thêm</button>
+    </div>
+
+    <!-- Mini Player (shown on Lyrics / Library tabs) -->
+    <div id="mini-player" style="display:none;" onclick="iosSwitchTab('player')">
+      <img id="mp-art" class="mp-art" src="" alt="" style="display:none;" />
+      <div class="mp-text">
+        <div id="mp-title" class="mp-title">—</div>
+        <div id="mp-artist" class="mp-artist">—</div>
+      </div>
+      <button type="button" id="mp-play" class="mp-btn" onclick="event.stopPropagation(); iosTogglePlay();">▶</button>
+      <button type="button" class="mp-btn" onclick="event.stopPropagation(); iosNext();">⏭</button>
+    </div>
+
+    <!-- Bottom Tab Bar -->
+    <div id="tabbar">
+      <button type="button" class="tab-btn active" data-tab="player" onclick="iosSwitchTab('player')">
+        <span class="tab-ico">♪</span>
+        <span class="tab-lbl">Đang phát</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="lyrics" onclick="iosSwitchTab('lyrics')">
+        <span class="tab-ico">≡</span>
+        <span class="tab-lbl">Lời hát</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="library" onclick="iosSwitchTab('library')">
+        <span class="tab-ico">♫</span>
+        <span class="tab-lbl">Thư viện</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <audio id="ios-audio" preload="auto" playsinline="playsinline"></audio>
+  <script src="/static/ios.js?v=20261226c"></script>
+</body>
+</html>

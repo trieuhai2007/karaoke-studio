@@ -569,7 +569,10 @@ const AudioViz = (() => {
   }
 
   function onAudioFrame(freqData) {
-    if (!_enabled || (typeof liteMode !== "undefined" && liteMode) || !freqData || typeof audio === "undefined" || audio.paused) {
+    const isPaused = typeof _clockPaused === "function"
+      ? _clockPaused()
+      : (typeof audio !== "undefined" && audio.paused);
+    if (!_enabled || (typeof liteMode !== "undefined" && liteMode) || !freqData || isPaused) {
       if (_smoothBass > 0.005) reset();
       return;
     }
@@ -1031,7 +1034,9 @@ const ThemeFX = (() => {
 
   function _shouldShowIntroBanner() {
     if (!_active) return false;
-    const nowSec = (typeof audio !== "undefined" && !isNaN(audio.currentTime)) ? Number(audio.currentTime) : 0;
+    const nowSec = typeof _clockTime === "function"
+      ? _clockTime()
+      : ((typeof audio !== "undefined" && !isNaN(audio.currentTime)) ? Number(audio.currentTime) : 0);
     const tl = (typeof parsedVocalTimeline !== "undefined" && Array.isArray(parsedVocalTimeline))
       ? parsedVocalTimeline : [];
 
@@ -1045,7 +1050,10 @@ const ThemeFX = (() => {
 
   function _spawnSideEmoji() {
     if (!_active || !_currentTheme) return;
-    if (typeof audio !== "undefined" && audio.paused) return;
+    const isPaused = typeof _clockPaused === "function"
+      ? _clockPaused()
+      : (typeof audio !== "undefined" && audio.paused);
+    if (isPaused) return;
     const cfg = THEMES[_currentTheme];
     const layer = document.getElementById("bday-emoji-layer");
     if (!cfg || !layer) return;
@@ -1084,7 +1092,9 @@ const ThemeFX = (() => {
     _setBanner(_shouldShowIntroBanner());
 
     if (!_resizeCanvas()) return;
-    const paused = (typeof audio !== "undefined" && audio.paused);
+    const paused = typeof _clockPaused === "function"
+      ? _clockPaused()
+      : (typeof audio !== "undefined" && audio.paused);
     _ctx.clearRect(0, 0, _w, _h);
     if (paused) return;
 
@@ -1149,7 +1159,32 @@ const ThemeFX = (() => {
     const titleEl = document.querySelector("#bday-intro-banner .bday-intro-title");
     const subEl = document.querySelector("#bday-intro-banner .bday-intro-sub");
     const tr = typeof window.t === "function" ? window.t : (s) => s;
-    if (titleEl) titleEl.textContent = tr(cfg.title);
+    if (titleEl) {
+      const text = String(tr(cfg.title) || "");
+      titleEl.textContent = "";
+      const emojiRe = /(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/gu;
+      let lastIdx = 0;
+      let m;
+      while ((m = emojiRe.exec(text)) !== null) {
+        if (m.index > lastIdx) {
+          const txtSpan = document.createElement("span");
+          txtSpan.className = "bday-intro-text";
+          txtSpan.textContent = text.slice(lastIdx, m.index);
+          titleEl.appendChild(txtSpan);
+        }
+        const emoSpan = document.createElement("span");
+        emoSpan.className = "fx-emoji";
+        emoSpan.textContent = m[0];
+        titleEl.appendChild(emoSpan);
+        lastIdx = emojiRe.lastIndex;
+      }
+      if (lastIdx < text.length) {
+        const txtSpan = document.createElement("span");
+        txtSpan.className = "bday-intro-text";
+        txtSpan.textContent = text.slice(lastIdx);
+        titleEl.appendChild(txtSpan);
+      }
+    }
     if (subEl) subEl.textContent = tr(cfg.sub);
 
     _initParticles(cfg);
@@ -1497,11 +1532,16 @@ function replayCurrentSong() {
     return;
   }
   try {
-    audio.currentTime = 0;
-    if (typeof vocalAudio !== "undefined" && vocalAudio && vocalAudio.src) {
-      vocalAudio.currentTime = 0;
+    if (typeof _seekPlayback === "function") {
+      _seekPlayback(0);
+    } else {
+      audio.currentTime = 0;
+      if (typeof vocalAudio !== "undefined" && vocalAudio && vocalAudio.src) {
+        vocalAudio.currentTime = 0;
+      }
     }
-    if (audio.paused && typeof togglePlay === "function") {
+    const isPaused = typeof _clockPaused === "function" ? _clockPaused() : Boolean(audio.paused);
+    if (isPaused && typeof togglePlay === "function") {
       togglePlay();
     }
     if (typeof showToast === "function") showToast("⟲ Hát lại từ đầu!");

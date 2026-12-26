@@ -680,8 +680,29 @@ def _clean_artist_variants(artist_name: str) -> list[str]:
 
 def ttml_has_word_spans(ttml_text: str) -> bool:
     """Return True when the TTML has timed spans inside lyric lines."""
+    raw = (ttml_text or "").lstrip("\ufeff").strip()
+    if not raw:
+        return False
     try:
-        root = ET.fromstring(ttml_text.lstrip("\ufeff").strip())
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            # Auto-patch missing standard TTML namespaces (e.g. lrc.red uses itunes:key without xmlns:itunes)
+            m = re.search(r"<tt\b([^>]*)>", raw, flags=re.IGNORECASE)
+            if not m:
+                return False
+            attrs = m.group(1)
+            inject = []
+            for pfx, uri in (
+                ("ttm", "http://www.w3.org/ns/ttml#metadata"),
+                ("itunes", "http://music.apple.com/lyric-ttml-internal"),
+                ("ttp", "http://www.w3.org/ns/ttml#parameter"),
+                ("lrc", "http://lrc.red/lyric-ttml-internal"),
+            ):
+                if f"{pfx}:" in raw and not re.search(rf"\bxmlns:{pfx}\s*=", attrs):
+                    inject.append(f' xmlns:{pfx}="{uri}"')
+            patched = raw[: m.end() - 1] + "".join(inject) + raw[m.end() - 1 :] if inject else raw
+            root = ET.fromstring(patched)
         for p in root.iter():
             if not (p.tag.endswith("}p") or p.tag == "p"):
                 continue

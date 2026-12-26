@@ -957,6 +957,173 @@ def serve_admin_studio():
     raise HTTPException(status_code=404, detail="Không tìm thấy giao diện quản trị.")
 
 
+@app.get("/ios")
+@app.get("/music")
+def serve_ios_music_player():
+    """Trình phát nhạc siêu nhẹ tối ưu cho iPhone 6 / iOS 12.5.8 (Safari 12)."""
+    ios_path = STATIC_DIR / "ios.html"
+    if ios_path.exists():
+        return FileResponse(
+            str(ios_path),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+    raise HTTPException(status_code=404, detail="Không tìm thấy trình phát nhạc iOS 12.")
+
+
+def _download_original_only_mp3(video_id: str, song_dir: Path, target_mp3: Path) -> bool:
+    """Tải riêng bản gốc original.mp3 từ YouTube bằng yt-dlp mà không đụng tới beat/vocal/lời hiện có."""
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    tmp_dir = song_dir / ".orig_dl_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_mp3 = tmp_dir / "original.mp3"
+    try:
+        ydl_common = {
+            "format": "bestaudio[protocol^=http][protocol!=m3u8_native][protocol!=m3u8]/bestaudio*/best",
+            "outtmpl": str(tmp_dir / "original.%(ext)s"),
+            "noplaylist": True,
+            "postprocessors": [],
+        }
+        ydl_attempts = build_ydl_download_attempts(ydl_common)
+        info = None
+        last_err: Exception | None = None
+        for idx, attempt_opts in enumerate(ydl_attempts):
+            for stale_f in tmp_dir.glob("original*"):
+                if stale_f.is_file():
+                    stale_f.unlink(missing_ok=True)
+            try:
+                with yt_dlp.YoutubeDL(attempt_opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                break
+            except Exception as dl_err:
+                last_err = dl_err
+                log.warning(f"[Music Original yt-dlp Attempt {idx + 1} Failed] {video_id}: {dl_err}")
+        if not info:
+            if last_err:
+                raise last_err
+            return False
+
+        raw_orig = find_downloaded_raw_audio(tmp_dir, "original")
+        if not raw_orig:
+            return False
+        if raw_orig != tmp_mp3:
+            if not encode_audio_to_mp3(raw_orig, tmp_mp3, bitrate_kbps=160):
+                return False
+            raw_orig.unlink(missing_ok=True)
+        if not tmp_mp3.exists() or tmp_mp3.stat().st_size <= 10_000:
+            return False
+        normalize_audio_loudness(tmp_mp3)
+        tmp_mp3.replace(target_mp3)
+        return target_mp3.exists() and target_mp3.stat().st_size > 10_000
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _pull_music_original_from_hf(video_id: str, dest_path: Path) -> bool:
+    """Kéo riêng original.mp3 từ dataset Zunni Music (MUSIC_HF_TOKEN / MUSIC_HF_DATASET_REPO)."""
+    from server.config import MUSIC_HF_DATASET_REPO, MUSIC_HF_TOKEN
+
+    if not MUSIC_HF_TOKEN or not MUSIC_HF_DATASET_REPO:
+        return False
+    url = f"https://huggingface.co/datasets/{MUSIC_HF_DATASET_REPO}/resolve/main/songs_cache/{video_id}/original.mp3"
+    tmp = dest_path.parent / ".original.mp3.music_tmp"
+    try:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        resp = requests.get(
+            url,
+            headers={"Authorization": f"Bearer {MUSIC_HF_TOKEN}"},
+            stream=True,
+            timeout=60,
+        )
+        if resp.status_code != 200:
+            return False
+        with open(tmp, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=131072):
+                if chunk:
+                    fh.write(chunk)
+        if tmp.exists() and tmp.stat().st_size > 10_000:
+            tmp.replace(dest_path)
+            return True
+    except Exception as exc:
+        log.debug("[Zunni Music HF] pull %s failed: %s", video_id, exc)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return False
+
+
+@app.post("/api/music/{video_id}/ensure-original")
+def api_music_ensure_original(video_id: str):
+    """Đảm bảo bài hát có bản gốc original.mp3 chuẩn (không bao giờ fallback sang instrumental.mp3)."""
+    vid = _require_safe_id(video_id)
+    song_dir = CACHE_DIR / vid
+    target_mp3 = song_dir / "original.mp3"
+    meta_file = song_dir / "meta.json"
+
+    if target_mp3.exists() and target_mp3.stat().st_size > 10_000:
+        return {"video_id": vid, "original_url": f"/cache/{vid}/original.mp3", "source": "local"}
+
+    # 1a) Thử kéo từ kho riêng Zunni Music (MUSIC_HF_*)
+    if _pull_music_original_from_hf(vid, target_mp3):
+        return {"video_id": vid, "original_url": f"/cache/{vid}/original.mp3", "source": "music_hf"}
+
+    # 1b) Nếu chạy cùng HF cloud sync, thử kéo bản gốc từ kho Karaoke cũ (702 bài Official Inst)
+    try:
+        pulled = ensure_song_file_local(vid, "original.mp3")
+        if pulled and pulled.exists() and pulled.stat().st_size > 10_000:
+            return {"video_id": vid, "original_url": f"/cache/{vid}/original.mp3", "source": "hf"}
+    except Exception as exc:
+        log.debug("ensure_song_file_local original.mp3 for %s skipped: %s", vid, exc)
+
+    # 2) Nếu có shared gateway trả sẵn music_url / original_url đã ký thì dùng ngay
+    shared_song = _fetch_shared_library_song(vid)
+    if isinstance(shared_song, dict) and (shared_song.get("music_url") or shared_song.get("original_url")):
+        return {
+            "video_id": vid,
+            "original_url": shared_song.get("music_url") or shared_song.get("original_url"),
+            "source": "shared",
+        }
+
+    # 3) Trên Render Free (512MB RAM) không chạy yt-dlp nặng trực tiếp
+    if CLOUD_MODE:
+        raise HTTPException(
+            status_code=404,
+            detail="Bài này chưa có bản gốc original.mp3 trên Cloud.",
+        )
+
+    with _get_download_lock(vid):
+        if target_mp3.exists() and target_mp3.stat().st_size > 10_000:
+            return {"video_id": vid, "original_url": f"/cache/{vid}/original.mp3", "source": "local"}
+        song_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            ok = _download_original_only_mp3(vid, song_dir, target_mp3)
+        except Exception as exc:
+            log.warning("[Music Ensure Original] %s failed: %s", vid, exc)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Không tải được bản gốc từ YouTube: {exc}",
+            )
+        if not ok:
+            raise HTTPException(
+                status_code=404,
+                detail="Không tải được bản gốc original.mp3 cho bài hát này.",
+            )
+
+        # Cập nhật meta.json atomic nếu tồn tại (không ghi đè beat/vocal/lời)
+        if meta_file.exists():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    meta["original_url"] = f"/cache/{vid}/original.mp3"
+                    meta["updated_at"] = round(time.time(), 3)
+                    tmp_meta = song_dir / ".meta.json.tmp"
+                    tmp_meta.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                    tmp_meta.replace(meta_file)
+            except Exception as exc:
+                log.warning("[Music Ensure Original] meta update failed for %s: %s", vid, exc)
+
+    return {"video_id": vid, "original_url": f"/cache/{vid}/original.mp3", "source": "ytdlp"}
+
+
 # ================= SEARCH & EXPLORE =================
 
 def _load_library_lookup() -> tuple[set[str], dict[str, str], dict[str, set[str]]]:
@@ -3279,7 +3446,7 @@ def _collect_cache_stats() -> dict:
         old_models_bytes += sz
         old_models_items.append(f"aligner.onnx thừa ({round(sz / (1024 * 1024), 1)} MB)")
 
-    # 2. Tệp rác tạm + bản original.mp3 thừa + preview thumbs
+    # 2. Tệp rác tạm + preview thumbs (giữ nguyên original.mp3 cho trình phát nhạc /music)
     temp_and_orig_bytes = 0
     temp_and_orig_count = 0
     cloud_audio_bytes = 0
@@ -3287,14 +3454,6 @@ def _collect_cache_stats() -> dict:
     temp_exts = {".wav", ".webm", ".m4a", ".flac", ".part", ".ytdl", ".tmp"}
 
     for song_dir in iter_song_dirs():
-        has_voc = (song_dir / "vocals.mp3").exists() and (song_dir / "vocals.mp3").stat().st_size > 10_000
-        has_inst = (song_dir / "instrumental.mp3").exists() and (song_dir / "instrumental.mp3").stat().st_size > 10_000
-        if has_voc and has_inst:
-            for orig_name in ("original.mp3", "source.mp3"):
-                fp = song_dir / orig_name
-                if fp.exists():
-                    temp_and_orig_bytes += fp.stat().st_size
-                    temp_and_orig_count += 1
         song_mp3_bytes = 0
         for fp in song_dir.iterdir():
             if not fp.is_file():
@@ -3356,7 +3515,7 @@ def api_cache_clean(req: CacheCleanRequest):
         if isinstance(st, dict) and st.get("status") in ("downloading", "separating", "aligning", "queued")
     }
 
-    # 1. Xóa tệp rác tạm + bản original.mp3 thừa + ảnh preview tạm
+    # 1. Xóa tệp rác tạm + ảnh preview tạm (giữ nguyên original.mp3 cho trình phát nhạc /music)
     if req.clean_temp_and_orig:
         temp_exts = {".wav", ".webm", ".m4a", ".flac", ".part", ".ytdl", ".tmp"}
         for song_dir in iter_song_dirs():

@@ -132,3 +132,34 @@ def test_align_worker_strips_bg_parentheses_and_xbg():
     tlines, thas_ts = parse_input_lyrics(raw_ttml)
     assert thas_ts is True
     assert [x["text"] for x in tlines] == ["Lead", "Next"]
+
+    # Mixed p.text + x-bg span must keep p.text, and all-x-bg TTML must NOT leak raw XML as plain text
+    mixed_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">'
+        '<body><div>'
+        '<p begin="00:05.000" end="00:08.000">Lead text <span ttm:role="x-bg">(bg)</span> tail</p>'
+        '</div></body></tt>'
+    )
+    mlines, _ = parse_input_lyrics(mixed_ttml)
+    assert [x["text"] for x in mlines] == ["Lead text tail"]
+
+    all_bg_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">'
+        '<body><div>'
+        '<p begin="00:05.000" end="00:08.000"><span ttm:role="x-bg">(only bg)</span></p>'
+        '</div></body></tt>'
+    )
+    blines, bts = parse_input_lyrics(all_bg_ttml)
+    assert blines == [] and bts is False
+
+    # Regression test: lrc.red single-line TTML with unbound itunes:key prefix (real bug on Dáng Xinh - Low G)
+    lrcred_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Line">'
+        '<body dur="00:00:20.000"><div>'
+        '<p itunes:key="L1" begin="00:00:02.000" end="00:00:05.000">Line one (yeah)</p>'
+        '<p itunes:key="L2" begin="00:00:06.000" end="00:00:09.000">Line two</p>'
+        '</div></body></tt>'
+    )
+    llines, lts = parse_input_lyrics(lrcred_ttml)
+    assert lts is True
+    assert [x["text"] for x in llines] == ["Line one", "Line two"]

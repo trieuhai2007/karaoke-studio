@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 
 /// Live Cloudflare Pages web UI URL (serves index.html and proxies /api/* & /media/* to Worker).
 pub const DEFAULT_SHARED_WEB_URL: &str = "https://karaoke-studio-el8.pages.dev";
@@ -443,6 +445,78 @@ fn resolve_shared_web_url(profile: &AppProfile) -> String {
     }
 }
 
+fn build_init_js(is_admin: bool, cache_base_url: &str) -> String {
+    let cache_base_json =
+        serde_json::to_string(cache_base_url).unwrap_or_else(|_| "\"\"".to_string());
+    let worker_json = serde_json::to_string(DEFAULT_SHARED_GATEWAY_URL)
+        .unwrap_or_else(|_| "\"\"".to_string());
+    let version_json =
+        serde_json::to_string(APP_VERSION).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "window.__KARAOKE_TAURI__ = true; window.__KARAOKE_ADMIN_BUILD__ = {}; window.__KARAOKE_CACHE_BASE__ = {}; window.__KARAOKE_WORKER_URL__ = {}; window.__KARAOKE_VERSION__ = {};",
+        if is_admin { "true" } else { "false" },
+        cache_base_json,
+        worker_json,
+        version_json,
+    )
+}
+
+#[tauri::command]
+fn open_admin_window(app: tauri::AppHandle) -> Result<bool, String> {
+    let is_admin = cfg!(feature = "admin-mode");
+    let profile = load_profile_internal(&app);
+    if !is_admin && profile.mode != "personal_local" {
+        return Err("Trang quản lý kho chỉ khả dụng ở bản Admin / Local.".to_string());
+    }
+    if let Some(existing) = app.get_webview_window("admin") {
+        let _ = existing.show();
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(true);
+    }
+    let url = format!("http://127.0.0.1:{LOCAL_BACKEND_PORT}/admin")
+        .parse::<tauri::Url>()
+        .map_err(|e| format!("Invalid admin URL: {e}"))?;
+    let cache_base_url = app
+        .try_state::<MediaCacheState>()
+        .map(|s| s.base_url())
+        .unwrap_or_default();
+    let init_js = build_init_js(is_admin, &cache_base_url);
+    WebviewWindowBuilder::new(&app, "admin", WebviewUrl::External(url))
+        .title("Karaoke Studio — Quản lý kho (Pro)")
+        .inner_size(1320.0, 860.0)
+        .min_inner_size(960.0, 620.0)
+        .initialization_script(&init_js)
+        .build()
+        .map_err(|e| format!("Không mở được cửa sổ Quản lý kho: {e}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn play_in_main_window(app: tauri::AppHandle, video_id: String) -> Result<bool, String> {
+    let vid = video_id.trim();
+    if vid.is_empty()
+        || vid.len() > 64
+        || !vid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Mã bài hát không hợp lệ.".to_string());
+    }
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Không tìm thấy cửa sổ chính Karaoke Studio.".to_string())?;
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_focus();
+    let vid_json = serde_json::to_string(vid).unwrap_or_else(|_| "\"\"".to_string());
+    let js = format!(
+        "window.location.href = '/?play=' + encodeURIComponent({vid_json});"
+    );
+    let _ = win.eval(&js);
+    Ok(true)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let is_admin = cfg!(feature = "admin-mode");
@@ -463,8 +537,100 @@ pub fn run() {
             clear_media_cache,
             open_youtube_login_window,
             export_youtube_cookies,
+            open_admin_window,
+            play_in_main_window,
         ])
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            {
+                let app_title = if is_admin {
+                    "Karaoke Studio Admin"
+                } else {
+                    "Karaoke Studio"
+                };
+                let app_submenu = SubmenuBuilder::new(app, app_title)
+                    .about(None)
+                    .separator()
+                    .hide()
+                    .hide_others()
+                    .show_all()
+                    .separator()
+                    .quit()
+                    .build()?;
+                let edit_submenu = SubmenuBuilder::new(app, "Edit")
+                    .undo()
+                    .redo()
+                    .separator()
+                    .cut()
+                    .copy()
+                    .paste()
+                    .select_all()
+                    .build()?;
+                let reload_item = MenuItemBuilder::with_id("view_reload", "Reload")
+                    .accelerator("CmdOrCtrl+R")
+                    .build(app)?;
+                let force_reload_item =
+                    MenuItemBuilder::with_id("view_force_reload", "Force Reload")
+                        .accelerator("CmdOrCtrl+Shift+R")
+                        .build(app)?;
+                #[allow(unused_mut)]
+                let mut view_builder = SubmenuBuilder::new(app, "View")
+                    .item(&reload_item)
+                    .item(&force_reload_item);
+                #[cfg(feature = "admin-mode")]
+                {
+                    let devtools_item =
+                        MenuItemBuilder::with_id("view_devtools", "Toggle Developer Tools")
+                            .accelerator("Alt+Cmd+I")
+                            .build(app)?;
+                    view_builder = view_builder.separator().item(&devtools_item);
+                }
+                let view_submenu = view_builder
+                    .separator()
+                    .item(&PredefinedMenuItem::fullscreen(app, None)?)
+                    .build()?;
+                let window_submenu = SubmenuBuilder::new(app, "Window")
+                    .minimize()
+                    .maximize()
+                    .separator()
+                    .close_window()
+                    .build()?;
+                let menu = MenuBuilder::new(app)
+                    .items(&[&app_submenu, &edit_submenu, &view_submenu, &window_submenu])
+                    .build()?;
+                app.set_menu(menu)?;
+                app.on_menu_event(|app_handle, event| {
+                    let target_win = app_handle
+                        .webview_windows()
+                        .into_values()
+                        .find(|w| w.is_focused().unwrap_or(false))
+                        .or_else(|| app_handle.get_webview_window("main"));
+                    if let Some(win) = target_win {
+                        match event.id().as_ref() {
+                            "view_reload" => {
+                                let _ = win.eval("window.location.reload()");
+                            }
+                            "view_force_reload" => {
+                                let _ = win.eval(
+                                    "try { const u = new URL(window.location.href); u.searchParams.set('_r', Date.now()); window.location.replace(u.toString()); } catch (_) { window.location.reload(); }",
+                                );
+                            }
+                            "view_devtools" => {
+                                #[cfg(feature = "admin-mode")]
+                                {
+                                    if win.is_devtools_open() {
+                                        win.close_devtools();
+                                    } else {
+                                        win.open_devtools();
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+
             let profile = load_profile_internal(app.handle());
 
             // Start local HTTP Range MP3 cache server for shared_cloud desktop playback from SSD.
@@ -509,19 +675,7 @@ pub fn run() {
                 }
             }
 
-            let cache_base_json =
-                serde_json::to_string(&cache_base_url).unwrap_or_else(|_| "\"\"".to_string());
-            let worker_json = serde_json::to_string(DEFAULT_SHARED_GATEWAY_URL)
-                .unwrap_or_else(|_| "\"\"".to_string());
-            let version_json =
-                serde_json::to_string(APP_VERSION).unwrap_or_else(|_| "\"\"".to_string());
-            let init_js = format!(
-                "window.__KARAOKE_TAURI__ = true; window.__KARAOKE_ADMIN_BUILD__ = {}; window.__KARAOKE_CACHE_BASE__ = {}; window.__KARAOKE_WORKER_URL__ = {}; window.__KARAOKE_VERSION__ = {};",
-                if is_admin { "true" } else { "false" },
-                cache_base_json,
-                worker_json,
-                version_json,
-            );
+            let init_js = build_init_js(is_admin, &cache_base_url);
 
             // Create main window with initialization_script so flags persist across every navigation.
             // If Admin/Local couldn't find venv/repo_dir, fall back to self-contained setup.html (no /static/* paths).
