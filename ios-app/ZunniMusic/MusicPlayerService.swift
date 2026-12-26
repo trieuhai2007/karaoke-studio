@@ -278,8 +278,8 @@ final class MusicPlayerService {
         fetchSongDetail(videoId: videoId) { [weak self] result in
             guard let self = self else { return }
             switch result {
-            case .failure(let msg):
-                self.setStatus(msg)
+            case .failure(let err):
+                self.setStatus(err.localizedDescription)
             case .success(let (detail, streamURL, isLocalCache)):
                 self.activateSong(detail: detail, streamURL: streamURL, isLocalCache: isLocalCache, useFadeIn: false, pushHistory: pushHistory)
             }
