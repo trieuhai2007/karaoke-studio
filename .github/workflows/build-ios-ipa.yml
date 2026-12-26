@@ -18,7 +18,7 @@ jobs:
           echo "Available Xcode installations:"
           ls -d /Applications/Xcode*.app || true
           PICKED=""
-          for ver in 16.2 16.1 16.0 15.4 15.3 15.2 15.1 15.0; do
+          for ver in 16.4 16.3 16.2 16.1 16.0 15.4 15.3 15.2 15.1 15.0; do
             if [ -d "/Applications/Xcode_${ver}.app" ]; then
               PICKED="/Applications/Xcode_${ver}.app"
               break
