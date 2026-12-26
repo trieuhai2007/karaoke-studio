@@ -892,7 +892,7 @@ final class MusicPlayerService: NSObject {
             MPMediaItemPropertyTitle: song.displayTitle,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPMediaItemPropertyPlaybackDuration: duration,
-            MPMediaItemPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
         if lockLyricsEnabled, let line = activeLyricText(), !line.isEmpty {
             info[MPMediaItemPropertyArtist] = line
