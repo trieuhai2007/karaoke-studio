@@ -127,6 +127,7 @@ from server.library_index import (
 from server.lyrics import (
     clean_song_title,
     extract_ttml_from_input,
+    fetch_all_lyrics_candidates,
     fetch_lyrics_with_meta,
     is_ttml_content,
     preserve_original_lyrics,
@@ -2693,6 +2694,29 @@ def api_update_song_artwork(video_id: str, req: SongArtworkRequest):
     enrich_meta_urls(song_dir, data)
     upload_song_async(vid, "artwork-update")
     return {"status": "ok", "artwork_source": art_src, "thumbnail": data["thumbnail"], "data": data}
+
+
+@app.post("/api/lyrics/{video_id}/candidates")
+def list_lyrics_candidates(video_id: str, req: RefetchLyricsRequest):
+    """Chỉ dành cho Admin/Local: tìm đồng thời mọi nguồn lời khả dụng để chọn và tinh chỉnh/AI sync."""
+    if CLOUD_MODE:
+        raise HTTPException(status_code=403, detail="Chỉ khả dụng trên chế độ Admin/Local.")
+    vid = _require_safe_id(video_id)
+    meta_file = CACHE_DIR / vid / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát.")
+    data = json.loads(meta_file.read_text(encoding="utf-8"))
+    title = req.title.strip() or data.get("title", "")
+    artist = req.artist.strip() or data.get("artist", "")
+    duration = int(data.get("duration") or 0)
+    candidates = fetch_all_lyrics_candidates(
+        title,
+        artist,
+        duration,
+        video_id=vid,
+        album=str(data.get("album") or ""),
+    )
+    return {"status": "ok", "candidates": candidates}
 
 
 @app.post("/api/lyrics/{video_id}/refetch")

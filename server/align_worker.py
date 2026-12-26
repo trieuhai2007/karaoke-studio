@@ -227,8 +227,20 @@ def tokenize_line_words(text: str, is_chinese_ctx: bool = False) -> list[tuple[s
     return result
 
 
+_BG_PARENS_RE = re.compile(r"\([^)]*\)|（[^）]*）|\[[^\]]*\]")
+
+
+def _strip_bg_parentheses(text: str) -> str:
+    """Loại bỏ các đoạn hát nền / bè nằm trong ngoặc (...), （...）, [...] để AI chỉ căn main lyrics."""
+    cleaned = _BG_PARENS_RE.sub(" ", str(text or ""))
+    # Dọn dấu ngoặc lẻ còn sót nếu có ngoặc lồng
+    cleaned = re.sub(r"[()（）\[\]]", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(" ,;-–—")
+
+
 def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
-    """Đọc TTML, LRC (line hoặc enhanced) hoặc plain text -> (lines, has_valid_timestamps)."""
+    """Đọc TTML, LRC (line hoặc enhanced) hoặc plain text -> (lines, has_valid_timestamps).
+    Tự động bỏ hát nền trong ngoặc (...) và span x-bg để AI tập trung căn lời chính."""
     s = (raw_text or "").lstrip("\ufeff").strip()
     if not s:
         return [], False
@@ -253,18 +265,18 @@ def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
             for p in root.iter():
                 if not (p.tag.endswith("}p") or p.tag == "p"):
                     continue
-                # Bỏ qua span dịch nghĩa / phiên âm nếu là TTML song ngữ
+                # Bỏ qua span dịch nghĩa / phiên âm / giọng bè (x-bg)
                 spans = [sp for sp in p if sp.tag.endswith("}span") or sp.tag == "span"]
                 if spans:
                     kept = []
                     for sp in spans:
                         role = sp.attrib.get("{http://www.w3.org/ns/ttml#metadata}role", "")
-                        if role in ("x-translation", "x-roman"):
+                        if role in ("x-translation", "x-roman", "x-bg"):
                             continue
                         kept.append("".join(sp.itertext()))
-                    txt = re.sub(r"\s+", " ", " ".join(kept)).strip()
+                    txt = _strip_bg_parentheses(" ".join(kept))
                 else:
-                    txt = re.sub(r"\s+", " ", "".join(p.itertext())).strip()
+                    txt = _strip_bg_parentheses("".join(p.itertext()))
                 if not txt:
                     continue
                 b = p.attrib.get("begin")
@@ -293,7 +305,7 @@ def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
         if matches:
             body = _LRC_TS_RE.sub("", line)
             body = _ENH_WORD_RE.sub("", body)
-            body = re.sub(r"\s+", " ", body).strip()
+            body = _strip_bg_parentheses(body)
             if not body:
                 continue
             for m in matches:
@@ -301,7 +313,9 @@ def parse_input_lyrics(raw_text: str) -> tuple[list[dict], bool]:
                 ss = float(m.group(2).replace(",", "."))
                 timed_lines.append({"start": mm * 60.0 + ss, "end": None, "text": body})
         elif not (line.startswith("[") and line.endswith("]")):
-            plain_lines.append({"start": None, "end": None, "text": line})
+            cleaned_plain = _strip_bg_parentheses(line)
+            if cleaned_plain:
+                plain_lines.append({"start": None, "end": None, "text": cleaned_plain})
 
     if timed_lines:
         has_ts = _validate_timestamps(timed_lines)

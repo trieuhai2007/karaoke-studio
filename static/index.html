@@ -151,6 +151,13 @@
               </div>
               <div class="st-row">
                 <div class="st-row-info">
+                  <div class="st-row-label">Chuyển bài êm (Crossfade 2.5s)</div>
+                  <div class="st-row-desc">Tự động mờ dần cuối bài và vào êm bài tiếp theo trong hàng chờ.</div>
+                </div>
+                <button type="button" id="btn-crossfade" class="st-pill-btn active" onclick="toggleCrossfade()">🌊 Chuyển bài êm (Crossfade): Bật</button>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
                   <div class="st-row-label">Tốc độ bài hát</div>
                   <div class="st-row-desc">Điều chỉnh tốc độ phát (giữ nguyên cao độ giọng).</div>
                 </div>
@@ -515,10 +522,12 @@
         <input id="refetch-title" class="modal-input" style="flex:1;min-width:140px;" type="text" placeholder="Tên bài hát..." />
         <input id="refetch-artist" class="modal-input" style="flex:1;min-width:120px;" type="text" placeholder="Ca sĩ..." />
         <button id="btn-refetch" class="primary" onclick="refetchLyricsOnline()">🔍 Tìm lời online</button>
+        <button id="btn-lyrics-candidates" type="button" onclick="fetchLyricsCandidatesAdmin()" title="Admin: tìm đồng thời trên tất cả nguồn để so sánh, chọn bản chuẩn nhất rồi lưu hoặc chạy AI sync">📚 So sánh nhiều nguồn</button>
         <button id="btn-itunes-meta" type="button" onclick="fetchAndApplyItunesMeta()" title="Lấy tên bài, ca sĩ, album & năm phát hành chuẩn từ iTunes">🍎 Tên chuẩn iTunes</button>
         <button id="btn-refetch-next" type="button" onclick="cycleNextLyricSource()" title="Đổi sang nguồn lời khác nếu bản hiện tại lệch nhịp hoặc thiếu câu">🔁 Thử nguồn khác</button>
       </div>
       <div id="refetch-status" style="font-size:12px;color:var(--muted);display:none;"></div>
+      <div id="lyrics-candidates-bar" style="display:none;flex-direction:column;gap:6px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);"></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <input id="lyrics-file-input" type="file" accept=".ttml,.xml,.lrc,.txt,.json,.yaml,.yml" style="display:none" onchange="handleLyricsFile(event)" />
         <button onclick="document.getElementById('lyrics-file-input').click()">📂 Chọn file .ttml / .lrc / .yaml</button>
@@ -1377,7 +1386,7 @@
   <script src="/static/client-sep.js?v=20261226a"></script>
   <script src="/static/ui-dialogs.js?v=20261225b"></script>
   <script src="/static/library.js?v=20261226a"></script>
-  <script src="/static/app.js?v=20261226c"></script>
+  <script src="/static/app.js?v=20261226d"></script>
   <script src="/static/desktop-mode.js?v=20261226e"></script>
   <script src="/static/party-visuals.js?v=20261222e"></script>
   <script src="/static/scoring.js?v=20261220l"></script>

@@ -616,10 +616,64 @@ let effectiveVocalLevel = 0;
 let _guideAnimRaf = null;
 const GUIDE_TARGET_LEVEL = 0.68;
 
+let crossfadeEnabled = true;
+try {
+  if (localStorage.getItem("karaoke_crossfade_v1") === "0") crossfadeEnabled = false;
+} catch (_) {}
+let _crossfadeGain = 1.0;
+let _crossfadeFadeInRaf = null;
+let _pendingCrossfadeIn = false;
+
+function _syncCrossfadeBtnUI() {
+  const btn = document.getElementById("btn-crossfade");
+  if (!btn) return;
+  btn.classList.toggle("active", crossfadeEnabled);
+  btn.textContent = `🌊 Chuyển bài êm (Crossfade): ${crossfadeEnabled ? "Bật" : "Tắt"}`;
+}
+
+function toggleCrossfade() {
+  crossfadeEnabled = !crossfadeEnabled;
+  try { localStorage.setItem("karaoke_crossfade_v1", crossfadeEnabled ? "1" : "0"); } catch (_) {}
+  _crossfadeGain = 1.0;
+  applyAudioMix();
+  _syncCrossfadeBtnUI();
+  showToast(crossfadeEnabled ? "🌊 Đã bật Chuyển bài êm (Crossfade 2.5s)" : "🌊 Đã tắt Crossfade");
+}
+
+function _resetCrossfadeGain() {
+  if (_crossfadeFadeInRaf) {
+    cancelAnimationFrame(_crossfadeFadeInRaf);
+    _crossfadeFadeInRaf = null;
+  }
+  _crossfadeGain = 1.0;
+}
+
+function _startCrossfadeIn(durationMs = 650) {
+  _resetCrossfadeGain();
+  _crossfadeGain = 0.06;
+  applyAudioMix();
+  const t0 = performance.now();
+  const step = (now) => {
+    const p = Math.min(1, (now - t0) / durationMs);
+    // Equal-power fade-in curve
+    _crossfadeGain = Math.max(0.06, Math.sin(p * Math.PI * 0.5));
+    applyAudioMix();
+    if (p < 1 && !audio.paused) {
+      _crossfadeFadeInRaf = requestAnimationFrame(step);
+    } else {
+      _crossfadeGain = 1.0;
+      _crossfadeFadeInRaf = null;
+      applyAudioMix();
+    }
+  };
+  _crossfadeFadeInRaf = requestAnimationFrame(step);
+}
+
 function applyAudioMix(levelOverride = null) {
   const lvl = Math.max(0, Math.min(1, levelOverride !== null ? levelOverride : effectiveVocalLevel));
-  const mainVol = hasSeparateVocals ? 1 : Math.max(0, 1 - lvl);
-  const vocVol = lvl;
+  const cf = Math.max(0, Math.min(1, _crossfadeGain));
+  const mainVol = (hasSeparateVocals ? 1 : Math.max(0, 1 - lvl)) * cf;
+  const vocVol = lvl * cf;
 
   if (_mainGain && _vocalGain && _audioCtx) {
     const now = _audioCtx.currentTime;
@@ -1117,22 +1171,113 @@ function initAMLL() {
     } catch (_) {}
   });
 
+  // Lightweight 64x40 2D MeshBackdrop (BitChord-PC style): 4x4 cover color extraction, <=30fps, 0% CPU when paused!
+  function _createLightweightMeshBackdrop() {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 40;
+    canvas.style.cssText = "width:100%;height:100%;display:block;object-fit:cover;filter:saturate(1.22);";
+    const ctx = canvas.getContext("2d", { alpha: false });
+    let colors = [
+      [110, 26, 58],
+      [48, 36, 112],
+      [24, 62, 92],
+      [92, 22, 74],
+    ];
+    let rafId = null;
+    let lastDraw = 0;
+    let phase = 0;
+    let running = false;
+
+    const drawFrame = (now) => {
+      rafId = null;
+      if (!ctx) return;
+      if (liteMode || document.hidden || (typeof audio !== "undefined" && audio.paused && currentSong)) {
+        running = false;
+        return;
+      }
+      if (now - lastDraw >= 33) {
+        const dt = Math.min(0.1, (now - (lastDraw || now)) / 1000);
+        lastDraw = now;
+        phase += dt * 0.42;
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.fillStyle = `rgb(${Math.round(colors[0][0] * 0.25)},${Math.round(colors[0][1] * 0.25)},${Math.round(colors[0][2] * 0.28)})`;
+        ctx.fillRect(0, 0, w, h);
+        const blobs = [
+          { cx: 0.28 + Math.sin(phase * 0.9) * 0.18, cy: 0.30 + Math.cos(phase * 0.7) * 0.16, r: 0.68, c: colors[0] },
+          { cx: 0.74 + Math.cos(phase * 0.8) * 0.17, cy: 0.34 + Math.sin(phase * 1.1) * 0.18, r: 0.66, c: colors[1] },
+          { cx: 0.34 + Math.cos(phase * 1.05) * 0.19, cy: 0.72 + Math.sin(phase * 0.75) * 0.16, r: 0.65, c: colors[2] },
+          { cx: 0.72 + Math.sin(phase * 0.65) * 0.16, cy: 0.70 + Math.cos(phase * 0.95) * 0.17, r: 0.62, c: colors[3] },
+        ];
+        ctx.globalCompositeOperation = "lighter";
+        for (const b of blobs) {
+          const g = ctx.createRadialGradient(b.cx * w, b.cy * h, 0, b.cx * w, b.cy * h, b.r * w);
+          g.addColorStop(0, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0.62)`);
+          g.addColorStop(1, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0)`);
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, w, h);
+        }
+        ctx.globalCompositeOperation = "source-over";
+      }
+      if (running) rafId = requestAnimationFrame(drawFrame);
+    };
+
+    const resume = () => {
+      if (liteMode || document.hidden) return;
+      if (!running) {
+        running = true;
+        lastDraw = performance.now();
+        if (!rafId) rafId = requestAnimationFrame(drawFrame);
+      }
+    };
+    const pause = () => {
+      running = false;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    };
+    const setAlbum = (url) => {
+      if (!url) return;
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          const sc = document.createElement("canvas");
+          sc.width = 4;
+          sc.height = 4;
+          const sctx = sc.getContext("2d");
+          if (!sctx) return;
+          sctx.drawImage(img, 0, 0, 4, 4);
+          const d = sctx.getImageData(0, 0, 4, 4).data;
+          const sample = (idx) => {
+            const o = idx * 4;
+            return [
+              Math.min(220, Math.max(24, d[o])),
+              Math.min(220, Math.max(24, d[o + 1])),
+              Math.min(220, Math.max(24, d[o + 2])),
+            ];
+          };
+          colors = [sample(1), sample(6), sample(9), sample(14)];
+          lastDraw = 0;
+          drawFrame(performance.now());
+          if (!audio.paused) resume();
+        } catch (_) {}
+      };
+      img.src = url;
+    };
+    // Initial static paint so background is never blank
+    drawFrame(performance.now());
+    return { getElement: () => canvas, setAlbum, resume, pause, setFPS: () => {}, setRenderScale: () => {}, setFlowSpeed: () => {} };
+  }
+
   try {
-    const _probeCanvas = document.createElement("canvas");
-    const _hasWebGL = Boolean(_probeCanvas.getContext("webgl2") || _probeCanvas.getContext("webgl"));
-    const Renderer = window.AMLL.MeshGradientRenderer || window.AMLL.PixiRenderer || window.AMLL.EplorRenderer;
-    if (_hasWebGL && window.AMLL.BackgroundRender && Renderer) {
-      bgRender = window.AMLL.BackgroundRender.new(Renderer);
-      document.getElementById("bg-webgl").appendChild(bgRender.getElement());
-      if (bgRender.setFPS) bgRender.setFPS(liteMode ? 30 : 60);
-      if (bgRender.setRenderScale) bgRender.setRenderScale(liteMode ? 0.45 : 0.55);
-      if (bgRender.setFlowSpeed) bgRender.setFlowSpeed(1.8);
-    } else if (!_hasWebGL) {
-      webglEnabled = false;
+    bgRender = _createLightweightMeshBackdrop();
+    const bgHost = document.getElementById("bg-webgl");
+    if (bgHost) {
+      bgHost.innerHTML = "";
+      bgHost.appendChild(bgRender.getElement());
     }
   } catch (_) {
     webglEnabled = false;
-    document.getElementById("btn-webgl")?.classList.remove("active");
   }
 
   let lastTime = performance.now();
@@ -1140,28 +1285,43 @@ function initAMLL() {
   let _lastAudioRaw = -1;
   let _lastCountdownCheckMs = 0;
   let _lastPausedSyncMs = -1;
+  let _lyricRafId = null;
+  let _pausedIdleFrames = 0;
+
+  function _wakeLyricLoop() {
+    _pausedIdleFrames = 0;
+    if (!_lyricRafId && !document.hidden) {
+      lastTime = performance.now();
+      _lyricRafId = requestAnimationFrame(frame);
+    }
+    if (bgRender && bgRender.resume && !audio.paused && !liteMode) bgRender.resume();
+  }
+  window._wakeLyricLoop = _wakeLyricLoop;
 
   function frame(now) {
+    _lyricRafId = null;
     if (document.hidden) {
       lastTime = now;
-      requestAnimationFrame(frame);
       return;
     }
     const rawDelta = now - lastTime;
     // Ở Chế độ Máy nhẹ (Lite Mode), giới hạn ~30fps để giảm nửa tải vẽ chữ cho máy yếu
     if (liteMode && rawDelta < 32) {
-      requestAnimationFrame(frame);
+      _lyricRafId = requestAnimationFrame(frame);
       return;
     }
     // Clamp delta to prevent AMLL spring explosions after tab switch or frame stalls
     const delta = Math.max(0, Math.min(rawDelta, 40));
     lastTime = now;
 
+    const clockAudio = _getActiveAudioEl();
+    const isPlayingNow = Boolean(clockAudio && !clockAudio.paused && !clockAudio.seeking);
+
     if (lyricPlayer) {
-      const clockAudio = _getActiveAudioEl();
       const rawSec = clockAudio.currentTime || 0;
       const targetMs = Math.max(0, rawSec * 1000 + syncOffsetMs);
-      if (!clockAudio.paused && !clockAudio.seeking) {
+      if (isPlayingNow) {
+        _pausedIdleFrames = 0;
         // Interpolate between coarse HTMLAudio currentTime ticks for silky 60/120Hz word sweeps
         const rate = Number.isFinite(clockAudio.playbackRate) ? clockAudio.playbackRate : 1;
         if (Math.abs(rawSec - _lastAudioRaw) > 0.0005) {
@@ -1181,18 +1341,29 @@ function initAMLL() {
         if (roundedMs !== _lastPausedSyncMs) {
           lyricPlayer.setCurrentTime(roundedMs);
           _lastPausedSyncMs = roundedMs;
+          _pausedIdleFrames = 0;
+        } else {
+          _pausedIdleFrames += 1;
         }
       }
       lyricPlayer.update(delta);
       _applyTv5LineFocusClasses();
     }
-    if (now - _lastCountdownCheckMs >= 100) {
+    if (isPlayingNow && now - _lastCountdownCheckMs >= 100) {
       _lastCountdownCheckMs = now;
       updateVocalCountdown();
     }
-    requestAnimationFrame(frame);
+    // Dừng hoàn toàn vòng RAF sau ~25 frame kể từ lúc Pause để đạt 0% CPU nhàn rỗi (kiểu BitChord-PC)
+    if (isPlayingNow || _pausedIdleFrames < 25) {
+      _lyricRafId = requestAnimationFrame(frame);
+    }
   }
-  requestAnimationFrame(frame);
+  _wakeLyricLoop();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !audio.paused) _wakeLyricLoop();
+    else if (document.hidden && bgRender && bgRender.pause) bgRender.pause();
+  });
+  _syncCrossfadeBtnUI();
 
   window.addEventListener("resize", () => {
     try { if (lyricPlayer && lyricPlayer.calcLayout) lyricPlayer.calcLayout(); } catch (_) {}
@@ -1951,8 +2122,15 @@ function _attachAndPlaySongAudio(data, resolvedUrls) {
     vocalAudio.src = guideTrackUrl;
     if (vocalAudio.src) vocalAudio.load();
   }
-  applyAudioMix();
+  if (_pendingCrossfadeIn && crossfadeEnabled) {
+    _pendingCrossfadeIn = false;
+    _startCrossfadeIn(650);
+  } else {
+    _resetCrossfadeGain();
+    applyAudioMix();
+  }
   applyPlaybackRate();
+  window._wakeLyricLoop?.();
   if (vocalLevel > 0 && guideTrackUrl && vocalAudio.getAttribute("src")) {
     _startDualAudioTogether(data.video_id);
   } else {
@@ -3121,12 +3299,14 @@ audio.addEventListener("play", () => {
   _setPlayButtonState(true);
   syncVocalNow(true, true);
   if (lyricPlayer && lyricPlayer.resume) lyricPlayer.resume();
+  window._wakeLyricLoop?.();
 });
 
 audio.addEventListener("pause", () => {
   _setPlayButtonState(false);
   vocalAudio.pause();
   if (lyricPlayer && lyricPlayer.pause) lyricPlayer.pause();
+  if (bgRender && bgRender.pause) bgRender.pause();
 });
 
 audio.addEventListener("waiting", () => {
@@ -3134,8 +3314,14 @@ audio.addEventListener("waiting", () => {
 });
 audio.addEventListener("playing", () => {
   syncVocalNow(true, false);
+  window._wakeLyricLoop?.();
 });
-audio.addEventListener("seeked", () => syncVocalNow(!audio.paused, true));
+audio.addEventListener("seeked", () => {
+  _resetCrossfadeGain();
+  applyAudioMix();
+  syncVocalNow(!audio.paused, true);
+  window._wakeLyricLoop?.();
+});
 vocalAudio.addEventListener("canplay", () => {
   if (!audio.paused) syncVocalNow(true, vocalAudio.paused);
 });
@@ -3169,7 +3355,22 @@ function _updateSeekUI() {
 }
 
 audio.addEventListener("timeupdate", () => {
-  if (!audio.paused) syncVocalNow(true);
+  if (!audio.paused) {
+    syncVocalNow(true);
+    // Equal-power Crossfade fade-out trong 2.5s cuối khi có bài tiếp theo
+    const dur = Number(audio.duration || 0);
+    const cur = Number(audio.currentTime || 0);
+    const hasNext = (Array.isArray(queue) && queue.length > 0) || Boolean(autoplayEnabled);
+    if (crossfadeEnabled && hasNext && dur > 12 && dur - cur <= 2.5 && dur - cur >= 0) {
+      const remRatio = Math.max(0, Math.min(1, (dur - cur) / 2.5));
+      _crossfadeGain = Math.max(0.05, Math.sin(remRatio * Math.PI * 0.5));
+      _pendingCrossfadeIn = true;
+      applyAudioMix();
+    } else if (_crossfadeGain < 0.99 && !_crossfadeFadeInRaf) {
+      _crossfadeGain = 1.0;
+      applyAudioMix();
+    }
+  }
   if (!_isSoloOriginalMode()) _updateSeekUI();
 });
 
@@ -3894,6 +4095,67 @@ async function exportCurrentVideo() {
   }
 }
 
+let _adminLyricsCandidates = [];
+
+async function fetchLyricsCandidatesAdmin() {
+  if (!currentSong || cloudModeActive) return;
+  const title = (document.getElementById("refetch-title")?.value || currentSong.title || "").trim();
+  const artist = (document.getElementById("refetch-artist")?.value || currentSong.artist || "").trim();
+  const btn = document.getElementById("btn-lyrics-candidates");
+  const bar = document.getElementById("lyrics-candidates-bar");
+  const stEl = document.getElementById("refetch-status");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang quét các nguồn..."; }
+  if (bar) {
+    bar.style.display = "flex";
+    bar.innerHTML = `<div style="font-size:12px;color:var(--muted);">⏳ Đang tìm song song trên Unison, LyricsPlus, BetterLyrics, NetEase, BiniLyrics, LRCLIB, lrc.red, YouTube Music...</div>`;
+  }
+  try {
+    const res = await fetch(`/api/lyrics/${encodeURIComponent(currentSong.video_id)}/candidates`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, artist }),
+    });
+    const data = window.safeJson ? await window.safeJson(res) : await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không tìm được ứng viên lời.");
+    _adminLyricsCandidates = Array.isArray(data.candidates) ? data.candidates : [];
+    if (!_adminLyricsCandidates.length) {
+      if (bar) bar.innerHTML = `<div style="font-size:12px;color:#fda4af;">Không tìm thấy nguồn lời nào khớp cho "${escapeHtml(title)}".</div>`;
+      return;
+    }
+    if (bar) {
+      bar.innerHTML = `
+        <div style="font-size:11.5px;font-weight:700;color:rgba(255,255,255,0.8);">📚 Chọn nguồn lời (${_adminLyricsCandidates.length} kết quả — bấm để nạp vào khung chỉnh sửa hoặc chạy ✨ AI Căn lời):</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${_adminLyricsCandidates.map((c, i) => `
+            <button type="button" class="st-pill-btn ${c.is_word ? "active" : ""}" style="padding:5px 10px;font-size:12px;" onclick="selectLyricsCandidate(${i})" title="${escapeHtml(c.preview || "")}">
+              ${c.is_word ? "✨" : "📝"} ${escapeHtml(c.source)} (${c.is_word ? "Word" : "Line"} • ${c.line_count} câu)
+            </button>
+          `).join("")}
+        </div>
+        <div id="lyrics-candidate-preview" style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+      `;
+    }
+    if (stEl) {
+      stEl.style.display = "block";
+      stEl.textContent = `✅ Đã tìm thấy ${_adminLyricsCandidates.length} nguồn lời — bấm chọn nguồn bên dưới rồi nhấn Lưu hoặc ✨ Tự đồng bộ từng chữ (AI).`;
+    }
+  } catch (err) {
+    if (bar) bar.innerHTML = `<div style="font-size:12px;color:#fda4af;">⚠️ ${escapeHtml(err.message || String(err))}</div>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📚 So sánh nhiều nguồn"; }
+  }
+}
+
+function selectLyricsCandidate(idx) {
+  const c = _adminLyricsCandidates[idx];
+  if (!c) return;
+  const ta = document.getElementById("lyrics-textarea");
+  if (ta) ta.value = c.content || "";
+  const prev = document.getElementById("lyrics-candidate-preview");
+  if (prev) prev.textContent = `Đang nạp [${c.source} • ${c.is_word ? "Word-by-Word" : "Line-by-Line"}]: ${c.preview || ""}`;
+  showToast(`✅ Đã nạp lời từ ${c.source} (${c.is_word ? "Word" : "Line"}) — bấm Lưu hoặc ✨ AI Căn lời`);
+}
+
 async function refetchLyricsOnline(force = false) {
   if (!currentSong) return;
   const btn = document.getElementById("btn-refetch");
@@ -4606,6 +4868,17 @@ document.addEventListener("keydown", (e) => {
         toggleReviewMode();
       }
       break;
+    case "1":
+    case "2":
+    case "3": {
+      const revBar = document.getElementById("review-confirm-bar");
+      const revBarOpen = revBar && revBar.style.display !== "none";
+      if (!cloudModeActive && (revBarOpen || reviewModeActive) && currentSong) {
+        e.preventDefault();
+        reviewJumpTo(e.key === "1" ? "first" : e.key === "2" ? "chorus" : "late");
+      }
+      break;
+    }
     case "d":
     case "D": {
       const revBar = document.getElementById("review-confirm-bar");
@@ -4964,6 +5237,7 @@ function applyCloudModeUI(authInfo) {
     "sep-client-ai-box",
     "wizard-client-ai-row",
     "btn-auto-align",
+    "btn-lyrics-candidates",
     "btn-batch-run-kaggle",
     "btn-shop-badge",
     "btn-review-quick",
@@ -8125,12 +8399,44 @@ function openReviewConfirmForCurrent() {
   openReviewConfirmForSong(currentSong, false);
 }
 
+let _reviewSavedVocalLevel = null;
+
+function reviewJumpTo(point = "first") {
+  if (!currentSong) return;
+  const dur = Number(audio.duration || currentSong.duration || 0);
+  let targetSec = 0;
+  if (point === "first") {
+    const firstMs = Array.isArray(parsedVocalTimeline) && parsedVocalTimeline.length
+      ? Number(parsedVocalTimeline[0].startMs || 0)
+      : 0;
+    targetSec = firstMs > 1200 ? Math.max(0, firstMs / 1000 - 1.2) : (dur > 0 ? dur * 0.12 : 10);
+  } else if (point === "chorus") {
+    targetSec = dur > 0 ? dur * 0.40 : 60;
+  } else if (point === "late") {
+    targetSec = dur > 0 ? dur * 0.75 : 120;
+  }
+  if (dur > 2) targetSec = Math.max(0, Math.min(dur - 2, targetSec));
+  try {
+    audio.currentTime = targetSec;
+    if (vocalAudio && vocalAudio.getAttribute("src") && vocalAudio.readyState >= 1) {
+      vocalAudio.currentTime = targetSec;
+    }
+    if (audio.paused) audio.play().catch(() => {});
+    window._wakeLyricLoop?.();
+  } catch (_) {}
+}
+
 function openReviewConfirmForSong(song, afterEnded = false) {
   if (cloudModeActive || !song) return;
   _reviewConfirmSong = song;
   _reviewAfterEnded = Boolean(afterEnded);
   const bar = document.getElementById("review-confirm-bar");
   if (!bar) return;
+  // Tự bật giọng gốc 25% để nghe đối chiếu beat & lời ngay (lưu lại mức cũ để khôi phục khi đóng)
+  if (_reviewSavedVocalLevel === null && vocalLevel < 0.05 && (song.vocals_url || song.original_url)) {
+    _reviewSavedVocalLevel = vocalLevel;
+    setVocalLevel(0.25, false);
+  }
   const libItem = libraryCache.find(s => s.video_id === song.video_id);
   const isApp = song.approved === true || (libItem && libItem.approved === true);
   bar.style.display = "flex";
@@ -8142,6 +8448,11 @@ function openReviewConfirmForSong(song, afterEnded = false) {
     <div class="review-confirm-sub">
       <strong>${escapeHtml(song.title || song.video_id)}</strong> — ${escapeHtml(song.artist || "YouTube")}<br/>
       Beat & lời chạy chữ của bài này đã hoàn thiện chưa? ${isApp ? "(Đang gắn: Đã duyệt)" : "(Đang gắn: 🆕 Chưa duyệt)"}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('first')" title="Phím tắt: 1">⚡ Câu đầu (1)</button>
+      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('chorus')" title="Phím tắt: 2">🎯 Điệp khúc (2)</button>
+      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('late')" title="Phím tắt: 3">🏁 Cuối bài (3)</button>
     </div>
     <div id="menu-ctrl-offset-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);font-size:12.5px;">
       <span>⏱ Đồng bộ lời (Offset)</span>
@@ -8174,6 +8485,11 @@ function openReviewConfirmForSong(song, afterEnded = false) {
 function closeReviewConfirmBar() {
   _reviewConfirmSong = null;
   _reviewAfterEnded = false;
+  if (_reviewSavedVocalLevel !== null) {
+    const restore = _reviewSavedVocalLevel;
+    _reviewSavedVocalLevel = null;
+    setVocalLevel(restore, false);
+  }
   const bar = document.getElementById("review-confirm-bar");
   if (bar) {
     bar.style.display = "none";
