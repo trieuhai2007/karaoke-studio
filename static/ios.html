@@ -8,8 +8,12 @@
   <meta name="apple-mobile-web-app-title" content="Karaoke Music" />
   <meta name="theme-color" content="#0d0d14" />
   <title>Karaoke Music</title>
-  <link rel="apple-touch-icon" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/ios.css?v=20261226b" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=20261226a" />
+  <link rel="apple-touch-icon" sizes="152x152" href="/static/music-icon-152.png?v=20261226a" />
+  <link rel="apple-touch-icon" sizes="120x120" href="/static/music-icon-120.png?v=20261226a" />
+  <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-precomposed.png?v=20261226a" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/static/music-icon-512.png?v=20261226a" />
+  <link rel="stylesheet" href="/static/ios.css?v=20261226c" />
 </head>
 <body>
   <div id="bg-tint"></div>
@@ -102,7 +106,8 @@
         <button type="button" id="btn-search-clear" class="search-clear" onclick="iosClearSearch()" style="display:none;">×</button>
       </div>
       <div id="cat-chips" class="chip-scroll">
-        <button type="button" class="chip active" data-cat="all" onclick="iosSetCat('all')">Tất cả</button>
+        <button type="button" class="chip" data-cat="playable" id="chip-playable" onclick="iosSetCat('playable')" style="display:none;">✅ Sẵn sàng</button>
+        <button type="button" class="chip active" data-cat="all" id="chip-all" onclick="iosSetCat('all')">Tất cả</button>
         <button type="button" class="chip" data-cat="fav" onclick="iosSetCat('fav')">❤️ Yêu thích</button>
         <button type="button" class="chip" data-cat="vi" onclick="iosSetCat('vi')">🇻🇳 V-Pop</button>
         <button type="button" class="chip" data-cat="en" onclick="iosSetCat('en')">🇺🇸 US-UK</button>
@@ -145,6 +150,6 @@
 
   <div id="toast" class="toast"></div>
   <audio id="ios-audio" preload="auto" playsinline="playsinline"></audio>
-  <script src="/static/ios.js?v=20261226c"></script>
+  <script src="/static/ios.js?v=20261226d"></script>
 </body>
 </html>

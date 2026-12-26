@@ -33,6 +33,8 @@
 
   var historyIds = [];
   var favMap = {};
+  var availableMap = null;
+  var availableCount = 0;
   var toastTimer = null;
 
   try {
@@ -428,13 +430,19 @@
     return "en";
   }
 
+  function isPlayable(vid) {
+    if (!availableMap) return true;
+    return Boolean(vid && availableMap[vid]);
+  }
+
   function applyFilter() {
     var qNorm = normText(searchQuery);
     var out = [];
     for (var i = 0; i < library.length; i++) {
       var s = library[i];
+      if (currentCat === "playable" && !isPlayable(s.video_id)) continue;
       if (currentCat === "fav" && !isFav(s.video_id)) continue;
-      if (currentCat !== "all" && currentCat !== "fav") {
+      if (currentCat !== "all" && currentCat !== "fav" && currentCat !== "playable") {
         if (s._lang !== currentCat) continue;
       }
       if (qNorm && s._search.indexOf(qNorm) === -1) continue;
@@ -466,8 +474,9 @@
       var thumb = s.thumbnail || ("/api/thumb/" + encodeURIComponent(vid));
       var playing = currentSong && currentSong.video_id === vid;
       var fav = isFav(vid);
+      var ready = isPlayable(vid);
       html.push(
-        "<div class=\"song-row" + (playing ? " playing" : "") + "\" onclick=\"iosPlayById('" + escapeHtml(vid) + "')\">" +
+        "<div class=\"song-row" + (playing ? " playing" : "") + (ready ? "" : " pending") + "\" onclick=\"iosPlayById('" + escapeHtml(vid) + "')\">" +
           "<img class=\"sr-thumb\" src=\"" + escapeHtml(thumb) + "\" alt=\"\" />" +
           "<div class=\"sr-text\">" +
             "<div class=\"sr-title\">" + escapeHtml(s.title || vid) + "</div>" +
@@ -525,9 +534,16 @@
     var pool = [];
     for (var j = 0; j < library.length; j++) {
       var s = library[j];
+      if (availableMap && !availableMap[s.video_id]) continue;
       if (currentSong && s.video_id === currentSong.video_id) continue;
       if (historyIds.length > 0 && historyIds.indexOf(s.video_id) !== -1 && library.length > 25) continue;
       pool.push(s);
+    }
+    if (!pool.length) {
+      for (var pIdx = 0; pIdx < library.length; pIdx++) {
+        if (availableMap && !availableMap[library[pIdx].video_id]) continue;
+        pool.push(library[pIdx]);
+      }
     }
     if (!pool.length) pool = library;
     // Sample up to 160 songs for speed on iPhone 6 A8 CPU
@@ -862,6 +878,26 @@
 
   /* ---- Init ---- */
   syncTopPills();
+  httpGetJson("/api/music/available", function (avErr, avRes) {
+    if (!avErr && avRes && avRes.ids && avRes.ids.length) {
+      var map = {};
+      for (var i = 0; i < avRes.ids.length; i++) {
+        map[avRes.ids[i]] = 1;
+      }
+      availableMap = map;
+      availableCount = avRes.ids.length;
+      var pChip = document.getElementById("chip-playable");
+      if (pChip) {
+        pChip.style.display = "inline-block";
+        pChip.textContent = "✅ Sẵn sàng (" + availableCount + ")";
+      }
+      if (currentCat === "all") {
+        window.iosSetCat("playable");
+        return;
+      }
+      if (library.length) applyFilter();
+    }
+  });
   httpGetJson("/api/library", function (err, res) {
     var sumEl = document.getElementById("lib-summary");
     if (err || !res) {

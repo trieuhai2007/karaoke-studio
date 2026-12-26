@@ -707,6 +707,62 @@ export default {
       return jsonResponse({ detail: "Method not allowed" }, 405, cors);
     }
 
+    // 1d) GET /api/music/available — List video_ids with original.mp3 on Zunni Music HF dataset (Edge-cached 5m)
+    if (path === "/api/music/available") {
+      if (!hasMusicHfConfigured(env)) {
+        return jsonResponse({ ids: [], total: 0, configured: false }, 200, cors);
+      }
+      const cacheKey = new Request(`${url.origin}/__cache/music_available_v1`, { method: "GET" });
+      if (edgeCache && url.searchParams.get("refresh") !== "1") {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) {
+          const hitHdrs = new Headers(hit.headers);
+          for (const [k, v] of Object.entries(cors)) hitHdrs.set(k, v);
+          return new Response(hit.body, { status: hit.status, headers: hitHdrs });
+        }
+      }
+      try {
+        const token = String(env.MUSIC_HF_TOKEN || "").trim();
+        const repo = String(env.MUSIC_HF_DATASET_REPO || "").trim();
+        const rev = String(env.HF_REVISION || "main").trim();
+        const ids = [];
+        let nextUrl = `https://huggingface.co/api/datasets/${repo}/tree/${encodeURIComponent(rev)}/songs_cache?recursive=true&limit=1000`;
+        let pages = 0;
+        while (nextUrl && pages < 12) {
+          pages += 1;
+          const resp = await fetch(nextUrl, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!resp.ok) break;
+          const rows = await resp.json();
+          if (Array.isArray(rows)) {
+            for (const item of rows) {
+              const p = String(item && item.path || "");
+              const m = /^songs_cache\/([^/]+)\/original\.mp3$/.exec(p);
+              if (m && m[1]) ids.push(m[1]);
+            }
+          }
+          const linkHdr = resp.headers.get("Link") || resp.headers.get("link") || "";
+          const lm = /<([^>]+)>;\s*rel="next"/i.exec(linkHdr);
+          nextUrl = lm ? lm[1] : "";
+        }
+        const unique = Array.from(new Set(ids)).sort();
+        const out = jsonResponse(
+          { ids: unique, total: unique.length, configured: true },
+          200,
+          { "Cache-Control": "public, max-age=300, s-maxage=300", ...cors }
+        );
+        if (edgeCache) {
+          const clone = out.clone();
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(edgeCache.put(cacheKey, clone));
+          else await edgeCache.put(cacheKey, clone);
+        }
+        return out;
+      } catch (err) {
+        return jsonResponse({ ids: [], total: 0, error: String(err.message || err) }, 502, cors);
+      }
+    }
+
     // 1d) GET /api/songs/{vid}/pitch — Proxy pitch.json from dataset with Edge cache (for live vocal scoring)
     const pitchMatch = /^\/api\/songs\/([^/]+)\/pitch$/.exec(path);
     if (pitchMatch) {
