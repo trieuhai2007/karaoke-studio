@@ -1,0 +1,74 @@
+name: Build iOS 12 Unsigned IPA (Zunni Music)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/build-ios-ipa.yml"
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode compatible with iOS 12.0 deployment target
+        run: |
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode*.app || true
+          PICKED=""
+          for ver in 16.2 16.1 16.0 15.4 15.3 15.2 15.1 15.0; do
+            if [ -d "/Applications/Xcode_${ver}.app" ]; then
+              PICKED="/Applications/Xcode_${ver}.app"
+              break
+            fi
+          done
+          if [ -z "$PICKED" ]; then
+            PICKED=$(ls -d /Applications/Xcode_16*.app /Applications/Xcode_15*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$PICKED" ]; then
+            PICKED="/Applications/Xcode.app"
+          fi
+          echo "Using: $PICKED"
+          sudo xcode-select -s "$PICKED/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Build unsigned arm64 Release (.app)
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project ZunniMusic.xcodeproj \
+            -scheme ZunniMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            IPHONEOS_DEPLOYMENT_TARGET=12.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/build" \
+            build
+
+      - name: Package unsigned IPA
+        working-directory: ios-app
+        run: |
+          rm -rf ipa_stage ZunniMusic-iOS12-unsigned.ipa
+          mkdir -p ipa_stage/Payload
+          cp -R build/ZunniMusic.app ipa_stage/Payload/
+          cd ipa_stage && zip -r ../ZunniMusic-iOS12-unsigned.ipa Payload
+          ls -lh ../ZunniMusic-iOS12-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZunniMusic-iOS12-unsigned-ipa
+          path: ios-app/ZunniMusic-iOS12-unsigned.ipa
+          retention-days: 30

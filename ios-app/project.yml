@@ -1,0 +1,28 @@
+name: ZunniMusic
+options:
+  bundleIdPrefix: org.karaokestudio
+  deploymentTarget:
+    iOS: "12.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "12.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGN_IDENTITY: ""
+targets:
+  ZunniMusic:
+    type: application
+    platform: iOS
+    deploymentTarget: "12.0"
+    sources:
+      - path: ZunniMusic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.karaokestudio.zunnimusic
+        PRODUCT_NAME: ZunniMusic
+        INFOPLIST_FILE: ZunniMusic/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
