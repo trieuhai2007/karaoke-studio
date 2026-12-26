@@ -178,18 +178,119 @@ enum TabIcons {
     static func settings() -> UIImage {
         return draw { ctx in
             ctx.setStrokeColor(UIColor.black.cgColor)
-            ctx.setLineWidth(1.8)
-            ctx.strokeEllipse(in: CGRect(x: 8.5, y: 8.5, width: 7, height: 7))
-            ctx.strokeEllipse(in: CGRect(x: 4.5, y: 4.5, width: 15, height: 15))
-            for i in 0..<4 {
-                let angle = CGFloat(i) * (.pi / 2)
-                let x1 = 12 + cos(angle) * 7.5
-                let y1 = 12 + sin(angle) * 7.5
-                let x2 = 12 + cos(angle) * 10
-                let y2 = 12 + sin(angle) * 10
+            ctx.setLineWidth(1.7)
+            ctx.strokeEllipse(in: CGRect(x: 9, y: 9, width: 6, height: 6))
+            ctx.strokeEllipse(in: CGRect(x: 5.5, y: 5.5, width: 13, height: 13))
+            for i in 0..<8 {
+                let angle = CGFloat(i) * (.pi / 4)
+                let x1 = 12 + cos(angle) * 6.8
+                let y1 = 12 + sin(angle) * 6.8
+                let x2 = 12 + cos(angle) * 9.8
+                let y2 = 12 + sin(angle) * 9.8
                 ctx.move(to: CGPoint(x: x1, y: y1))
                 ctx.addLine(to: CGPoint(x: x2, y: y2))
             }
+            ctx.strokePath()
+        }
+    }
+}
+
+enum PlayerIcons {
+    private static func draw(size: CGSize = CGSize(width: 28, height: 28), _ block: (CGContext) -> Void) -> UIImage {
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        if let ctx = UIGraphicsGetCurrentContext() {
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            block(ctx)
+        }
+        let img = UIGraphicsGetImageFromCurrentImageContext() ?? UIImage()
+        UIGraphicsEndImageContext()
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    static func play() -> UIImage {
+        return draw(size: CGSize(width: 26, height: 26)) { ctx in
+            ctx.setFillColor(UIColor.black.cgColor)
+            ctx.move(to: CGPoint(x: 7, y: 4.5))
+            ctx.addLine(to: CGPoint(x: 21.5, y: 13))
+            ctx.addLine(to: CGPoint(x: 7, y: 21.5))
+            ctx.closePath()
+            ctx.fillPath()
+        }
+    }
+
+    static func pause() -> UIImage {
+        return draw(size: CGSize(width: 26, height: 26)) { ctx in
+            ctx.setFillColor(UIColor.black.cgColor)
+            let left = UIBezierPath(roundedRect: CGRect(x: 6.5, y: 5, width: 4.8, height: 16), cornerRadius: 1.5)
+            let right = UIBezierPath(roundedRect: CGRect(x: 14.7, y: 5, width: 4.8, height: 16), cornerRadius: 1.5)
+            left.fill()
+            right.fill()
+        }
+    }
+
+    static func prev() -> UIImage {
+        return draw { ctx in
+            ctx.setFillColor(UIColor.black.cgColor)
+            UIBezierPath(roundedRect: CGRect(x: 5, y: 6.5, width: 2.8, height: 15), cornerRadius: 1.2).fill()
+            ctx.move(to: CGPoint(x: 22, y: 6.5))
+            ctx.addLine(to: CGPoint(x: 9.5, y: 14))
+            ctx.addLine(to: CGPoint(x: 22, y: 21.5))
+            ctx.closePath()
+            ctx.fillPath()
+        }
+    }
+
+    static func next() -> UIImage {
+        return draw { ctx in
+            ctx.setFillColor(UIColor.black.cgColor)
+            UIBezierPath(roundedRect: CGRect(x: 20.2, y: 6.5, width: 2.8, height: 15), cornerRadius: 1.2).fill()
+            ctx.move(to: CGPoint(x: 6, y: 6.5))
+            ctx.addLine(to: CGPoint(x: 18.5, y: 14))
+            ctx.addLine(to: CGPoint(x: 6, y: 21.5))
+            ctx.closePath()
+            ctx.fillPath()
+        }
+    }
+
+    static func shuffle() -> UIImage {
+        return draw(size: CGSize(width: 22, height: 22)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.9)
+            ctx.move(to: CGPoint(x: 3, y: 7))
+            ctx.addLine(to: CGPoint(x: 7, y: 7))
+            ctx.addLine(to: CGPoint(x: 14, y: 15))
+            ctx.addLine(to: CGPoint(x: 19, y: 15))
+            ctx.move(to: CGPoint(x: 3, y: 15))
+            ctx.addLine(to: CGPoint(x: 7, y: 15))
+            ctx.addLine(to: CGPoint(x: 14, y: 7))
+            ctx.addLine(to: CGPoint(x: 19, y: 7))
+            ctx.move(to: CGPoint(x: 16.5, y: 4.5))
+            ctx.addLine(to: CGPoint(x: 19, y: 7))
+            ctx.addLine(to: CGPoint(x: 16.5, y: 9.5))
+            ctx.move(to: CGPoint(x: 16.5, y: 12.5))
+            ctx.addLine(to: CGPoint(x: 19, y: 15))
+            ctx.addLine(to: CGPoint(x: 16.5, y: 17.5))
+            ctx.strokePath()
+        }
+    }
+
+    static func repeatIcon() -> UIImage {
+        return draw(size: CGSize(width: 22, height: 22)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.9)
+            ctx.move(to: CGPoint(x: 4, y: 11))
+            ctx.addLine(to: CGPoint(x: 4, y: 8))
+            ctx.addLine(to: CGPoint(x: 18, y: 8))
+            ctx.move(to: CGPoint(x: 15.5, y: 5.5))
+            ctx.addLine(to: CGPoint(x: 18, y: 8))
+            ctx.addLine(to: CGPoint(x: 15.5, y: 10.5))
+            ctx.move(to: CGPoint(x: 18, y: 11))
+            ctx.addLine(to: CGPoint(x: 18, y: 14))
+            ctx.addLine(to: CGPoint(x: 4, y: 14))
+            ctx.move(to: CGPoint(x: 6.5, y: 11.5))
+            ctx.addLine(to: CGPoint(x: 4, y: 14))
+            ctx.addLine(to: CGPoint(x: 6.5, y: 16.5))
             ctx.strokePath()
         }
     }

@@ -602,6 +602,70 @@ final class MusicPlayerService {
         }
     }
 
+    func fetchThumbnail(videoId: String, completion: @escaping (UIImage?) -> Void) {
+        let key = videoId as NSString
+        if let cached = artworkCache.object(forKey: key) {
+            completion(cached)
+            return
+        }
+        guard let url = URL(string: baseURL + "/api/thumb/" + videoId) else {
+            completion(nil)
+            return
+        }
+        session.dataTask(with: url) { [weak self] data, _, _ in
+            guard let data = data, let img = UIImage(data: data) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            self?.artworkCache.setObject(img, forKey: key)
+            DispatchQueue.main.async { completion(img) }
+        }.resume()
+    }
+
+    func recommendedSongs(limit: Int = 12) -> [SongSummary] {
+        let playablePool = availableIds.isEmpty ? library : library.filter { availableIds.contains($0.video_id) }
+        guard !playablePool.isEmpty else { return [] }
+
+        let curId = currentSong?.video_id
+        var candidates = playablePool.filter { $0.video_id != curId }
+        if candidates.isEmpty { candidates = playablePool }
+
+        let curArtist = TextNorm.normalize(currentSong?.displayArtist ?? "")
+        let curLang = currentSong?.category?.lowercased() ?? ""
+        let cache = CacheManager.shared
+
+        let scored = candidates.map { s -> (SongSummary, Double) in
+            var score = Double.random(in: 0...2.2)
+            if !curArtist.isEmpty && TextNorm.normalize(s.displayArtist) == curArtist {
+                score += 4.5
+            }
+            if isFavorite(s.video_id) { score += 1.6 }
+            if cache.isCached(videoId: s.video_id) { score += 1.0 }
+            if historyIds.contains(s.video_id) { score -= 2.5 }
+
+            switch currentMood {
+            case .auto:
+                if !curLang.isEmpty && s.langCode == curLang { score += 2.2 }
+            case .vi:
+                score += (s.langCode == "vi") ? 7.5 : -2.0
+            case .intl:
+                score += (s.langCode != "vi") ? 7.5 : -2.0
+            default:
+                let hay = s.normalizedSearch
+                for kw in currentMood.keywords {
+                    if hay.contains(kw) { score += 4.0 }
+                }
+                if !curLang.isEmpty && s.langCode == curLang { score += 1.0 }
+            }
+            return (s, score)
+        }
+
+        return scored
+            .sorted { $0.1 > $1.1 }
+            .prefix(limit)
+            .map { $0.0 }
+    }
+
     private func pickNextSong() -> SongSummary? {
         let playablePool = availableIds.isEmpty ? library : library.filter { availableIds.contains($0.video_id) }
         guard !playablePool.isEmpty else { return nil }

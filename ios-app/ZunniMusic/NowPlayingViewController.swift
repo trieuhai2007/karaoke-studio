@@ -30,6 +30,10 @@ final class NowPlayingViewController: UIViewController {
     private let autoplayToggle = UIButton(type: .system)
     private let moodScroll = UIScrollView()
     private var moodButtons: [MoodPreset: UIButton] = [:]
+    private let recHeader = UILabel()
+    private let recScroll = UIScrollView()
+    private let recStack = UIStackView()
+    private var lastRecKey = ""
     private let statusLabel = UILabel()
     private var isDraggingSlider = false
 
@@ -186,36 +190,36 @@ final class NowPlayingViewController: UIViewController {
         timeRow.axis = .horizontal
         timeRow.distribution = .equalSpacing
 
-        shuffleButton.setTitle("⇄", for: .normal)
-        shuffleButton.titleLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        shuffleButton.setImage(PlayerIcons.shuffle(), for: .normal)
+        shuffleButton.setTitle(nil, for: .normal)
         shuffleButton.addTarget(self, action: #selector(onToggleShuffle), for: .touchUpInside)
         shuffleButton.enableSpringTap()
 
-        prevButton.setTitle("⏮", for: .normal)
-        prevButton.titleLabel?.font = UIFont.systemFont(ofSize: 28)
+        prevButton.setImage(PlayerIcons.prev(), for: .normal)
+        prevButton.setTitle(nil, for: .normal)
         prevButton.addTarget(self, action: #selector(onPrev), for: .touchUpInside)
         prevButton.enableSpringTap()
 
-        playButton.setTitle("▶", for: .normal)
-        playButton.titleLabel?.font = UIFont.systemFont(ofSize: 28, weight: .bold)
-        playButton.setTitleColor(.white, for: .normal)
-        playButton.layer.cornerRadius = 33
+        playButton.setImage(PlayerIcons.play(), for: .normal)
+        playButton.setTitle(nil, for: .normal)
+        playButton.tintColor = .white
+        playButton.layer.cornerRadius = 29
         playButton.layer.shadowColor = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0).cgColor
         playButton.layer.shadowOpacity = 0.45
-        playButton.layer.shadowOffset = CGSize(width: 0, height: 6)
-        playButton.layer.shadowRadius = 12
-        playButton.widthAnchor.constraint(equalToConstant: 66).isActive = true
-        playButton.heightAnchor.constraint(equalToConstant: 66).isActive = true
+        playButton.layer.shadowOffset = CGSize(width: 0, height: 5)
+        playButton.layer.shadowRadius = 11
+        playButton.widthAnchor.constraint(equalToConstant: 58).isActive = true
+        playButton.heightAnchor.constraint(equalToConstant: 58).isActive = true
         playButton.addTarget(self, action: #selector(onPlayPause), for: .touchUpInside)
         playButton.enableSpringTap()
 
-        nextButton.setTitle("⏭", for: .normal)
-        nextButton.titleLabel?.font = UIFont.systemFont(ofSize: 28)
+        nextButton.setImage(PlayerIcons.next(), for: .normal)
+        nextButton.setTitle(nil, for: .normal)
         nextButton.addTarget(self, action: #selector(onNext), for: .touchUpInside)
         nextButton.enableSpringTap()
 
-        repeatButton.setTitle("↻", for: .normal)
-        repeatButton.titleLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        repeatButton.setImage(PlayerIcons.repeatIcon(), for: .normal)
+        repeatButton.setTitle(nil, for: .normal)
         repeatButton.addTarget(self, action: #selector(onCycleRepeat), for: .touchUpInside)
         repeatButton.enableSpringTap()
 
@@ -261,28 +265,40 @@ final class NowPlayingViewController: UIViewController {
             moodStack.addArrangedSubview(b)
         }
 
+        recHeader.text = "Gợi ý cho bạn"
+        recHeader.font = UIFont.systemFont(ofSize: 15, weight: .bold)
+
+        recScroll.showsHorizontalScrollIndicator = false
+        recScroll.translatesAutoresizingMaskIntoConstraints = false
+        recStack.axis = .horizontal
+        recStack.spacing = 10
+        recStack.translatesAutoresizingMaskIntoConstraints = false
+        recScroll.addSubview(recStack)
+
         statusLabel.font = UIFont.systemFont(ofSize: 11.5)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 2
 
         let mainStack = UIStackView(arrangedSubviews: [
-            topBar, artContainer, metaRow, lyricCard, seekSlider, timeRow, controlsRow, moodHeadRow, moodScroll, statusLabel
+            topBar, artContainer, metaRow, lyricCard, seekSlider, timeRow, controlsRow, moodHeadRow, moodScroll, statusLabel, recHeader, recScroll
         ])
         mainStack.axis = .vertical
-        mainStack.spacing = 12
-        mainStack.setCustomSpacing(4, after: seekSlider)
-        mainStack.setCustomSpacing(6, after: moodHeadRow)
+        mainStack.spacing = 8
+        mainStack.setCustomSpacing(2, after: seekSlider)
+        mainStack.setCustomSpacing(5, after: moodHeadRow)
+        mainStack.setCustomSpacing(14, after: statusLabel)
+        mainStack.setCustomSpacing(8, after: recHeader)
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(mainStack)
 
         let screenH = UIScreen.main.bounds.height
-        let artSize: CGFloat = screenH <= 580 ? 172 : (screenH <= 680 ? 216 : 254)
+        let artSize: CGFloat = screenH <= 580 ? 136 : (screenH <= 680 ? 168 : 228)
 
         NSLayoutConstraint.activate([
-            mainStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            mainStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
             mainStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
             mainStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
-            mainStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
+            mainStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -20),
 
             artContainer.heightAnchor.constraint(equalToConstant: artSize),
             artworkImageView.widthAnchor.constraint(equalToConstant: artSize),
@@ -290,16 +306,22 @@ final class NowPlayingViewController: UIViewController {
             artworkImageView.centerXAnchor.constraint(equalTo: artContainer.centerXAnchor),
             artworkImageView.centerYAnchor.constraint(equalTo: artContainer.centerYAnchor),
 
-            lyrStack.topAnchor.constraint(equalTo: lyricCard.topAnchor, constant: 9),
-            lyrStack.bottomAnchor.constraint(equalTo: lyricCard.bottomAnchor, constant: -9),
+            lyrStack.topAnchor.constraint(equalTo: lyricCard.topAnchor, constant: 7),
+            lyrStack.bottomAnchor.constraint(equalTo: lyricCard.bottomAnchor, constant: -7),
             lyrStack.leadingAnchor.constraint(equalTo: lyricCard.leadingAnchor, constant: 10),
             lyrStack.trailingAnchor.constraint(equalTo: lyricCard.trailingAnchor, constant: -10),
 
-            moodScroll.heightAnchor.constraint(equalToConstant: 34),
+            moodScroll.heightAnchor.constraint(equalToConstant: 32),
             moodStack.topAnchor.constraint(equalTo: moodScroll.topAnchor),
             moodStack.bottomAnchor.constraint(equalTo: moodScroll.bottomAnchor),
             moodStack.leadingAnchor.constraint(equalTo: moodScroll.leadingAnchor),
-            moodStack.trailingAnchor.constraint(equalTo: moodScroll.trailingAnchor)
+            moodStack.trailingAnchor.constraint(equalTo: moodScroll.trailingAnchor),
+
+            recScroll.heightAnchor.constraint(equalToConstant: 156),
+            recStack.topAnchor.constraint(equalTo: recScroll.topAnchor),
+            recStack.bottomAnchor.constraint(equalTo: recScroll.bottomAnchor),
+            recStack.leadingAnchor.constraint(equalTo: recScroll.leadingAnchor),
+            recStack.trailingAnchor.constraint(equalTo: recScroll.trailingAnchor)
         ])
     }
 
@@ -330,15 +352,18 @@ final class NowPlayingViewController: UIViewController {
         seekSlider.maximumTrackTintColor = p.isDark ? UIColor(white: 1.0, alpha: 0.22) : UIColor(white: 0.0, alpha: 0.15)
         curTimeLabel.textColor = p.subText
         durTimeLabel.textColor = p.subText
-        prevButton.setTitleColor(p.text, for: .normal)
-        nextButton.setTitleColor(p.text, for: .normal)
+        prevButton.tintColor = p.text
+        nextButton.tintColor = p.text
         playButton.backgroundColor = p.accent
         moodHeader.textColor = p.subText
+        recHeader.textColor = p.text
         statusLabel.textColor = p.subText
         setNeedsStatusBarAppearanceUpdate()
         updateAmbientGradient(animated: true)
         syncModeButtons()
         syncFav()
+        lastRecKey = ""
+        refreshRecommendations()
     }
 
     private func animateArtworkScale(playing: Bool) {
@@ -357,7 +382,7 @@ final class NowPlayingViewController: UIViewController {
             titleLabel.text = "Chưa chọn bài"
             artistLabel.text = "Mở tab Thư viện để chọn nhạc"
         }
-        playButton.setTitle(svc.isPlaying ? "❚❚" : "▶", for: .normal)
+        playButton.setImage(svc.isPlaying ? PlayerIcons.pause() : PlayerIcons.play(), for: .normal)
         animateArtworkScale(playing: svc.isPlaying)
 
         let sleep = svc.sleepTimerLabel()
@@ -370,6 +395,7 @@ final class NowPlayingViewController: UIViewController {
         syncFav()
         syncStatus()
         syncModeButtons()
+        refreshRecommendations()
     }
 
     @objc private func syncArtwork() {
@@ -424,9 +450,12 @@ final class NowPlayingViewController: UIViewController {
         autoplayToggle.layer.borderColor = (svc.autoplayEnabled ? UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 0.65) : p.border).cgColor
         autoplayToggle.setTitleColor(svc.autoplayEnabled ? (p.isDark ? UIColor(red: 0.52, green: 0.94, blue: 0.67, alpha: 1.0) : UIColor(red: 0.08, green: 0.50, blue: 0.24, alpha: 1.0)) : p.subText, for: .normal)
 
-        shuffleButton.setTitleColor(svc.shuffleEnabled ? p.accent : p.subText, for: .normal)
-        repeatButton.setTitle(svc.repeatMode == .one ? "↻1" : "↻", for: .normal)
-        repeatButton.setTitleColor(svc.repeatMode == .off ? p.subText : p.accent, for: .normal)
+        shuffleButton.tintColor = svc.shuffleEnabled ? p.accent : p.subText
+        repeatButton.tintColor = svc.repeatMode == .off ? p.subText : p.accent
+        repeatButton.alpha = svc.repeatMode == .one ? 1.0 : 0.9
+        repeatButton.layer.borderWidth = svc.repeatMode == .one ? 1.0 : 0.0
+        repeatButton.layer.borderColor = p.accent.cgColor
+        repeatButton.layer.cornerRadius = 11
 
         for (mood, btn) in moodButtons {
             let active = (mood == svc.currentMood)
@@ -485,7 +514,93 @@ final class NowPlayingViewController: UIViewController {
         if sender.tag >= 0 && sender.tag < all.count {
             svc.currentMood = all[sender.tag]
             syncModeButtons()
+            lastRecKey = ""
+            refreshRecommendations()
         }
+    }
+
+    private func refreshRecommendations() {
+        let key = "\(svc.currentSong?.video_id ?? "none")|\(svc.currentMood.rawValue)|\(svc.availableIds.count)|\(svc.library.count)"
+        if key == lastRecKey { return }
+        lastRecKey = key
+
+        let songs = svc.recommendedSongs(limit: 12)
+        for v in recStack.arrangedSubviews {
+            recStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        recHeader.isHidden = songs.isEmpty
+        recScroll.isHidden = songs.isEmpty
+        let p = theme.palette
+        let cache = CacheManager.shared
+
+        for song in songs {
+            let card = UIButton(type: .custom)
+            card.translatesAutoresizingMaskIntoConstraints = false
+            card.backgroundColor = p.card
+            card.layer.cornerRadius = 12
+            card.clipsToBounds = true
+            card.accessibilityIdentifier = song.video_id
+            card.widthAnchor.constraint(equalToConstant: 112).isActive = true
+            card.heightAnchor.constraint(equalToConstant: 152).isActive = true
+            card.addTarget(self, action: #selector(onTapRecommendation(_:)), for: .touchUpInside)
+            card.enableSpringTap()
+
+            let imgView = UIImageView()
+            imgView.translatesAutoresizingMaskIntoConstraints = false
+            imgView.backgroundColor = p.isDark ? UIColor(white: 0.16, alpha: 1.0) : UIColor(white: 0.86, alpha: 1.0)
+            imgView.contentMode = .scaleAspectFill
+            imgView.clipsToBounds = true
+            imgView.layer.cornerRadius = 9
+            imgView.isUserInteractionEnabled = false
+
+            let tLbl = UILabel()
+            tLbl.translatesAutoresizingMaskIntoConstraints = false
+            tLbl.text = (cache.isCached(videoId: song.video_id) ? "● " : "") + song.displayTitle
+            tLbl.textColor = p.text
+            tLbl.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+            tLbl.numberOfLines = 1
+            tLbl.isUserInteractionEnabled = false
+
+            let aLbl = UILabel()
+            aLbl.translatesAutoresizingMaskIntoConstraints = false
+            aLbl.text = song.displayArtist
+            aLbl.textColor = p.subText
+            aLbl.font = UIFont.systemFont(ofSize: 10.5, weight: .regular)
+            aLbl.numberOfLines = 1
+            aLbl.isUserInteractionEnabled = false
+
+            card.addSubview(imgView)
+            card.addSubview(tLbl)
+            card.addSubview(aLbl)
+
+            NSLayoutConstraint.activate([
+                imgView.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
+                imgView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 6),
+                imgView.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -6),
+                imgView.heightAnchor.constraint(equalToConstant: 100),
+
+                tLbl.topAnchor.constraint(equalTo: imgView.bottomAnchor, constant: 6),
+                tLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 7),
+                tLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -7),
+
+                aLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 2),
+                aLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 7),
+                aLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -7)
+            ])
+
+            let vid = song.video_id
+            svc.fetchThumbnail(videoId: vid) { img in
+                imgView.image = img
+            }
+            recStack.addArrangedSubview(card)
+        }
+    }
+
+    @objc private func onTapRecommendation(_ sender: UIButton) {
+        guard let vid = sender.accessibilityIdentifier, !vid.isEmpty else { return }
+        svc.loadAndPlay(videoId: vid)
+        scrollView.setContentOffset(.zero, animated: true)
     }
 
     @objc private func onSeekDown() {
