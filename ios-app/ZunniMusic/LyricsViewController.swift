@@ -2,24 +2,22 @@ import UIKit
 
 final class LyricsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private let svc = MusicPlayerService.shared
+    private let theme = ThemeManager.shared
     private let titleLabel = UILabel()
     private let subLabel = UILabel()
     private let tableView = UITableView(frame: .zero, style: .plain)
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        return .lightContent
+        return theme.palette.isDark ? .lightContent : .default
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.09, alpha: 1.0)
 
         titleLabel.text = "Lời bài hát"
-        titleLabel.textColor = .white
         titleLabel.font = UIFont.systemFont(ofSize: 20, weight: .bold)
 
         subLabel.text = "Chưa chọn bài"
-        subLabel.textColor = UIColor(white: 1.0, alpha: 0.6)
         subLabel.font = UIFont.systemFont(ofSize: 13)
 
         let head = UIStackView(arrangedSubviews: [titleLabel, subLabel])
@@ -50,7 +48,18 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
 
         NotificationCenter.default.addObserver(self, selector: #selector(reloadSong), name: .zmSongChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(highlightActive), name: .zmLyricChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+        applyTheme()
         reloadSong()
+    }
+
+    @objc private func applyTheme() {
+        let p = theme.palette
+        view.backgroundColor = p.bg
+        titleLabel.textColor = p.text
+        subLabel.textColor = p.subText
+        setNeedsStatusBarAppearanceUpdate()
+        tableView.reloadData()
     }
 
     @objc private func reloadSong() {
@@ -73,22 +82,24 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let p = theme.palette
         let cell = tableView.dequeueReusableCell(withIdentifier: "LyricCell", for: indexPath)
         cell.selectionStyle = .none
         cell.textLabel?.numberOfLines = 0
         if svc.lyrics.isEmpty {
             cell.backgroundColor = .clear
             cell.textLabel?.text = "Bài này chưa có lời đồng bộ."
-            cell.textLabel?.textColor = UIColor(white: 1.0, alpha: 0.45)
+            cell.textLabel?.textColor = p.subText
             cell.textLabel?.font = UIFont.systemFont(ofSize: 15)
             return cell
         }
         let line = svc.lyrics[indexPath.row]
         let isActive = indexPath.row == svc.activeLyricIndex
+        let isPast = indexPath.row < svc.activeLyricIndex
         cell.textLabel?.text = line.text
         cell.textLabel?.font = UIFont.systemFont(ofSize: isActive ? 20 : 17, weight: isActive ? .bold : .semibold)
-        cell.textLabel?.textColor = isActive ? .white : UIColor(white: 1.0, alpha: indexPath.row < svc.activeLyricIndex ? 0.35 : 0.5)
-        cell.backgroundColor = isActive ? UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 0.16) : .clear
+        cell.textLabel?.textColor = isActive ? p.text : p.subText.withAlphaComponent(isPast ? 0.35 : 0.65)
+        cell.backgroundColor = isActive ? p.lyricActiveBg : .clear
         return cell
     }
 

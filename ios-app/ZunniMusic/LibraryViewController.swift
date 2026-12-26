@@ -2,6 +2,8 @@ import UIKit
 
 final class LibraryViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
     private let svc = MusicPlayerService.shared
+    private let theme = ThemeManager.shared
+    private let cache = CacheManager.shared
     private let searchBar = UISearchBar()
     private let chipScroll = UIScrollView()
     private let summaryLabel = UILabel()
@@ -10,8 +12,9 @@ final class LibraryViewController: UIViewController, UITableViewDataSource, UITa
 
     private let categories: [(key: String, label: String)] = [
         ("playable", "Sẵn sàng"),
-        ("all", "Tất cả"),
+        ("cached", "Đã lưu"),
         ("fav", "Yêu thích"),
+        ("all", "Tất cả"),
         ("vi", "V-Pop"),
         ("en", "US-UK"),
         ("kr", "K-Pop"),
@@ -24,16 +27,14 @@ final class LibraryViewController: UIViewController, UITableViewDataSource, UITa
     private var filtered: [SongSummary] = []
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        return .lightContent
+        return theme.palette.isDark ? .lightContent : .default
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.09, alpha: 1.0)
 
         searchBar.delegate = self
         searchBar.placeholder = "Tìm bài hát, ca sĩ..."
-        searchBar.barStyle = .black
         searchBar.searchBarStyle = .minimal
         searchBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(searchBar)
@@ -56,23 +57,21 @@ final class LibraryViewController: UIViewController, UITableViewDataSource, UITa
             b.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
             b.tag = idx
             b.addTarget(self, action: #selector(onTapCat(_:)), for: .touchUpInside)
+            b.enableSpringTap()
             chipButtons[cat.key] = b
             chipStack.addArrangedSubview(b)
         }
 
         summaryLabel.text = "Đang tải thư viện..."
-        summaryLabel.textColor = UIColor(white: 1.0, alpha: 0.55)
         summaryLabel.font = UIFont.systemFont(ofSize: 12)
         summaryLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(summaryLabel)
 
         tableView.backgroundColor = .clear
-        tableView.separatorColor = UIColor(white: 1.0, alpha: 0.08)
         tableView.dataSource = self
         tableView.delegate = self
         tableView.keyboardDismissMode = .onDrag
         tableView.refreshControl = refresher
-        refresher.tintColor = .white
         refresher.addTarget(self, action: #selector(onRefresh), for: .valueChanged)
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
@@ -105,9 +104,27 @@ final class LibraryViewController: UIViewController, UITableViewDataSource, UITa
 
         NotificationCenter.default.addObserver(self, selector: #selector(onCatalogUpdated), name: .zmLibraryUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(onSongChanged), name: .zmSongChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
 
-        syncChips()
+        applyTheme()
         applyFilter()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        applyFilter()
+    }
+
+    @objc private func applyTheme() {
+        let p = theme.palette
+        view.backgroundColor = p.bg
+        searchBar.barStyle = p.isDark ? .black : .default
+        summaryLabel.textColor = p.subText
+        tableView.separatorColor = p.border
+        refresher.tintColor = p.text
+        setNeedsStatusBarAppearanceUpdate()
+        syncChips()
+        tableView.reloadData()
     }
 
     @objc private func onRefresh() {
@@ -135,13 +152,13 @@ final class LibraryViewController: UIViewController, UITableViewDataSource, UITa
     }
 
     private func syncChips() {
-        let accent = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0)
+        let p = theme.palette
         for cat in categories {
             guard let b = chipButtons[cat.key] else { continue }
             let on = (cat.key == activeCat)
-            b.backgroundColor = on ? accent : UIColor(white: 1.0, alpha: 0.08)
-            b.layer.borderColor = (on ? accent : UIColor(white: 1.0, alpha: 0.18)).cgColor
-            b.setTitleColor(.white, for: .normal)
+            b.backgroundColor = on ? p.accent : p.chipBg
+            b.layer.borderColor = (on ? p.accent : p.border).cgColor
+            b.setTitleColor(on ? .white : p.text, for: .normal)
         }
     }
 
@@ -149,8 +166,9 @@ final class LibraryViewController: UIViewController, UITableViewDataSource, UITa
         let qNorm = TextNorm.normalize(searchText)
         filtered = svc.library.filter { s in
             if activeCat == "playable" && !svc.isAvailable(s.video_id) { return false }
+            if activeCat == "cached" && !cache.isCached(videoId: s.video_id) { return false }
             if activeCat == "fav" && !svc.isFavorite(s.video_id) { return false }
-            if activeCat != "all" && activeCat != "playable" && activeCat != "fav" {
+            if activeCat != "all" && activeCat != "playable" && activeCat != "cached" && activeCat != "fav" {
                 if s.langCode != activeCat { return false }
             }
             if !qNorm.isEmpty && !s.normalizedSearch.contains(qNorm) { return false }
@@ -174,21 +192,23 @@ final class LibraryViewController: UIViewController, UITableViewDataSource, UITa
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let p = theme.palette
         let id = "SongCell"
         let cell = tableView.dequeueReusableCell(withIdentifier: id) ?? UITableViewCell(style: .subtitle, reuseIdentifier: id)
         let s = filtered[indexPath.row]
         let isPlaying = (svc.currentSong?.video_id == s.video_id)
         let ready = svc.isAvailable(s.video_id)
+        let cached = cache.isCached(videoId: s.video_id)
 
-        cell.backgroundColor = isPlaying ? UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 0.16) : .clear
-        cell.textLabel?.text = s.displayTitle
-        cell.textLabel?.textColor = ready ? .white : UIColor(white: 1.0, alpha: 0.42)
+        cell.backgroundColor = isPlaying ? p.lyricActiveBg : .clear
+        cell.textLabel?.text = (cached ? "● " : "") + s.displayTitle
+        cell.textLabel?.textColor = ready ? p.text : p.subText.withAlphaComponent(0.5)
         cell.textLabel?.font = UIFont.systemFont(ofSize: 15, weight: isPlaying ? .bold : .semibold)
         cell.detailTextLabel?.text = s.displayArtist
-        cell.detailTextLabel?.textColor = UIColor(white: 1.0, alpha: ready ? 0.6 : 0.35)
+        cell.detailTextLabel?.textColor = ready ? p.subText : p.subText.withAlphaComponent(0.4)
         cell.detailTextLabel?.font = UIFont.systemFont(ofSize: 12)
         cell.accessoryType = svc.isFavorite(s.video_id) ? .checkmark : .none
-        cell.tintColor = UIColor(red: 1.0, green: 0.3, blue: 0.43, alpha: 1.0)
+        cell.tintColor = p.accent
         return cell
     }
 

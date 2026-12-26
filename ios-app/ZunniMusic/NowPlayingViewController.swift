@@ -2,10 +2,15 @@ import UIKit
 
 final class NowPlayingViewController: UIViewController {
     private let svc = MusicPlayerService.shared
+    private let theme = ThemeManager.shared
 
+    private let bgGrad = CAGradientLayer()
     private let scrollView = UIScrollView()
     private let contentView = UIView()
+    private let headerTitle = UILabel()
     private let lockLyricButton = UIButton(type: .system)
+    private let sleepBadge = UILabel()
+    private let artContainer = UIView()
     private let artworkImageView = UIImageView()
     private let titleLabel = UILabel()
     private let artistLabel = UILabel()
@@ -21,33 +26,51 @@ final class NowPlayingViewController: UIViewController {
     private let playButton = UIButton(type: .system)
     private let nextButton = UIButton(type: .system)
     private let repeatButton = UIButton(type: .system)
+    private let moodHeader = UILabel()
+    private let autoplayToggle = UIButton(type: .system)
     private let moodScroll = UIScrollView()
     private var moodButtons: [MoodPreset: UIButton] = [:]
     private let statusLabel = UILabel()
     private var isDraggingSlider = false
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        return .lightContent
+        return theme.palette.isDark ? .lightContent : .default
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.09, alpha: 1.0)
         setupGradientBackdrop()
         setupUI()
         observePlayer()
+        applyTheme()
         syncAllUI()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        bgGrad.frame = view.bounds
+    }
+
     private func setupGradientBackdrop() {
-        let grad = CAGradientLayer()
-        grad.colors = [
-            UIColor(red: 0.22, green: 0.07, blue: 0.16, alpha: 1.0).cgColor,
-            UIColor(red: 0.07, green: 0.07, blue: 0.11, alpha: 1.0).cgColor,
-            UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1.0).cgColor
-        ]
-        grad.frame = UIScreen.main.bounds
-        view.layer.insertSublayer(grad, at: 0)
+        let p = theme.palette
+        bgGrad.colors = [p.gradTopDefault.cgColor, p.gradMid.cgColor, p.gradBottom.cgColor]
+        bgGrad.locations = [0.0, 0.55, 1.0]
+        bgGrad.frame = view.bounds
+        view.layer.insertSublayer(bgGrad, at: 0)
+    }
+
+    private func updateAmbientGradient(animated: Bool) {
+        let p = theme.palette
+        let top = svc.currentArtwork?.tintedBackdropColor(dark: p.isDark) ?? p.gradTopDefault
+        let targetColors = [top.cgColor, p.gradMid.cgColor, p.gradBottom.cgColor]
+        if animated {
+            let anim = CABasicAnimation(keyPath: "colors")
+            anim.fromValue = bgGrad.presentation()?.colors ?? bgGrad.colors
+            anim.toValue = targetColors
+            anim.duration = 0.65
+            bgGrad.add(anim, forKey: "ambientColors")
+        }
+        bgGrad.colors = targetColors
     }
 
     private func setupUI() {
@@ -72,45 +95,46 @@ final class NowPlayingViewController: UIViewController {
             contentView.widthAnchor.constraint(equalTo: scrollView.widthAnchor)
         ])
 
-        let headerTitle = UILabel()
         headerTitle.text = "Zunni Music"
-        headerTitle.textColor = .white
         headerTitle.font = UIFont.systemFont(ofSize: 17, weight: .bold)
 
-        lockLyricButton.setTitle("Lời khóa: BẬT", for: .normal)
+        sleepBadge.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        sleepBadge.isHidden = true
+
+        let leftHead = UIStackView(arrangedSubviews: [headerTitle, sleepBadge])
+        leftHead.axis = .horizontal
+        leftHead.spacing = 8
+        leftHead.alignment = .center
+
         lockLyricButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
         lockLyricButton.layer.cornerRadius = 14
         lockLyricButton.layer.borderWidth = 1
         lockLyricButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
         lockLyricButton.addTarget(self, action: #selector(onToggleLockLyrics), for: .touchUpInside)
+        lockLyricButton.enableSpringTap()
 
-        let topBar = UIStackView(arrangedSubviews: [headerTitle, lockLyricButton])
+        let topBar = UIStackView(arrangedSubviews: [leftHead, lockLyricButton])
         topBar.axis = .horizontal
         topBar.alignment = .center
         topBar.distribution = .equalSpacing
-        topBar.translatesAutoresizingMaskIntoConstraints = false
 
-        artworkImageView.backgroundColor = UIColor(white: 0.14, alpha: 1.0)
         artworkImageView.contentMode = .scaleAspectFill
         artworkImageView.clipsToBounds = true
-        artworkImageView.layer.cornerRadius = 14
+        artworkImageView.layer.cornerRadius = 16
         artworkImageView.translatesAutoresizingMaskIntoConstraints = false
 
-        let artContainer = UIView()
         artContainer.translatesAutoresizingMaskIntoConstraints = false
         artContainer.layer.shadowColor = UIColor.black.cgColor
-        artContainer.layer.shadowOpacity = 0.5
-        artContainer.layer.shadowOffset = CGSize(width: 0, height: 10)
-        artContainer.layer.shadowRadius = 18
+        artContainer.layer.shadowOpacity = 0.42
+        artContainer.layer.shadowOffset = CGSize(width: 0, height: 12)
+        artContainer.layer.shadowRadius = 20
         artContainer.addSubview(artworkImageView)
 
         titleLabel.text = "Chưa chọn bài"
-        titleLabel.textColor = .white
         titleLabel.font = UIFont.systemFont(ofSize: 20, weight: .bold)
         titleLabel.numberOfLines = 1
 
         artistLabel.text = "Mở tab Thư viện để chọn nhạc"
-        artistLabel.textColor = UIColor(white: 1.0, alpha: 0.68)
         artistLabel.font = UIFont.systemFont(ofSize: 14, weight: .regular)
         artistLabel.numberOfLines = 1
 
@@ -119,31 +143,26 @@ final class NowPlayingViewController: UIViewController {
         metaStack.spacing = 2
 
         favButton.setTitle("♡", for: .normal)
-        favButton.titleLabel?.font = UIFont.systemFont(ofSize: 24)
-        favButton.setTitleColor(.white, for: .normal)
+        favButton.titleLabel?.font = UIFont.systemFont(ofSize: 25)
         favButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
         favButton.addTarget(self, action: #selector(onToggleFav), for: .touchUpInside)
+        favButton.enableSpringTap()
 
         let metaRow = UIStackView(arrangedSubviews: [metaStack, favButton])
         metaRow.axis = .horizontal
         metaRow.alignment = .center
         metaRow.spacing = 8
-        metaRow.translatesAutoresizingMaskIntoConstraints = false
 
-        lyricCard.backgroundColor = UIColor(white: 1.0, alpha: 0.07)
         lyricCard.layer.cornerRadius = 12
         lyricCard.translatesAutoresizingMaskIntoConstraints = false
-        let tap = UITapGestureRecognizer(target: self, action: #selector(onOpenLyricsTab))
-        lyricCard.addGestureRecognizer(tap)
+        lyricCard.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onOpenLyricsTab)))
 
         curLyricLabel.text = "—"
-        curLyricLabel.textColor = UIColor(red: 1.0, green: 0.82, blue: 0.4, alpha: 1.0)
         curLyricLabel.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
         curLyricLabel.textAlignment = .center
         curLyricLabel.numberOfLines = 1
 
         nextLyricLabel.text = ""
-        nextLyricLabel.textColor = UIColor(white: 1.0, alpha: 0.5)
         nextLyricLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
         nextLyricLabel.textAlignment = .center
         nextLyricLabel.numberOfLines = 1
@@ -154,18 +173,13 @@ final class NowPlayingViewController: UIViewController {
         lyrStack.translatesAutoresizingMaskIntoConstraints = false
         lyricCard.addSubview(lyrStack)
 
-        seekSlider.minimumTrackTintColor = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0)
-        seekSlider.maximumTrackTintColor = UIColor(white: 1.0, alpha: 0.22)
         seekSlider.addTarget(self, action: #selector(onSeekDown), for: .touchDown)
         seekSlider.addTarget(self, action: #selector(onSeekChanged), for: .valueChanged)
         seekSlider.addTarget(self, action: #selector(onSeekUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
         curTimeLabel.text = "0:00"
-        curTimeLabel.textColor = UIColor(white: 1.0, alpha: 0.6)
         curTimeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-
         durTimeLabel.text = "0:00"
-        durTimeLabel.textColor = UIColor(white: 1.0, alpha: 0.6)
         durTimeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
 
         let timeRow = UIStackView(arrangedSubviews: [curTimeLabel, durTimeLabel])
@@ -175,39 +189,55 @@ final class NowPlayingViewController: UIViewController {
         shuffleButton.setTitle("⇄", for: .normal)
         shuffleButton.titleLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
         shuffleButton.addTarget(self, action: #selector(onToggleShuffle), for: .touchUpInside)
+        shuffleButton.enableSpringTap()
 
         prevButton.setTitle("⏮", for: .normal)
         prevButton.titleLabel?.font = UIFont.systemFont(ofSize: 28)
-        prevButton.setTitleColor(.white, for: .normal)
         prevButton.addTarget(self, action: #selector(onPrev), for: .touchUpInside)
+        prevButton.enableSpringTap()
 
         playButton.setTitle("▶", for: .normal)
         playButton.titleLabel?.font = UIFont.systemFont(ofSize: 28, weight: .bold)
         playButton.setTitleColor(.white, for: .normal)
-        playButton.backgroundColor = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0)
-        playButton.layer.cornerRadius = 32
-        playButton.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        playButton.heightAnchor.constraint(equalToConstant: 64).isActive = true
+        playButton.layer.cornerRadius = 33
+        playButton.layer.shadowColor = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0).cgColor
+        playButton.layer.shadowOpacity = 0.45
+        playButton.layer.shadowOffset = CGSize(width: 0, height: 6)
+        playButton.layer.shadowRadius = 12
+        playButton.widthAnchor.constraint(equalToConstant: 66).isActive = true
+        playButton.heightAnchor.constraint(equalToConstant: 66).isActive = true
         playButton.addTarget(self, action: #selector(onPlayPause), for: .touchUpInside)
+        playButton.enableSpringTap()
 
         nextButton.setTitle("⏭", for: .normal)
         nextButton.titleLabel?.font = UIFont.systemFont(ofSize: 28)
-        nextButton.setTitleColor(.white, for: .normal)
         nextButton.addTarget(self, action: #selector(onNext), for: .touchUpInside)
+        nextButton.enableSpringTap()
 
         repeatButton.setTitle("↻", for: .normal)
         repeatButton.titleLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
         repeatButton.addTarget(self, action: #selector(onCycleRepeat), for: .touchUpInside)
+        repeatButton.enableSpringTap()
 
         let controlsRow = UIStackView(arrangedSubviews: [shuffleButton, prevButton, playButton, nextButton, repeatButton])
         controlsRow.axis = .horizontal
         controlsRow.alignment = .center
         controlsRow.distribution = .equalSpacing
 
-        let moodHeader = UILabel()
         moodHeader.text = "Tự động phát theo tâm trạng"
-        moodHeader.textColor = UIColor(white: 1.0, alpha: 0.65)
         moodHeader.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+
+        autoplayToggle.titleLabel?.font = UIFont.systemFont(ofSize: 11, weight: .bold)
+        autoplayToggle.layer.cornerRadius = 11
+        autoplayToggle.layer.borderWidth = 1
+        autoplayToggle.contentEdgeInsets = UIEdgeInsets(top: 3, left: 9, bottom: 3, right: 9)
+        autoplayToggle.addTarget(self, action: #selector(onToggleAutoplay), for: .touchUpInside)
+        autoplayToggle.enableSpringTap()
+
+        let moodHeadRow = UIStackView(arrangedSubviews: [moodHeader, autoplayToggle])
+        moodHeadRow.axis = .horizontal
+        moodHeadRow.alignment = .center
+        moodHeadRow.distribution = .equalSpacing
 
         moodScroll.showsHorizontalScrollIndicator = false
         moodScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -226,27 +256,27 @@ final class NowPlayingViewController: UIViewController {
             b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
             b.tag = MoodPreset.allCases.firstIndex(of: mood) ?? 0
             b.addTarget(self, action: #selector(onSelectMood(_:)), for: .touchUpInside)
+            b.enableSpringTap()
             moodButtons[mood] = b
             moodStack.addArrangedSubview(b)
         }
 
-        statusLabel.textColor = UIColor(white: 1.0, alpha: 0.6)
-        statusLabel.font = UIFont.systemFont(ofSize: 12)
+        statusLabel.font = UIFont.systemFont(ofSize: 11.5)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 2
 
         let mainStack = UIStackView(arrangedSubviews: [
-            topBar, artContainer, metaRow, lyricCard, seekSlider, timeRow, controlsRow, moodHeader, moodScroll, statusLabel
+            topBar, artContainer, metaRow, lyricCard, seekSlider, timeRow, controlsRow, moodHeadRow, moodScroll, statusLabel
         ])
         mainStack.axis = .vertical
         mainStack.spacing = 12
         mainStack.setCustomSpacing(4, after: seekSlider)
-        mainStack.setCustomSpacing(6, after: moodHeader)
+        mainStack.setCustomSpacing(6, after: moodHeadRow)
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(mainStack)
 
         let screenH = UIScreen.main.bounds.height
-        let artSize: CGFloat = screenH <= 580 ? 170 : (screenH <= 680 ? 210 : 250)
+        let artSize: CGFloat = screenH <= 580 ? 172 : (screenH <= 680 ? 216 : 254)
 
         NSLayoutConstraint.activate([
             mainStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
@@ -282,6 +312,41 @@ final class NowPlayingViewController: UIViewController {
         nc.addObserver(self, selector: #selector(syncProgress), name: .zmProgressUpdated, object: nil)
         nc.addObserver(self, selector: #selector(syncStatus), name: .zmStatusMessage, object: nil)
         nc.addObserver(self, selector: #selector(syncFav), name: .zmLibraryUpdated, object: nil)
+        nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+    }
+
+    @objc private func applyTheme() {
+        let p = theme.palette
+        view.backgroundColor = p.bg
+        headerTitle.textColor = p.text
+        sleepBadge.textColor = p.lyricHighlight
+        titleLabel.textColor = p.text
+        artistLabel.textColor = p.subText
+        artworkImageView.backgroundColor = p.isDark ? UIColor(white: 0.14, alpha: 1.0) : UIColor(white: 0.88, alpha: 1.0)
+        lyricCard.backgroundColor = p.card
+        curLyricLabel.textColor = p.lyricHighlight
+        nextLyricLabel.textColor = p.subText
+        seekSlider.minimumTrackTintColor = p.accent
+        seekSlider.maximumTrackTintColor = p.isDark ? UIColor(white: 1.0, alpha: 0.22) : UIColor(white: 0.0, alpha: 0.15)
+        curTimeLabel.textColor = p.subText
+        durTimeLabel.textColor = p.subText
+        prevButton.setTitleColor(p.text, for: .normal)
+        nextButton.setTitleColor(p.text, for: .normal)
+        playButton.backgroundColor = p.accent
+        moodHeader.textColor = p.subText
+        statusLabel.textColor = p.subText
+        setNeedsStatusBarAppearanceUpdate()
+        updateAmbientGradient(animated: true)
+        syncModeButtons()
+        syncFav()
+    }
+
+    private func animateArtworkScale(playing: Bool) {
+        let target: CGAffineTransform = playing ? .identity : CGAffineTransform(scaleX: 0.86, y: 0.86)
+        UIView.animate(withDuration: 0.45, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4, options: [.allowUserInteraction], animations: {
+            self.artContainer.transform = target
+            self.artContainer.layer.shadowOpacity = playing ? (self.theme.palette.isDark ? 0.50 : 0.26) : 0.18
+        }, completion: nil)
     }
 
     @objc private func syncAllUI() {
@@ -293,6 +358,12 @@ final class NowPlayingViewController: UIViewController {
             artistLabel.text = "Mở tab Thư viện để chọn nhạc"
         }
         playButton.setTitle(svc.isPlaying ? "❚❚" : "▶", for: .normal)
+        animateArtworkScale(playing: svc.isPlaying)
+
+        let sleep = svc.sleepTimerLabel()
+        sleepBadge.isHidden = (sleep == "Tắt")
+        sleepBadge.text = "☾ \(sleep)"
+
         syncArtwork()
         syncLyrics()
         syncProgress()
@@ -302,11 +373,17 @@ final class NowPlayingViewController: UIViewController {
     }
 
     @objc private func syncArtwork() {
-        artworkImageView.image = svc.currentArtwork
+        UIView.transition(with: artworkImageView, duration: 0.35, options: .transitionCrossDissolve, animations: {
+            self.artworkImageView.image = self.svc.currentArtwork
+        }, completion: nil)
+        updateAmbientGradient(animated: true)
     }
 
     @objc private func syncLyrics() {
-        curLyricLabel.text = svc.activeLyricText() ?? (svc.lyrics.first?.text ?? (svc.currentSong == nil ? "—" : "Bài này chưa có lời đồng bộ"))
+        let txt = svc.activeLyricText() ?? (svc.lyrics.first?.text ?? (svc.currentSong == nil ? "—" : "Bài này chưa có lời đồng bộ"))
+        UIView.transition(with: curLyricLabel, duration: 0.18, options: .transitionCrossDissolve, animations: {
+            self.curLyricLabel.text = txt
+        }, completion: nil)
         nextLyricLabel.text = svc.nextLyricText() ?? ""
     }
 
@@ -325,9 +402,10 @@ final class NowPlayingViewController: UIViewController {
     }
 
     @objc private func syncFav() {
+        let p = theme.palette
         let fav = svc.currentSong.map { svc.isFavorite($0.video_id) } ?? false
         favButton.setTitle(fav ? "♥" : "♡", for: .normal)
-        favButton.setTitleColor(fav ? UIColor(red: 1.0, green: 0.3, blue: 0.43, alpha: 1.0) : .white, for: .normal)
+        favButton.setTitleColor(fav ? p.accent : p.text, for: .normal)
     }
 
     @objc private func syncStatus() {
@@ -335,21 +413,26 @@ final class NowPlayingViewController: UIViewController {
     }
 
     private func syncModeButtons() {
-        let accent = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0)
+        let p = theme.palette
         lockLyricButton.setTitle(svc.lockLyricsEnabled ? "Lời khóa: BẬT" : "Lời khóa: TẮT", for: .normal)
-        lockLyricButton.backgroundColor = svc.lockLyricsEnabled ? accent : UIColor(white: 1.0, alpha: 0.08)
-        lockLyricButton.layer.borderColor = (svc.lockLyricsEnabled ? accent : UIColor(white: 1.0, alpha: 0.2)).cgColor
-        lockLyricButton.setTitleColor(.white, for: .normal)
+        lockLyricButton.backgroundColor = svc.lockLyricsEnabled ? p.accent : p.chipBg
+        lockLyricButton.layer.borderColor = (svc.lockLyricsEnabled ? p.accent : p.border).cgColor
+        lockLyricButton.setTitleColor(svc.lockLyricsEnabled ? .white : p.text, for: .normal)
 
-        shuffleButton.setTitleColor(svc.shuffleEnabled ? accent : UIColor(white: 1.0, alpha: 0.55), for: .normal)
+        autoplayToggle.setTitle(svc.autoplayEnabled ? "BẬT" : "TẮT", for: .normal)
+        autoplayToggle.backgroundColor = svc.autoplayEnabled ? UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: p.isDark ? 0.24 : 0.16) : p.chipBg
+        autoplayToggle.layer.borderColor = (svc.autoplayEnabled ? UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 0.65) : p.border).cgColor
+        autoplayToggle.setTitleColor(svc.autoplayEnabled ? (p.isDark ? UIColor(red: 0.52, green: 0.94, blue: 0.67, alpha: 1.0) : UIColor(red: 0.08, green: 0.50, blue: 0.24, alpha: 1.0)) : p.subText, for: .normal)
+
+        shuffleButton.setTitleColor(svc.shuffleEnabled ? p.accent : p.subText, for: .normal)
         repeatButton.setTitle(svc.repeatMode == .one ? "↻1" : "↻", for: .normal)
-        repeatButton.setTitleColor(svc.repeatMode == .off ? UIColor(white: 1.0, alpha: 0.55) : accent, for: .normal)
+        repeatButton.setTitleColor(svc.repeatMode == .off ? p.subText : p.accent, for: .normal)
 
         for (mood, btn) in moodButtons {
             let active = (mood == svc.currentMood)
-            btn.backgroundColor = active ? accent : UIColor(white: 1.0, alpha: 0.08)
-            btn.layer.borderColor = (active ? accent : UIColor(white: 1.0, alpha: 0.18)).cgColor
-            btn.setTitleColor(.white, for: .normal)
+            btn.backgroundColor = active ? p.accent : p.chipBg
+            btn.layer.borderColor = (active ? p.accent : p.border).cgColor
+            btn.setTitleColor(active ? .white : p.text, for: .normal)
         }
     }
 
@@ -357,6 +440,11 @@ final class NowPlayingViewController: UIViewController {
 
     @objc private func onToggleLockLyrics() {
         svc.lockLyricsEnabled.toggle()
+        syncModeButtons()
+    }
+
+    @objc private func onToggleAutoplay() {
+        svc.autoplayEnabled.toggle()
         syncModeButtons()
     }
 

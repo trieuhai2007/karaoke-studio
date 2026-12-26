@@ -32,11 +32,19 @@ final class MusicPlayerService {
     }()
 
     private var player: AVPlayer?
+    private var fadePlayer: AVPlayer?
+    private var fadeTimer: Timer?
+    private var crossfadeStartedForId: String?
+    private var nextTask: URLSessionDataTask?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var currentTask: URLSessionDataTask?
     private var artworkTask: URLSessionDataTask?
     private let artworkCache = NSCache<NSString, UIImage>()
+
+    private var sleepTimer: Timer?
+    private var sleepEndAt: Date?
+    private var sleepEndOfSong: Bool = false
 
     private(set) var library: [SongSummary] = []
     private(set) var availableIds: Set<String> = []
@@ -53,12 +61,27 @@ final class MusicPlayerService {
     private var favIds: Set<String>
     var shuffleEnabled: Bool = false
     var repeatMode: RepeatMode = .all
-    var autoplayEnabled: Bool = true
+
+    var autoplayEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(autoplayEnabled, forKey: "zm_autoplay")
+            NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
+        }
+    }
+
+    /// 0 = disabled, otherwise 2 / 3 / 5 seconds
+    var crossfadeSeconds: Int {
+        didSet {
+            UserDefaults.standard.set(crossfadeSeconds, forKey: "zm_crossfade_sec")
+        }
+    }
+
     var currentMood: MoodPreset {
         didSet {
             UserDefaults.standard.set(currentMood.rawValue, forKey: "zm_mood")
         }
     }
+
     var lockLyricsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(lockLyricsEnabled, forKey: "zm_lock_lyrics")
@@ -71,11 +94,25 @@ final class MusicPlayerService {
         favIds = Set(savedFavs)
         let savedMoodRaw = UserDefaults.standard.string(forKey: "zm_mood") ?? "auto"
         currentMood = MoodPreset(rawValue: savedMoodRaw) ?? .auto
+
         if UserDefaults.standard.object(forKey: "zm_lock_lyrics") == nil {
             lockLyricsEnabled = true
         } else {
             lockLyricsEnabled = UserDefaults.standard.bool(forKey: "zm_lock_lyrics")
         }
+
+        if UserDefaults.standard.object(forKey: "zm_autoplay") == nil {
+            autoplayEnabled = true
+        } else {
+            autoplayEnabled = UserDefaults.standard.bool(forKey: "zm_autoplay")
+        }
+
+        if UserDefaults.standard.object(forKey: "zm_crossfade_sec") == nil {
+            crossfadeSeconds = 3
+        } else {
+            crossfadeSeconds = UserDefaults.standard.integer(forKey: "zm_crossfade_sec")
+        }
+
         configureAudioSession()
         configureRemoteCommands()
     }
@@ -125,6 +162,36 @@ final class MusicPlayerService {
             self?.seek(to: posEvent.positionTime)
             return .success
         }
+    }
+
+    // MARK: - Sleep Timer
+
+    func setSleepTimer(minutes: Int) {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepEndAt = nil
+        sleepEndOfSong = false
+
+        if minutes == -1 {
+            sleepEndOfSong = true
+        } else if minutes > 0 {
+            let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
+            sleepEndAt = end
+            sleepTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(minutes * 60), repeats: false) { [weak self] _ in
+                self?.sleepTimer = nil
+                self?.sleepEndAt = nil
+                self?.pause()
+                self?.setStatus("Đã tạm dừng theo hẹn giờ ngủ.")
+            }
+        }
+        NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
+    }
+
+    func sleepTimerLabel() -> String {
+        if sleepEndOfSong { return "Hết bài" }
+        guard let end = sleepEndAt else { return "Tắt" }
+        let rem = max(1, Int(ceil(end.timeIntervalSinceNow / 60.0)))
+        return "Còn \(rem)p"
     }
 
     // MARK: - Data loading
@@ -191,60 +258,102 @@ final class MusicPlayerService {
         NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
     }
 
-    // MARK: - Playback
+    // MARK: - Playback & Crossfade
+
+    private func cancelCrossfade() {
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+        fadePlayer?.pause()
+        fadePlayer = nil
+        nextTask?.cancel()
+        nextTask = nil
+        player?.volume = 1.0
+    }
 
     func loadAndPlay(videoId: String, pushHistory: Bool = true) {
+        cancelCrossfade()
         currentTask?.cancel()
+        crossfadeStartedForId = nil
         setStatus("Đang tải bài hát...")
+        fetchSongDetail(videoId: videoId) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .failure(let msg):
+                self.setStatus(msg)
+            case .success(let (detail, streamURL, isLocalCache)):
+                self.activateSong(detail: detail, streamURL: streamURL, isLocalCache: isLocalCache, useFadeIn: false, pushHistory: pushHistory)
+            }
+        }
+    }
+
+    private func fetchSongDetail(
+        videoId: String,
+        completion: @escaping (Result<(SongDetail, URL, Bool), NSError>) -> Void
+    ) {
         guard let encoded = videoId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let url = URL(string: baseURL + "/api/songs/" + encoded) else {
-            setStatus("Mã bài hát không hợp lệ.")
+            completion(.failure(NSError(domain: "ZunniMusic", code: 1, userInfo: [NSLocalizedDescriptionKey: "Mã bài hát không hợp lệ."])))
             return
         }
-
-        currentTask = session.dataTask(with: url) { [weak self] data, _, err in
+        let task = session.dataTask(with: url) { data, _, err in
             DispatchQueue.main.async {
-                guard let self = self else { return }
                 if let err = err {
                     if (err as NSError).code == NSURLErrorCancelled { return }
-                    self.setStatus("Lỗi mạng: " + err.localizedDescription)
+                    completion(.failure(NSError(domain: "ZunniMusic", code: 2, userInfo: [NSLocalizedDescriptionKey: "Lỗi mạng: \(err.localizedDescription)"])))
                     return
                 }
                 guard let data = data,
                       let detail = try? JSONDecoder().decode(SongDetail.self, from: data) else {
-                    self.setStatus("Không đọc được thông tin bài hát.")
+                    completion(.failure(NSError(domain: "ZunniMusic", code: 3, userInfo: [NSLocalizedDescriptionKey: "Không đọc được thông tin bài hát."])))
+                    return
+                }
+                if let cachedURL = CacheManager.shared.localFileIfCached(videoId: detail.video_id) {
+                    completion(.success((detail, cachedURL, true)))
                     return
                 }
                 guard let streamStr = detail.playableURLString,
                       let streamURL = URL(string: streamStr) else {
-                    self.setStatus("Bài này chưa có bản gốc (original.mp3) trên kho nhạc.")
+                    completion(.failure(NSError(domain: "ZunniMusic", code: 4, userInfo: [NSLocalizedDescriptionKey: "Bài này chưa có bản gốc (original.mp3) trên kho nhạc."])))
                     return
                 }
-
-                if pushHistory, self.currentSong?.video_id != detail.video_id {
-                    self.historyIds.append(detail.video_id)
-                    if self.historyIds.count > 40 { self.historyIds.removeFirst() }
-                }
-
-                self.currentSong = detail
-                self.currentArtwork = nil
-                self.lyrics = LyricsParser.parse(ttml: detail.ttml, lrc: detail.lrc)
-                self.activeLyricIndex = -1
-                self.currentTime = 0
-                self.duration = detail.duration ?? 0
-                self.setStatus("")
-
-                self.setupAVPlayer(with: streamURL)
-                self.loadArtwork(for: detail)
-                NotificationCenter.default.post(name: .zmSongChanged, object: nil)
-                NotificationCenter.default.post(name: .zmLyricChanged, object: nil)
-                self.pushNowPlayingInfo()
+                completion(.success((detail, streamURL, false)))
             }
         }
-        currentTask?.resume()
+        currentTask = task
+        task.resume()
     }
 
-    private func setupAVPlayer(with url: URL) {
+    private func activateSong(detail: SongDetail, streamURL: URL, isLocalCache: Bool, useFadeIn: Bool, pushHistory: Bool) {
+        if pushHistory, currentSong?.video_id != detail.video_id {
+            historyIds.append(detail.video_id)
+            if historyIds.count > 40 { historyIds.removeFirst() }
+        }
+
+        currentSong = detail
+        currentArtwork = nil
+        lyrics = LyricsParser.parse(ttml: detail.ttml, lrc: detail.lrc)
+        activeLyricIndex = -1
+        currentTime = 0
+        duration = detail.duration ?? 0
+        crossfadeStartedForId = nil
+        setStatus(isLocalCache ? "Đang phát từ bộ nhớ máy (0 KB 4G)" : "")
+
+        if !isLocalCache {
+            CacheManager.shared.cacheInBackground(videoId: detail.video_id, remoteURL: streamURL)
+        }
+
+        if useFadeIn {
+            startCrossfadeHandoff(to: streamURL)
+        } else {
+            setupMainPlayer(with: streamURL)
+        }
+        loadArtwork(for: detail)
+        NotificationCenter.default.post(name: .zmSongChanged, object: nil)
+        NotificationCenter.default.post(name: .zmLyricChanged, object: nil)
+        pushNowPlayingInfo()
+    }
+
+    private func detachPlayerObservers() {
         if let obs = timeObserver {
             player?.removeTimeObserver(obs)
             timeObserver = nil
@@ -253,19 +362,9 @@ final class MusicPlayerService {
             NotificationCenter.default.removeObserver(endObs)
             endObserver = nil
         }
+    }
 
-        let item = AVPlayerItem(url: url)
-        if let existing = player {
-            existing.replaceCurrentItem(with: item)
-        } else {
-            player = AVPlayer(playerItem: item)
-        }
-
-        configureAudioSession()
-        player?.play()
-        isPlaying = true
-        NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
-
+    private func attachObservers(to target: AVPlayer, item: AVPlayerItem) {
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
@@ -275,20 +374,102 @@ final class MusicPlayerService {
         }
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserver = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+        timeObserver = target.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self = self else { return }
             let sec = CMTimeGetSeconds(time)
             if sec.isFinite && sec >= 0 {
                 self.currentTime = sec
             }
-            if let itemDur = self.player?.currentItem?.duration {
+            if let itemDur = target.currentItem?.duration {
                 let d = CMTimeGetSeconds(itemDur)
                 if d.isFinite && d > 0 {
                     self.duration = d
                 }
             }
             self.updateActiveLyric()
+            self.maybeStartAutoCrossfade()
             NotificationCenter.default.post(name: .zmProgressUpdated, object: nil)
+        }
+    }
+
+    private func setupMainPlayer(with url: URL) {
+        detachPlayerObservers()
+        let item = AVPlayerItem(url: url)
+        if let existing = player {
+            existing.volume = 1.0
+            existing.replaceCurrentItem(with: item)
+        } else {
+            player = AVPlayer(playerItem: item)
+        }
+        configureAudioSession()
+        player?.play()
+        isPlaying = true
+        NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
+        if let p = player {
+            attachObservers(to: p, item: item)
+        }
+    }
+
+    private func startCrossfadeHandoff(to nextURL: URL) {
+        let fadeDur = max(1.0, Double(crossfadeSeconds))
+        let oldPlayer = player
+        detachPlayerObservers()
+
+        let nextItem = AVPlayerItem(url: nextURL)
+        let incoming = AVPlayer(playerItem: nextItem)
+        incoming.volume = 0.0
+        configureAudioSession()
+        incoming.play()
+
+        player = incoming
+        fadePlayer = oldPlayer
+        isPlaying = true
+        NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
+        attachObservers(to: incoming, item: nextItem)
+
+        let start = Date()
+        fadeTimer?.invalidate()
+        fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
+            guard let self = self else {
+                timer.invalidate()
+                return
+            }
+            let p = min(1.0, max(0.0, Date().timeIntervalSince(start) / fadeDur))
+            // Equal-power crossfade curve
+            let inVol = Float(sin(p * .pi * 0.5))
+            let outVol = Float(cos(p * .pi * 0.5))
+            incoming.volume = inVol
+            oldPlayer?.volume = outVol
+            if p >= 1.0 {
+                timer.invalidate()
+                self.fadeTimer = nil
+                oldPlayer?.pause()
+                self.fadePlayer = nil
+                incoming.volume = 1.0
+            }
+        }
+    }
+
+    private func maybeStartAutoCrossfade() {
+        guard crossfadeSeconds > 0,
+              isPlaying,
+              !sleepEndOfSong,
+              repeatMode != .one,
+              (autoplayEnabled || repeatMode == .all || shuffleEnabled),
+              duration > Double(crossfadeSeconds) + 6.0,
+              let curId = currentSong?.video_id,
+              crossfadeStartedForId != curId else { return }
+
+        let remaining = duration - currentTime
+        if remaining <= Double(crossfadeSeconds) && remaining > 0.6 {
+            guard let next = pickNextSong() else { return }
+            crossfadeStartedForId = curId
+            fetchSongDetail(videoId: next.video_id) { [weak self] result in
+                guard let self = self, self.currentSong?.video_id == curId, self.isPlaying else { return }
+                if case .success(let (detail, streamURL, isLocal)) = result {
+                    self.activateSong(detail: detail, streamURL: streamURL, isLocalCache: isLocal, useFadeIn: true, pushHistory: true)
+                }
+            }
         }
     }
 
@@ -359,6 +540,7 @@ final class MusicPlayerService {
     }
 
     func pause() {
+        cancelCrossfade()
         player?.pause()
         isPlaying = false
         NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
@@ -400,6 +582,12 @@ final class MusicPlayerService {
     }
 
     private func handleSongEnded() {
+        if sleepEndOfSong {
+            sleepEndOfSong = false
+            pause()
+            setStatus("Đã tạm dừng khi hết bài.")
+            return
+        }
         if repeatMode == .one {
             seek(to: 0)
             resume()
@@ -486,7 +674,6 @@ final class MusicPlayerService {
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
-        // Exact feature requested by user: when "Lời khóa" is ON, replace the Artist line below Title with the LIVE lyric line!
         if lockLyricsEnabled, let line = activeLyricText(), !line.isEmpty {
             info[MPMediaItemPropertyArtist] = line
         } else {

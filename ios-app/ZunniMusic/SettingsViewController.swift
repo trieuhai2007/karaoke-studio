@@ -1,0 +1,264 @@
+import UIKit
+
+final class SettingsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    private let svc = MusicPlayerService.shared
+    private let cache = CacheManager.shared
+    private let theme = ThemeManager.shared
+    private let tableView = UITableView(frame: .zero, style: .grouped)
+
+    private var cacheStats: (files: Int, bytes: Int64) = (0, 0)
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        return theme.palette.isDark ? .lightContent : .default
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Cài đặt"
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(tableView)
+
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            tableView.topAnchor.constraint(equalTo: guide.topAnchor),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tableView.bottomAnchor.constraint(equalTo: guide.bottomAnchor)
+        ])
+
+        NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadTable), name: .zmLibraryUpdated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadTable), name: .zmPlaybackStateChanged, object: nil)
+        applyTheme()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshStats()
+    }
+
+    private func refreshStats() {
+        cacheStats = cache.stats()
+        tableView.reloadData()
+    }
+
+    @objc private func reloadTable() {
+        tableView.reloadData()
+    }
+
+    @objc private func applyTheme() {
+        let p = theme.palette
+        view.backgroundColor = p.bg
+        tableView.backgroundColor = p.bg
+        tableView.separatorColor = p.border
+        setNeedsStatusBarAppearanceUpdate()
+        tableView.reloadData()
+    }
+
+    // MARK: - Sections
+    // 0: Giao diện & Màn khóa
+    // 1: Phát nhạc (Crossfade, Autoplay, Sleep Timer)
+    // 2: Bộ nhớ đệm (Cache MP3 Offline)
+    // 3: Thư viện & Thông tin
+
+    func numberOfSections(in tableView: UITableView) -> Int {
+        return 4
+    }
+
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch section {
+        case 0: return "GIAO DIỆN & MÀN HÌNH KHÓA"
+        case 1: return "PHÁT NHẠC"
+        case 2: return "BỘ NHỚ ĐỆM OFFLINE (MP3)"
+        default: return "THƯ VIỆN & ỨNG DỤNG"
+        }
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch section {
+        case 0: return 2
+        case 1: return 3
+        case 2: return 3
+        default: return 2
+        }
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let p = theme.palette
+        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+        cell.backgroundColor = p.isDark ? UIColor(red: 0.11, green: 0.11, blue: 0.15, alpha: 1.0) : .white
+        cell.textLabel?.textColor = p.text
+        cell.detailTextLabel?.textColor = p.subText
+        cell.textLabel?.font = UIFont.systemFont(ofSize: 15, weight: .regular)
+        cell.detailTextLabel?.font = UIFont.systemFont(ofSize: 14)
+
+        switch indexPath.section {
+        case 0:
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "Giao diện tối (Dark Mode)"
+                let sw = UISwitch()
+                sw.isOn = theme.isDarkMode
+                sw.onTintColor = p.accent
+                sw.addTarget(self, action: #selector(onToggleDark(_:)), for: .valueChanged)
+                cell.accessoryView = sw
+                cell.selectionStyle = .none
+            } else {
+                cell.textLabel?.text = "Lời khóa (thay dòng nghệ sĩ)"
+                let sw = UISwitch()
+                sw.isOn = svc.lockLyricsEnabled
+                sw.onTintColor = p.accent
+                sw.addTarget(self, action: #selector(onToggleLockLyrics(_:)), for: .valueChanged)
+                cell.accessoryView = sw
+                cell.selectionStyle = .none
+            }
+        case 1:
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "Crossfade (chuyển bài mượt)"
+                cell.detailTextLabel?.text = svc.crossfadeSeconds == 0 ? "Tắt" : "\(svc.crossfadeSeconds) giây"
+                cell.accessoryType = .disclosureIndicator
+            } else if indexPath.row == 1 {
+                cell.textLabel?.text = "Tự động phát tiếp (Autoplay)"
+                let sw = UISwitch()
+                sw.isOn = svc.autoplayEnabled
+                sw.onTintColor = p.accent
+                sw.addTarget(self, action: #selector(onToggleAutoplay(_:)), for: .valueChanged)
+                cell.accessoryView = sw
+                cell.selectionStyle = .none
+            } else {
+                cell.textLabel?.text = "Hẹn giờ tắt nhạc"
+                cell.detailTextLabel?.text = svc.sleepTimerLabel()
+                cell.accessoryType = .disclosureIndicator
+            }
+        case 2:
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "Đã lưu trên máy"
+                cell.detailTextLabel?.text = "\(cacheStats.files) bài · \(CacheManager.formatBytes(cacheStats.bytes))"
+                cell.selectionStyle = .none
+            } else if indexPath.row == 1 {
+                cell.textLabel?.text = "Giới hạn bộ nhớ đệm"
+                cell.detailTextLabel?.text = cache.maxCacheMB == 0 ? "Tắt cache" : (cache.maxCacheMB >= 1024 ? "\(cache.maxCacheMB / 1024) GB" : "\(cache.maxCacheMB) MB")
+                cell.accessoryType = .disclosureIndicator
+            } else {
+                cell.textLabel?.text = "Xóa toàn bộ bộ nhớ đệm"
+                cell.textLabel?.textColor = p.accent
+                cell.detailTextLabel?.text = nil
+            }
+        default:
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "Làm mới thư viện nhạc"
+                cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
+            } else {
+                cell.textLabel?.text = "Zunni Music (iOS 12+)"
+                cell.detailTextLabel?.text = "v0.2.0"
+                cell.selectionStyle = .none
+            }
+        }
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        switch (indexPath.section, indexPath.row) {
+        case (1, 0):
+            showCrossfadePicker()
+        case (1, 2):
+            showSleepTimerPicker()
+        case (2, 1):
+            showCacheLimitPicker()
+        case (2, 2):
+            confirmClearCache()
+        case (3, 0):
+            svc.refreshCatalog()
+            showAlert(title: "Đang làm mới", message: "Đang tải lại danh sách bài hát mới nhất từ Cloud...")
+        default:
+            break
+        }
+    }
+
+    @objc private func onToggleDark(_ sender: UISwitch) {
+        theme.isDarkMode = sender.isOn
+    }
+
+    @objc private func onToggleLockLyrics(_ sender: UISwitch) {
+        svc.lockLyricsEnabled = sender.isOn
+    }
+
+    @objc private func onToggleAutoplay(_ sender: UISwitch) {
+        svc.autoplayEnabled = sender.isOn
+    }
+
+    private func showCrossfadePicker() {
+        let sheet = UIAlertController(title: "Crossfade chuyển bài", message: nil, preferredStyle: .actionSheet)
+        for sec in [0, 2, 3, 5] {
+            let label = sec == 0 ? "Tắt" : "\(sec) giây"
+            sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                self?.svc.crossfadeSeconds = sec
+                self?.tableView.reloadData()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func showSleepTimerPicker() {
+        let sheet = UIAlertController(title: "Hẹn giờ tắt nhạc", message: nil, preferredStyle: .actionSheet)
+        let options: [(String, Int)] = [
+            ("Tắt hẹn giờ", 0),
+            ("15 phút", 15),
+            ("30 phút", 30),
+            ("45 phút", 45),
+            ("60 phút", 60),
+            ("Hết bài đang phát", -1)
+        ]
+        for (title, mins) in options {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.svc.setSleepTimer(minutes: mins)
+                self?.tableView.reloadData()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func showCacheLimitPicker() {
+        let sheet = UIAlertController(title: "Giới hạn bộ nhớ đệm MP3", message: "Bài đã nghe sẽ tự lưu lại để lần sau phát tức thì không tốn 4G.", preferredStyle: .actionSheet)
+        let options: [(String, Int)] = [
+            ("Tắt cache (chỉ stream)", 0),
+            ("200 MB (~40 bài)", 200),
+            ("500 MB (~100 bài)", 500),
+            ("1 GB (~210 bài)", 1024),
+            ("2 GB (~430 bài)", 2048)
+        ]
+        for (title, mb) in options {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.cache.maxCacheMB = mb
+                self?.refreshStats()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    private func confirmClearCache() {
+        let alert = UIAlertController(
+            title: "Xóa bộ nhớ đệm?",
+            message: "Sẽ xóa \(cacheStats.files) file nhạc đã cache (\(CacheManager.formatBytes(cacheStats.bytes))) trên máy.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Xóa ngay", style: .destructive) { [weak self] _ in
+            self?.cache.clearAll {
+                self?.refreshStats()
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func showAlert(title: String, message: String) {
+        let a = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "OK", style: .default))
+        present(a, animated: true)
+    }
+}
