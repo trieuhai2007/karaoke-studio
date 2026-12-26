@@ -1,22 +1,28 @@
-/* Karaoke Studio v0.0.1-alpha — Unified Experience (Shared Library + Personal YouTube Music)
- * - No 2-mode picker popup on launch: everyone uses the Shared Library immediately!
- * - Public Tauri build hides /admin completely and caches Worker MP3s to local SSD.
- * - Optional YouTube Music sign-in (in-app Tauri WebView login, browser cookies, or manual cookies.txt)
- *   lets users sing any brand-new YouTube Music song locally with lightweight Open-Unmix HQ ONNX.
+/* Karaoke Studio v0.0.1-alpha — Unified Experience + Grouped Settings (BitChord-PC / ytm-rs inspired)
+ * - Always-visible YouTube Music account pill in the header.
+ * - Clean 2-column Settings modal: Account & YT Music, Playback & Lyrics, Appearance, Separator & Cache, System.
+ * - Public Tauri build hides Admin tools completely and caches Worker MP3s to local SSD.
  */
 (function () {
   "use strict";
 
   const APP_VERSION = "0.0.1-alpha";
   const DEFAULT_SHARED_WEB_URL = "https://karaoke-studio-el8.pages.dev";
-  const DEFAULT_SHARED_GATEWAY_URL = "https://karaoke-media-gateway.karaohyeah.workers.dev";
   const STORAGE_KEY_PROFILE = "karaoke_desktop_profile_v1";
 
-  let _modalEl = null;
-  let _backendNotice = "";
+  const TAB_TITLES = {
+    account: "Tài khoản & YouTube Music",
+    playback: "Phát nhạc",
+    appearance: "Giao diện & Hiển thị lời",
+    "audio-cache": "Tách beat & Bộ nhớ đệm",
+    system: "Hệ thống & Quản trị",
+  };
+
+  let _activeTab = "account";
   let _cacheStats = null;
-  let _ytAuthStatus = { has_cookies_file: false, cookies_browser: "", connected: false };
+  let _ytAuthStatus = { has_cookie_file: false, cookies_browser: "", connected: false };
   let _loginWinOpen = false;
+  let _statusMsg = "";
 
   function _isTauri() {
     return Boolean(window.__KARAOKE_TAURI__ || window.__TAURI__);
@@ -28,6 +34,10 @@
 
   function _isLocalOrigin() {
     return /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "");
+  }
+
+  function _localApiBase() {
+    return _isLocalOrigin() ? "" : (_isTauri() ? "http://127.0.0.1:8000" : "");
   }
 
   function _tauriInvoke(cmd, args) {
@@ -61,103 +71,117 @@
     } catch (_) {}
   }
 
-  function _applyAdminVisibility() {
-    if (!_isPublicDesktopBuild()) return;
-    const adminBtn = document.getElementById("btn-menu-admin-pro");
-    if (adminBtn) adminBtn.style.display = "none";
-  }
-
   function _esc(s) {
     return String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  function _ensureModal() {
-    if (_modalEl) return _modalEl;
-    const wrap = document.createElement("div");
-    wrap.id = "desktop-mode-modal";
-    wrap.className = "dm-backdrop";
-    wrap.innerHTML = `<div class="dm-modal" role="dialog" aria-modal="true" aria-labelledby="dm-modal-title"></div>`;
-    wrap.addEventListener("click", (e) => {
-      if (e.target === wrap) closeDesktopModeModal();
-    });
-    document.body.appendChild(wrap);
-    _modalEl = wrap;
-    return wrap;
+  function _applyAdminVisibility() {
+    if (!_isPublicDesktopBuild()) return;
+    const adminGroup = document.getElementById("settings-admin-group");
+    if (adminGroup) adminGroup.style.display = "none";
+    const adminBtn = document.getElementById("btn-menu-admin-pro");
+    if (adminBtn) adminBtn.style.display = "none";
   }
 
-  function _render() {
-    const modal = _ensureModal();
-    const box = modal.querySelector(".dm-modal");
-    const profile = _loadLocalProfile();
-    const displayVer = window.__KARAOKE_VERSION__ || APP_VERSION;
+  function _syncHeaderAccountPill() {
+    const pill = document.getElementById("btn-yt-account");
+    if (!pill) return;
+    const connected = Boolean(_ytAuthStatus.connected);
+    // Đã đăng nhập rồi thì ẩn nút trên header cho gọn diện tích (vẫn quản lý được trong Cài đặt → Tài khoản & YT).
+    pill.style.display = connected ? "none" : "";
+    pill.classList.toggle("connected", connected);
+    const lbl = pill.querySelector(".acct-label");
+    if (lbl) {
+      lbl.textContent = "Đăng nhập YT";
+    }
+    pill.title = "Đăng nhập YouTube Music để hát ngay bài mới chưa có trong kho chung";
+  }
+
+  function _syncPinRowVisibility() {
+    const pinBtn = document.getElementById("btn-logout-pin");
+    const pinRow = document.getElementById("st-row-logout-pin");
+    if (pinBtn && pinRow) {
+      pinRow.style.display = pinBtn.style.display === "none" ? "none" : "";
+    }
+  }
+
+  function _renderAccountMount() {
+    const mount = document.getElementById("settings-yt-mount");
+    if (!mount) return;
     const canTalkLocal = _isLocalOrigin() || _isTauri();
+    const connected = Boolean(_ytAuthStatus.connected);
 
-    const ytBadge = _ytAuthStatus.connected
-      ? `<span style="color:#86efac;font-weight:700;">✅ Đã kết nối YouTube${_ytAuthStatus.cookies_browser ? ` (${_esc(_ytAuthStatus.cookies_browser)})` : ""}</span>`
-      : `<span style="color:#fcd34d;font-weight:600;">⚪ Chưa đăng nhập (vẫn hát kho chung 3,500+ bài bình thường)</span>`;
+    const statusBadge = connected
+      ? `<span style="color:#86efac;font-weight:700;">● Đã kết nối${_ytAuthStatus.cookies_browser ? ` (${_esc(_ytAuthStatus.cookies_browser)})` : ""}</span>`
+      : `<span style="color:#fcd34d;font-weight:600;">● Chưa đăng nhập</span>`;
 
-    const noticeHtml = _backendNotice
-      ? `<div class="dm-guide" style="margin-bottom:12px;border-color:rgba(251,191,36,0.5);background:rgba(251,191,36,0.12);color:#fde68a;">⚠️ ${_esc(_backendNotice)}</div>`
-      : "";
-
-    const cacheInfoHtml = (_isTauri() && _cacheStats)
-      ? `<div class="dm-guide" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
-          <span>💾 Cache nhạc SSD: <strong>${(_cacheStats.bytes / (1024 * 1024)).toFixed(1)} MB</strong> (${_cacheStats.files} file / tối đa ${_cacheStats.max_cache_gb || "∞"} GB)</span>
-          <button type="button" class="dm-btn" id="dm-clear-mp3-cache" style="padding:5px 10px;font-size:12px;">Dọn cache</button>
-        </div>`
-      : "";
-
-    const tauriLoginHtml = _isTauri()
+    const tauriRow = _isTauri()
       ? `
-        <div class="dm-field">
-          <label>Cách 1: Đăng nhập Google / YouTube ngay trong app (Khuyên dùng)</label>
+        <div class="st-row">
+          <div class="st-row-info">
+            <div class="st-row-label">Đăng nhập Google ngay trong app</div>
+            <div class="st-row-desc">Khuyên dùng — mở cửa sổ YouTube Music chính chủ, sau đó bấm Lưu phiên.</div>
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="dm-btn primary" id="dm-btn-yt-login">🔑 Mở cửa sổ đăng nhập Google</button>
-            <button type="button" class="dm-btn" id="dm-btn-yt-export" style="${_loginWinOpen ? "" : "opacity:0.85;"}">✅ Đã đăng nhập xong → Lưu phiên</button>
+            <button type="button" class="st-pill-btn primary" id="dm-btn-yt-login">🔑 Đăng nhập Google</button>
+            <button type="button" class="st-pill-btn" id="dm-btn-yt-export" style="${_loginWinOpen ? "" : "opacity:0.88;"}">✅ Lưu phiên</button>
           </div>
         </div>`
       : "";
 
-    const browserCookieHtml = canTalkLocal
+    const browserRow = canTalkLocal
       ? `
-        <div class="dm-field">
-          <label for="dm-cookie-browser">${_isTauri() ? "Cách 2: " : ""}Tự dùng phiên đăng nhập sẵn có từ trình duyệt</label>
-          <div style="display:flex;gap:8px;">
-            <select id="dm-cookie-browser" class="dm-select" style="flex:1;">
-              <option value="" ${!_ytAuthStatus.cookies_browser ? "selected" : ""}>— Không dùng tự động từ trình duyệt —</option>
+        <div class="st-row">
+          <div class="st-row-info">
+            <div class="st-row-label">Tự dùng phiên từ trình duyệt trên máy</div>
+            <div class="st-row-desc">Tự đọc cookie YouTube từ trình duyệt bạn đã đăng nhập sẵn.</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="dm-cookie-browser" class="st-select">
+              <option value="" ${!_ytAuthStatus.cookies_browser ? "selected" : ""}>— Tắt —</option>
               <option value="chrome" ${_ytAuthStatus.cookies_browser === "chrome" ? "selected" : ""}>Google Chrome</option>
               <option value="safari" ${_ytAuthStatus.cookies_browser === "safari" ? "selected" : ""}>Safari (macOS)</option>
               <option value="edge" ${_ytAuthStatus.cookies_browser === "edge" ? "selected" : ""}>Microsoft Edge</option>
               <option value="firefox" ${_ytAuthStatus.cookies_browser === "firefox" ? "selected" : ""}>Firefox</option>
               <option value="brave" ${_ytAuthStatus.cookies_browser === "brave" ? "selected" : ""}>Brave</option>
             </select>
-            <button type="button" class="dm-btn" id="dm-btn-save-browser">Áp dụng</button>
+            <button type="button" class="st-pill-btn" id="dm-btn-save-browser">Áp dụng</button>
           </div>
         </div>`
       : "";
 
-    box.innerHTML = `
-      <div class="dm-head">
-        <span class="dm-badge">Karaoke Studio v${_esc(displayVer)}</span>
-        <button type="button" class="dm-btn" style="padding:5px 10px;" onclick="closeDesktopModeModal()">✕</button>
+    mount.innerHTML = `
+      <div class="dm-hero-card">
+        <div>
+          <div style="font-size:14.5px;font-weight:700;margin-bottom:3px;">Tài khoản YouTube Music</div>
+          <div style="font-size:12.5px;color:rgba(235,240,255,0.75);">${statusBadge}</div>
+        </div>
+        <div style="font-size:12px;color:rgba(235,240,255,0.7);">Kho chung <strong>3,500+ bài HQ</strong> luôn sẵn sàng ngay cả khi chưa đăng nhập</div>
       </div>
-      <h2 id="dm-modal-title" class="dm-title">🎵 YouTube Music &amp; Bộ nhớ đệm</h2>
-      <p class="dm-sub" style="margin-bottom:12px;">Trạng thái YouTube: ${ytBadge}</p>
-      ${noticeHtml}
 
-      <div class="dm-guide" style="margin-bottom:14px;">
+      <div class="dm-guide">
         <strong>💡 Vì sao nên đăng nhập YouTube Music?</strong>
-        <ol>
-          <li><strong>Kho chung 3,500+ bài chuẩn Roformer HQ</strong> luôn hát được ngay <strong>không cần đăng nhập</strong>.</li>
-          <li>Chỉ khi bạn tìm <strong>bài mới tinh chưa có trong kho</strong> từ YouTube Music, phiên đăng nhập giúp vượt lỗi kiểm tra bot của YouTube (<em>"Sign in to confirm you're not a bot"</em>) và giữ chất lượng âm thanh chuẩn (kể cả gói YouTube Music Premium của bạn).</li>
-          <li><strong>An toàn tuyệt đối:</strong> Cookies chỉ lưu cục bộ trên máy bạn (<code>0600</code>), không bao giờ gửi về máy chủ bên ngoài, và nhạc mới được tách siêu tốc bằng model nhẹ <strong>Open-Unmix HQ (~34 MB)</strong> ngay trên máy bạn.</li>
-        </ol>
+        <ul>
+          <li><strong>Hát bài mới tinh chưa có trong kho chung:</strong> vượt lỗi kiểm tra bot của YouTube khi tải nhạc mới.</li>
+          <li><strong>Giữ chất lượng âm thanh cao nhất</strong> từ tài khoản YouTube Music (kể cả gói Premium) và tách beat siêu tốc bằng model nhẹ <strong>Open-Unmix HQ (~34 MB)</strong>.</li>
+          <li><strong>Riêng tư tuyệt đối:</strong> phiên đăng nhập chỉ lưu cục bộ trên máy bạn (<code>0600</code>), không gửi ra ngoài.</li>
+        </ul>
       </div>
 
-      ${tauriLoginHtml}
-      ${browserCookieHtml}
+      <div class="st-group">
+        <div class="st-group-title">Phương thức kết nối</div>
+        ${tauriRow}
+        ${browserRow}
+        ${!tauriRow && !browserRow ? `
+        <div class="st-row">
+          <div class="st-row-info">
+            <div class="st-row-label">Bản Web đang chạy chế độ Kho nhạc chung</div>
+            <div class="st-row-desc">Tải ứng dụng Karaoke Studio Desktop để đăng nhập YouTube Music và tách bài mới trực tiếp trên máy.</div>
+          </div>
+        </div>` : ""}
+      </div>
 
-      <details class="dm-guide" style="margin-bottom:14px;">
+      <details class="dm-guide">
         <summary>📋 Hoặc dán cookies.txt thủ công (dự phòng)</summary>
         <div style="margin-top:8px;">
           <textarea id="dm-cookies" class="dm-textarea" placeholder="Dán nội dung cookies.txt (Netscape format)..."></textarea>
@@ -167,74 +191,47 @@
         </div>
       </details>
 
-      ${cacheInfoHtml}
-
-      <details class="dm-guide" style="margin-bottom:8px;">
-        <summary>⚙️ Cài đặt nâng cao (Model tách beat, giới hạn cache SSD${_isTauri() ? ", thư mục repo" : ""})</summary>
-        <div style="margin-top:10px;">
-          ${canTalkLocal ? `
-          <div class="dm-field">
-            <label for="dm-local-model">Model tách bài mới trên máy</label>
-            <select id="dm-local-model" class="dm-select">
-              <option value="umxhq_vocals.onnx" ${profile.local_model !== "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ? "selected" : ""}>⚡ Siêu nhẹ Open-Unmix HQ (~34MB — mặc định, chạy mọi máy)</option>
-              <option value="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ${profile.local_model === "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ? "selected" : ""}>🏆 Siêu nét Mel-Roformer (~450MB — cần Apple Silicon / GPU rời)</option>
-            </select>
-          </div>` : ""}
-          <div class="dm-field">
-            <label for="dm-max-cache">Giới hạn dung lượng cache SSD (GB, 0 = không giới hạn)</label>
-            <input id="dm-max-cache" class="dm-input" type="number" min="0" max="500" value="${Number(profile.max_cache_gb ?? 20)}" />
-          </div>
-          ${_isTauri() ? `
-          <div class="dm-field">
-            <label for="dm-repo-dir">Thư mục repo Local (tùy chọn — chứa <code>app.py</code> &amp; <code>venv/</code>)</label>
-            <input id="dm-repo-dir" class="dm-input" type="text" placeholder="/Users/ban/Documents/karaoke-local" value="${_esc(profile.repo_dir || "")}" />
-          </div>` : ""}
-          <div style="display:flex;justify-content:flex-end;">
-            <button type="button" class="dm-btn primary" id="dm-save-advanced">💾 Lưu cài đặt</button>
-          </div>
-        </div>
-      </details>
-
-      <div id="dm-status" class="dm-status"></div>
+      <div id="dm-status" class="dm-status">${_esc(_statusMsg)}</div>
     `;
 
     const setSt = (msg) => {
+      _statusMsg = msg;
       const el = document.getElementById("dm-status");
       if (el) el.textContent = msg;
     };
 
-    const btnYtLogin = box.querySelector("#dm-btn-yt-login");
+    const btnYtLogin = mount.querySelector("#dm-btn-yt-login");
     if (btnYtLogin) {
       btnYtLogin.onclick = async () => {
         setSt("⏳ Đang mở cửa sổ đăng nhập Google / YouTube Music...");
         try {
           await _tauriInvoke("open_youtube_login_window", {});
           _loginWinOpen = true;
-          setSt("🔑 Hãy đăng nhập tài khoản Google trong cửa sổ vừa mở. Khi thấy trang YouTube Music, bấm 'Đã đăng nhập xong → Lưu phiên'.");
+          setSt("🔑 Hãy đăng nhập tài khoản Google trong cửa sổ vừa mở. Khi vào trang YouTube Music, bấm '✅ Lưu phiên'.");
         } catch (err) {
           setSt("⚠️ " + String(err));
         }
       };
     }
 
-    const btnYtExport = box.querySelector("#dm-btn-yt-export");
+    const btnYtExport = mount.querySelector("#dm-btn-yt-export");
     if (btnYtExport) {
       btnYtExport.onclick = async () => {
         setSt("⏳ Đang đọc phiên đăng nhập YouTube và lưu cục bộ...");
         try {
           const res = await _tauriInvoke("export_youtube_cookies", {});
           if (res && res.cookies_text && (_isLocalOrigin() || _isTauri())) {
-            const localBase = _isLocalOrigin() ? "" : "http://127.0.0.1:8000";
-            await fetch(`${localBase}/api/system/cookies`, {
+            await fetch(`${_localApiBase()}/api/system/cookies`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ cookies_text: res.cookies_text }),
             }).catch(() => {});
           }
           _loginWinOpen = false;
-          _ytAuthStatus = { ..._ytAuthStatus, has_cookies_file: true, connected: true };
-          _render();
-          setSt(`✅ Đã lưu ${res?.count || ""} cookies YouTube cục bộ thành công! Giờ bạn có thể hát ngay bài mới từ YouTube Music.`);
+          _ytAuthStatus = { ..._ytAuthStatus, has_cookie_file: true, connected: true };
+          _syncHeaderAccountPill();
+          _statusMsg = `✅ Đã lưu ${res?.count || ""} cookies YouTube cục bộ thành công!`;
+          _renderAccountMount();
           if (typeof showToast === "function") showToast("✅ Đã kết nối tài khoản YouTube Music!");
         } catch (err) {
           setSt("⚠️ " + String(err));
@@ -242,66 +239,126 @@
       };
     }
 
-    const btnSaveBrowser = box.querySelector("#dm-btn-save-browser");
+    const btnSaveBrowser = mount.querySelector("#dm-btn-save-browser");
     if (btnSaveBrowser) {
       btnSaveBrowser.onclick = async () => {
         const browser = document.getElementById("dm-cookie-browser")?.value || "";
-        const localBase = _isLocalOrigin() ? "" : "http://127.0.0.1:8000";
         setSt("⏳ Đang áp dụng cấu hình trình duyệt...");
         try {
-          const r = await fetch(`${localBase}/api/system/cookies-browser`, {
+          const r = await fetch(`${_localApiBase()}/api/system/cookies-browser`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ browser }),
           });
           const d = window.safeJson ? await window.safeJson(r) : await r.json();
           if (!r.ok) throw new Error(d.detail || "Không lưu được cấu hình trình duyệt.");
-          _ytAuthStatus = { ..._ytAuthStatus, cookies_browser: browser, connected: Boolean(browser || _ytAuthStatus.has_cookies_file) };
-          _render();
-          setSt(d.message || "✅ Đã cập nhật!");
+          _ytAuthStatus = {
+            ..._ytAuthStatus,
+            cookies_browser: browser,
+            connected: Boolean(browser || _ytAuthStatus.has_cookie_file),
+          };
+          _syncHeaderAccountPill();
+          _statusMsg = d.message || "✅ Đã cập nhật!";
+          _renderAccountMount();
         } catch (err) {
-          setSt("⚠️ Cần chạy backend Local để dùng tính năng tự đọc từ trình duyệt: " + err.message);
+          setSt("⚠️ Cần chạy backend Local để dùng tính năng này: " + err.message);
         }
       };
     }
 
-    const btnSaveCookies = box.querySelector("#dm-btn-save-cookies");
+    const btnSaveCookies = mount.querySelector("#dm-btn-save-cookies");
     if (btnSaveCookies) {
       btnSaveCookies.onclick = async () => {
         const txt = (document.getElementById("dm-cookies")?.value || "").trim();
         if (!txt) { setSt("⚠️ Hãy dán nội dung cookies.txt trước."); return; }
-        const localBase = _isLocalOrigin() ? "" : (_isTauri() ? "http://127.0.0.1:8000" : "");
         setSt("⏳ Đang lưu cookies.txt...");
         try {
-          const r = await fetch(`${localBase}/api/system/cookies`, {
+          const r = await fetch(`${_localApiBase()}/api/system/cookies`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ cookies_text: txt }),
           });
           const d = window.safeJson ? await window.safeJson(r) : await r.json();
           if (!r.ok) throw new Error(d.detail || "Cookies không hợp lệ.");
-          _ytAuthStatus = { ..._ytAuthStatus, has_cookies_file: true, connected: true };
-          _render();
-          setSt(d.message || "✅ Đã lưu cookies.txt!");
+          _ytAuthStatus = { ..._ytAuthStatus, has_cookie_file: true, connected: true };
+          _syncHeaderAccountPill();
+          _statusMsg = d.message || "✅ Đã lưu cookies.txt!";
+          _renderAccountMount();
         } catch (err) {
           setSt("⚠️ " + err.message);
         }
       };
     }
+  }
 
-    const clrBtn = box.querySelector("#dm-clear-mp3-cache");
+  function _renderCacheMount() {
+    const mount = document.getElementById("settings-cache-mount");
+    if (!mount) return;
+    const profile = _loadLocalProfile();
+    const canTalkLocal = _isLocalOrigin() || _isTauri();
+
+    const ssdRow = (_isTauri() && _cacheStats)
+      ? `
+        <div class="st-row">
+          <div class="st-row-info">
+            <div class="st-row-label">Bộ nhớ đệm nhạc trên SSD</div>
+            <div class="st-row-desc">Đang dùng <strong>${(_cacheStats.bytes / (1024 * 1024)).toFixed(1)} MB</strong> (${_cacheStats.files} file / tối đa ${_cacheStats.max_cache_gb || "∞"} GB).</div>
+          </div>
+          <button type="button" class="st-pill-btn" id="dm-clear-mp3-cache">🧹 Dọn cache MP3</button>
+        </div>`
+      : "";
+
+    mount.innerHTML = `
+      <div class="st-group">
+        <div class="st-group-title">Model tách beat &amp; Lưu trữ cục bộ</div>
+        ${canTalkLocal ? `
+        <div class="st-row">
+          <div class="st-row-info">
+            <div class="st-row-label">Model tách bài mới trên máy</div>
+            <div class="st-row-desc">Open-Unmix HQ (~34 MB) chạy nhanh không cần GPU rời.</div>
+          </div>
+          <select id="dm-local-model" class="st-select">
+            <option value="umxhq_vocals.onnx" ${profile.local_model !== "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ? "selected" : ""}>⚡ Open-Unmix HQ (~34MB)</option>
+            <option value="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ${profile.local_model === "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ? "selected" : ""}>🏆 Mel-Roformer (~450MB)</option>
+          </select>
+        </div>` : ""}
+        ${ssdRow}
+        <div class="st-row">
+          <div class="st-row-info">
+            <div class="st-row-label">Giới hạn dung lượng cache SSD (GB)</div>
+            <div class="st-row-desc">Nhập 0 để không giới hạn; tự dọn bài cũ nhất khi vượt ngưỡng.</div>
+          </div>
+          <input id="dm-max-cache" class="dm-input" style="width:96px;text-align:center;" type="number" min="0" max="500" value="${Number(profile.max_cache_gb ?? 20)}" />
+        </div>
+        ${_isTauri() ? `
+        <div class="st-row">
+          <div class="st-row-info">
+            <div class="st-row-label">Thư mục repo Local (tùy chọn)</div>
+            <div class="st-row-desc">Chứa <code>app.py</code> &amp; <code>venv/</code> để tự khởi chạy backend cục bộ.</div>
+          </div>
+          <input id="dm-repo-dir" class="dm-input" style="width:230px;" type="text" placeholder="/Users/ban/Documents/karaoke-local" value="${_esc(profile.repo_dir || "")}" />
+        </div>` : ""}
+        <div class="st-row" style="justify-content:flex-end;">
+          <button type="button" class="st-pill-btn primary" id="dm-save-advanced">💾 Lưu cài đặt</button>
+        </div>
+      </div>
+    `;
+
+    const clrBtn = mount.querySelector("#dm-clear-mp3-cache");
     if (clrBtn) {
       clrBtn.onclick = async () => {
         try {
           const freed = await _tauriInvoke("clear_media_cache", {});
           _cacheStats = await _tauriInvoke("get_media_cache_stats", {});
-          _render();
-          setSt(`🧹 Đã dọn ${(Number(freed || 0) / (1024 * 1024)).toFixed(1)} MB cache MP3.`);
+          _renderCacheMount();
+          if (typeof showToast === "function") {
+            showToast(`🧹 Đã dọn ${(Number(freed || 0) / (1024 * 1024)).toFixed(1)} MB cache MP3.`);
+          }
         } catch (_) {}
       };
     }
 
-    const btnSaveAdv = box.querySelector("#dm-save-advanced");
+    const btnSaveAdv = mount.querySelector("#dm-save-advanced");
     if (btnSaveAdv) {
       btnSaveAdv.onclick = async () => {
         const maxCacheGb = Math.max(0, Number(document.getElementById("dm-max-cache")?.value ?? 20));
@@ -316,7 +373,6 @@
           max_cache_gb: maxCacheGb,
         };
         _saveLocalProfile(nextProfile);
-        setSt("⏳ Đang lưu cài đặt...");
         if (_isTauri()) {
           try {
             await _tauriInvoke("save_app_profile", {
@@ -331,9 +387,8 @@
           } catch (_) {}
         }
         if (canTalkLocal) {
-          const localBase = _isLocalOrigin() ? "" : "http://127.0.0.1:8000";
           try {
-            await fetch(`${localBase}/api/separator-config`, {
+            await fetch(`${_localApiBase()}/api/separator-config`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -347,11 +402,83 @@
             });
           } catch (_) {}
         }
-        setSt("✅ Đã lưu cài đặt!");
-        if (typeof showToast === "function") showToast("✅ Đã lưu cài đặt YouTube & Cache!");
+        if (typeof showToast === "function") showToast("✅ Đã lưu cài đặt tách beat & cache!");
       };
     }
   }
+
+  function _refreshDynamicStatus() {
+    const tasks = [];
+    if (_isTauri()) {
+      tasks.push(
+        _tauriInvoke("get_app_profile", {}).then((rp) => {
+          if (rp && typeof rp === "object") _saveLocalProfile({ ..._loadLocalProfile(), ...rp });
+        }).catch(() => {}),
+        _tauriInvoke("get_media_cache_stats", {}).then((st) => {
+          if (st && typeof st === "object") _cacheStats = st;
+        }).catch(() => {})
+      );
+    }
+    if (_isLocalOrigin() || _isTauri()) {
+      tasks.push(
+        fetch(`${_localApiBase()}/api/system/youtube-auth-status`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => { if (d && typeof d === "object") _ytAuthStatus = d; })
+          .catch(() => {})
+      );
+    }
+    return Promise.allSettled(tasks).then(() => {
+      _syncHeaderAccountPill();
+      _renderAccountMount();
+      _renderCacheMount();
+    });
+  }
+
+  window.switchSettingsTab = function (tabName) {
+    const tab = TAB_TITLES[tabName] ? tabName : "account";
+    _activeTab = tab;
+    const modal = document.getElementById("settings-modal");
+    if (!modal) return;
+    modal.querySelectorAll(".st-nav-item").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-st-tab") === tab);
+    });
+    modal.querySelectorAll(".st-pane").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-st-pane") === tab);
+    });
+    const heading = document.getElementById("st-pane-heading");
+    if (heading) heading.textContent = TAB_TITLES[tab] || "Cài đặt";
+    _syncPinRowVisibility();
+  };
+
+  window.openSettingsModal = function (tabName) {
+    const modal = document.getElementById("settings-modal");
+    if (!modal) return;
+    if (typeof closeMoreMenu === "function") closeMoreMenu();
+    const verEl = document.getElementById("st-app-ver");
+    if (verEl) verEl.textContent = `v${window.__KARAOKE_VERSION__ || APP_VERSION}`;
+    _applyAdminVisibility();
+    _renderAccountMount();
+    _renderCacheMount();
+    window.switchSettingsTab(tabName || _activeTab || "account");
+    modal.classList.add("open");
+    modal.setAttribute("aria-hidden", "false");
+    _refreshDynamicStatus();
+  };
+
+  window.closeSettingsModal = function () {
+    const modal = document.getElementById("settings-modal");
+    if (!modal) return;
+    modal.classList.remove("open");
+    modal.setAttribute("aria-hidden", "true");
+  };
+
+  // Backwards compatibility aliases
+  window.openDesktopModeModal = function () {
+    window.openSettingsModal("account");
+  };
+  window.closeDesktopModeModal = function () {
+    window.closeSettingsModal();
+  };
 
   // Option A (Tauri desktop): download & cache Worker MP3s to local SSD and return 127.0.0.1 Range URLs.
   window.karaokeResolveCachedSongUrls = async function (song) {
@@ -392,46 +519,23 @@
     return out;
   };
 
-  window.openDesktopModeModal = function () {
-    _render();
-    _ensureModal().classList.add("open");
-    const tasks = [];
-    if (_isTauri()) {
-      tasks.push(
-        _tauriInvoke("get_app_profile", {}).then((rp) => {
-          if (rp && typeof rp === "object") _saveLocalProfile({ ..._loadLocalProfile(), ...rp });
-        }).catch(() => {}),
-        _tauriInvoke("get_media_cache_stats", {}).then((st) => {
-          if (st && typeof st === "object") _cacheStats = st;
-        }).catch(() => {})
-      );
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const modal = document.getElementById("settings-modal");
+      if (modal && modal.classList.contains("open")) {
+        window.closeSettingsModal();
+      }
     }
-    if (_isLocalOrigin() || _isTauri()) {
-      const localBase = _isLocalOrigin() ? "" : "http://127.0.0.1:8000";
-      tasks.push(
-        fetch(`${localBase}/api/system/youtube-auth-status`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => { if (d && typeof d === "object") _ytAuthStatus = d; })
-          .catch(() => {})
-      );
-    }
-    if (tasks.length) Promise.allSettled(tasks).then(() => _render());
-  };
-
-  window.closeDesktopModeModal = function () {
-    if (_modalEl) _modalEl.classList.remove("open");
-  };
+  });
 
   async function _init() {
     _applyAdminVisibility();
-    // Unified experience: never block first launch with a 2-mode selection popup!
-    if (!_isTauri()) return;
-    try {
-      const rustProfile = await _tauriInvoke("get_app_profile", {});
-      if (rustProfile && typeof rustProfile === "object") {
-        _saveLocalProfile({ ..._loadLocalProfile(), ...rustProfile });
-      }
-    } catch (_) {}
+    _syncHeaderAccountPill();
+    _refreshDynamicStatus();
+    const m = String(window.location.hash || "").match(/^#settings=([a-z-]+)$/i);
+    if (m && TAB_TITLES[m[1]]) {
+      window.openSettingsModal(m[1]);
+    }
   }
 
   if (document.readyState === "loading") {

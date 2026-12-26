@@ -5046,9 +5046,7 @@ function _startAppAfterAuth() {
         })
         .catch(() => {});
     }
-    if (!cloudModeActive) {
-      setTimeout(() => openSetupWizard(false), 380);
-    }
+    // Không tự bung Setup Wizard chặn màn hình lần đầu — người dùng có thể mở lại trong Cài đặt → Tách beat & Cache.
     if (activeDeviceProfile === "tv" && !activeHostRoom && !activeGuestRoom) {
       createKaraokeRoom().then(() => _syncTvQrCornerUI()).catch(() => {});
     }
@@ -5710,11 +5708,9 @@ function renderPlaylistTabs() {
   const activeBar = document.getElementById("playlist-active-bar");
   if (!bar) return;
 
-  const hotCount = libraryCache.filter(s => (Number(s.play_count) || 0) > 0).length;
   const unrevCount = libraryCache.filter(s => !s.approved).length;
   const tabs = [
     { id: "all", label: `📚 Tất cả (${libraryCache.length})` },
-    { id: "hot", label: `🔥 Hot Pick (${hotCount})` },
     { id: "recent", label: `🕘 Gần đây (${playHistoryCache.length})` },
   ];
   if (!cloudModeActive) {
@@ -6907,15 +6903,13 @@ function renderGuestCategoryBar() {
   if (!activeGuestRoom) return;
   const bar = document.getElementById("guest-cat-bar");
   if (!bar) return;
-  const hotCount = activeGuestRoom.lib.filter(s => (Number(s.play_count) || 0) > 0).length;
-  const counts = { all: activeGuestRoom.lib.length, hot: hotCount, vi: 0, en: 0, kr: 0, jp: 0, cn: 0 };
+  const counts = { all: activeGuestRoom.lib.length, vi: 0, en: 0, kr: 0, jp: 0, cn: 0 };
   for (const s of activeGuestRoom.lib) {
     const c = s.category || "en";
     if (counts[c] != null) counts[c]++;
   }
   bar.innerHTML = "";
   const tabs = [{ id: "all", label: "🌐 Tất cả" }];
-  if (hotCount > 0) tabs.push({ id: "hot", label: "🔥 Hot Pick" });
   for (const meta of _LIB_CAT_META) {
     if (meta.id !== "all") tabs.push(meta);
   }
@@ -8143,6 +8137,24 @@ function openReviewConfirmForSong(song, afterEnded = false) {
       <strong>${escapeHtml(song.title || song.video_id)}</strong> — ${escapeHtml(song.artist || "YouTube")}<br/>
       Beat & lời chạy chữ của bài này đã hoàn thiện chưa? ${isApp ? "(Đang gắn: Đã duyệt)" : "(Đang gắn: 🆕 Chưa duyệt)"}
     </div>
+    <div id="menu-ctrl-offset-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:10px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);font-size:12.5px;">
+      <span>⏱ Đồng bộ lời (Offset)</span>
+      <div style="display:inline-flex;align-items:center;gap:6px;">
+        <button type="button" class="mini-step-btn" onclick="adjustOffset(-250)" title="Sớm hơn 0.25s (Phím [)">−</button>
+        <select id="offset-select" class="st-select compact" onchange="setOffsetFromSelect(this.value)" title="Độ lệch lời bài hát">
+          <option value="-2000">-2.00s</option>
+          <option value="-1000">-1.00s</option>
+          <option value="-500">-0.50s</option>
+          <option value="-250">-0.25s</option>
+          <option value="0">0.00s</option>
+          <option value="250">+0.25s</option>
+          <option value="500">+0.50s</option>
+          <option value="1000">+1.00s</option>
+          <option value="2000">+2.00s</option>
+        </select>
+        <button type="button" class="mini-step-btn" onclick="adjustOffset(250)" title="Trễ hơn 0.25s (Phím ])">+</button>
+      </div>
+    </div>
     <div class="review-confirm-actions">
       <button type="button" class="primary" onclick="confirmReviewSong(true)" title="Phím tắt: D">✅ Đã hoàn thiện (D)</button>
       <button type="button" onclick="openLyricsFromReview()" title="Phím tắt: E">✏️ Sửa lời (E)</button>
@@ -8150,6 +8162,7 @@ function openReviewConfirmForSong(song, afterEnded = false) {
       <button type="button" onclick="dismissReviewConfirm()" title="Phím tắt: K">⏭ Để sau (K)</button>
     </div>
   `;
+  syncOffsetSelect(syncOffsetMs);
 }
 
 function closeReviewConfirmBar() {

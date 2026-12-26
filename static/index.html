@@ -13,7 +13,7 @@
   <meta name="theme-color" content="#fa2d48" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
   <link rel="stylesheet" href="/static/styles.css?v=20261225a" />
-  <link rel="stylesheet" href="/static/desktop-mode.css?v=20261225b" />
+  <link rel="stylesheet" href="/static/desktop-mode.css?v=20261226c" />
 </head>
 <body>
   <div id="bg-layer">
@@ -69,113 +69,26 @@
       </button>
     </div>
     <div class="hdr-spacer"></div>
-    <button id="btn-explore" onclick="openExploreModal()" title="Khám phá"><span class="hdr-ico">🧭</span><span class="hdr-lbl"> Khám phá</span></button>
-    <button id="btn-library" onclick="openLibrary(true)" title="Thư viện"><span class="hdr-ico">📚</span><span class="hdr-lbl"> Thư viện</span></button>
+    <button id="btn-library" onclick="openLibrary(true)" title="Thư viện & Gợi ý"><span class="hdr-ico">📚</span><span class="hdr-lbl"> Thư viện</span></button>
     <button id="btn-queue" onclick="openQueuePanel(true)" title="Hàng chờ"><span class="hdr-ico">🎶</span><span class="hdr-lbl"> Hàng chờ</span><span id="hdr-q-badge" class="hdr-q-badge"> (0)</span></button>
-    <button id="btn-roulette-hdr" class="hdr-roulette-btn" onclick="openRouletteModal()" title="Vòng quay chọn bài"><span class="hdr-ico">🎰</span></button>
+    <button id="btn-roulette-hdr" class="hdr-roulette-btn" onclick="openRouletteModal()" title="Vòng quay chọn bài"><span class="hdr-ico">🎰</span><span class="hdr-lbl"> Vòng quay</span></button>
     <button id="btn-room-qr" onclick="openRoomModal()" title="Mở phòng hát QR để điện thoại quét chọn bài & điều khiển chung"><span class="hdr-ico">📱</span><span class="hdr-lbl"> Phòng QR</span></button>
-    <button id="btn-fullscreen" onclick="toggleFullscreen()" title="Toàn màn hình (Phím F)">⛶</button>
+    <button type="button" id="btn-yt-account" class="hdr-account-pill" onclick="openSettingsModal('account')" title="Kết nối tài khoản YouTube Music để hát bài mới chưa có trong kho chung">
+      <span class="acct-dot" aria-hidden="true"></span>
+      <span class="hdr-lbl acct-label">Đăng nhập YT</span>
+    </button>
     <button id="btn-shop-badge" class="shop-badge-btn" onclick="openShopInboxModal()" title="Yêu cầu làm lời chạy chữ từ bản Web" style="display:none;">📩 <span id="shop-badge-count">0</span></button>
     <div class="menu-wrap">
-      <button id="btn-menu" onclick="toggleMoreMenu(event)" title="Thêm tùy chọn">☰</button>
-      <div id="more-menu">
-        <div class="more-menu-tabs" role="tablist">
-          <button type="button" id="mtab-sing" class="active" onclick="switchMoreMenuTab('sing', event)">🎤 Hát & Hiển thị</button>
-          <button type="button" id="mtab-sys" onclick="switchMoreMenuTab('sys', event)">⚙️ Hệ thống</button>
-        </div>
-
-        <div id="mpane-sing" class="more-menu-pane">
-          <button id="btn-edit-lyrics" onclick="closeMoreMenu(); handleLyricsMenuAction();" disabled>📝 Chỉnh / Nhập lời</button>
-          <button id="btn-autoplay" class="active" onclick="toggleAutoplay()">🔁 Tự phát tiếp (Autoplay): Bật</button>
-          <button id="btn-roulette" onclick="openRouletteModal()">🎰 Vòng quay chọn bài</button>
-          <button id="btn-screensaver" onclick="openScreensaver()">🖼 Màn hình chờ (Screensaver)</button>
-          <button id="btn-lite-mode" onclick="toggleLiteMode()" title="Tắt nền động, nền đập theo beat, hiệu ứng đặc biệt & blur nặng để chạy siêu mượt">⚡ Chế độ nhẹ: Tắt</button>
-
-          <div class="menu-controls">
-            <div id="menu-ctrl-offset-row" class="menu-ctrl-row">
-              <span class="menu-ctrl-label">⏱ Đồng bộ lời</span>
-              <div class="menu-ctrl-right">
-                <button type="button" class="mini-step-btn" onclick="adjustOffset(-250)" title="Sớm hơn 0.25s (Phím [)">−</button>
-                <select id="offset-select" class="menu-select compact" onchange="setOffsetFromSelect(this.value)" title="Độ lệch lời bài hát">
-                  <option value="-2000">-2.00s</option>
-                  <option value="-1000">-1.00s</option>
-                  <option value="-500">-0.50s</option>
-                  <option value="-250">-0.25s</option>
-                  <option value="0" selected>0.00s</option>
-                  <option value="250">+0.25s</option>
-                  <option value="500">+0.50s</option>
-                  <option value="1000">+1.00s</option>
-                  <option value="2000">+2.00s</option>
-                </select>
-                <button type="button" class="mini-step-btn" onclick="adjustOffset(250)" title="Trễ hơn 0.25s (Phím ])">+</button>
-              </div>
-            </div>
-
-            <div class="menu-ctrl-row">
-              <span class="menu-ctrl-label">⏩ Tốc độ bài hát</span>
-              <select id="tempo-select" class="menu-select" onchange="setTempoFromSelect(this.value)" title="Tốc độ phát nhạc">
-                <option value="0.85">0.85x (Chậm)</option>
-                <option value="0.90">0.90x</option>
-                <option value="0.95">0.95x</option>
-                <option value="1.00" selected>1.00x (Chuẩn)</option>
-                <option value="1.05">1.05x</option>
-                <option value="1.10">1.10x</option>
-                <option value="1.15">1.15x (Nhanh)</option>
-              </select>
-            </div>
-
-            <div class="menu-ctrl-row">
-              <span class="menu-ctrl-label">🔠 Cỡ chữ lời</span>
-              <select id="font-size-select" class="menu-select" onchange="setLyricFontSize(this.value)" title="Kích thước chữ lời bài hát">
-                <option value="sm">Nhỏ</option>
-                <option value="md" selected>Vừa (Mặc định)</option>
-                <option value="lg">Lớn</option>
-                <option value="tv">Màn hình TV</option>
-              </select>
-            </div>
-
-            <button id="btn-roman" class="active" onclick="toggleRomanization()">🔤 Phiên âm KR/JP/CN: Bật</button>
-            <div id="menu-ctrl-roman-row" class="menu-ctrl-row">
-              <span class="menu-ctrl-label">🔤 Ưu tiên hiển thị</span>
-              <label class="menu-toggle" style="cursor:pointer;" title="Chuyển đổi giữa hiển thị lời gốc to / phiên âm to">
-                <input type="checkbox" id="menu-show-roman" onchange="toggleShowRomanization(this.checked)" />
-                <span class="menu-toggle-slider"></span>
-              </label>
-              <span id="menu-roman-status" style="font-size:11px;color:var(--muted);min-width:80px;">Gốc to</span>
-            </div>
-
-            <div class="menu-ctrl-row">
-              <span class="menu-ctrl-label">🖥 Giao diện</span>
-              <select id="device-profile-select" class="menu-select" onchange="setDeviceProfileMode(this.value)" title="Tự nhận diện Điện thoại / Máy tính / Smart TV hoặc chọn thủ công">
-                <option value="auto" selected>Tự động</option>
-                <option value="pc">💻 Máy tính (PC)</option>
-                <option value="phone">📱 Điện thoại</option>
-                <option value="tv">📺 Smart TV</option>
-              </select>
-            </div>
-
-            <div class="menu-ctrl-row">
-              <span class="menu-ctrl-label">🌐 Ngôn ngữ</span>
-              <select id="lang-select" class="menu-select" onchange="setLanguage(this.value)" title="Chọn ngôn ngữ giao diện / Interface language">
-                <option value="vi" selected>🇻🇳 Tiếng Việt</option>
-                <option value="en">🇬🇧 English</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        <div id="mpane-sys" class="more-menu-pane" style="display:none;">
-          <button id="btn-menu-admin-pro" onclick="closeMoreMenu(); window.open('/admin', '_blank');" title="Mở Trang Quản Trị Kho Nhạc toàn màn hình (xóa hàng loạt, lọc bài lỗi/trùng, sửa nhanh tên/lời)">🎛️ Quản lý kho (Pro)</button>
-          <button id="btn-menu-batch-import" onclick="closeMoreMenu(); openBatchImportModal();">🚀 Nhập Playlist (Spotify/YT → Kaggle)</button>
-          <button id="btn-menu-shop-inbox" onclick="closeMoreMenu(); openShopInboxModal();">📩 Yêu cầu làm lời chạy chữ</button>
-          <button id="btn-menu-wizard" onclick="closeMoreMenu(); openSetupWizard(true);">🪄 Thiết lập nhanh ban đầu</button>
-          <button id="btn-menu-desktop-mode" onclick="closeMoreMenu(); openDesktopModeModal();">🎵 YouTube Music &amp; Cache</button>
-          <button id="btn-menu-sep" onclick="closeMoreMenu(); configureSeparator();" title="Chọn Local Mac GPU hoặc MVSep">☁️ Bộ tách beat</button>
-          <button id="btn-menu-clean-cache" onclick="closeMoreMenu(); openCleanCacheModal();" title="Xóa model cũ, tệp rác & giải phóng MP3 đã sao lưu lên Cloud để máy Mac siêu nhẹ">🧹 Dọn bộ nhớ đệm (Clean Cache)</button>
-          <button onclick="closeMoreMenu(); openHealthModal();">🩺 Kiểm tra hệ thống</button>
-          <button onclick="closeMoreMenu(); openShortcutsModal();">⌨️ Phím tắt (?)</button>
-          <button id="btn-logout-pin" class="danger" onclick="closeMoreMenu(); logoutPinSession();" style="display:none;">🔒 Khóa phòng hát (PIN)</button>
-        </div>
+      <button id="btn-menu" onclick="toggleMoreMenu(event)" title="Thêm tùy chọn & Cài đặt" aria-label="Thêm tùy chọn">☰</button>
+      <div id="more-menu" class="quick-more-menu">
+        <div class="quick-menu-title">Thao tác nhanh</div>
+        <button id="btn-edit-lyrics" onclick="closeMoreMenu(); handleLyricsMenuAction();" disabled>📝 Chỉnh / Nhập lời</button>
+        <button id="btn-screensaver" onclick="closeMoreMenu(); openScreensaver();">🖼 Màn hình chờ (Screensaver)</button>
+        <button id="btn-fullscreen" onclick="closeMoreMenu(); toggleFullscreen();" title="Toàn màn hình (Phím F)">⛶ Toàn màn hình (F)</button>
+        <button onclick="closeMoreMenu(); openShortcutsModal();">⌨️ Phím tắt (?)</button>
+        <div class="quick-menu-sep"></div>
+        <button onclick="closeMoreMenu(); openSettingsModal('account');">👤 Tài khoản YouTube Music</button>
+        <button id="btn-settings-open" onclick="closeMoreMenu(); openSettingsModal('playback');">⚙️ Cài đặt...</button>
       </div>
     </div>
     <button id="btn-power" class="danger icon-power-btn" onclick="openShutdownModal()" title="Tắt Karaoke Studio & thoát" aria-label="Tắt ứng dụng">
@@ -185,6 +98,243 @@
       </svg>
     </button>
   </header>
+
+  <!-- Unified Grouped Settings Modal (BitChord-PC & ytm-rs inspired) -->
+  <div id="settings-modal" class="st-backdrop" aria-hidden="true" onclick="if(event.target===this) closeSettingsModal();">
+    <div class="st-window" role="dialog" aria-modal="true" aria-labelledby="st-modal-title">
+      <aside class="st-sidebar" aria-label="Danh mục cài đặt">
+        <div class="st-brand">
+          <span class="st-brand-title" id="st-modal-title">Cài đặt</span>
+          <span class="st-brand-ver" id="st-app-ver">v0.0.1-alpha</span>
+        </div>
+        <nav class="st-nav" role="tablist">
+          <button type="button" class="st-nav-item active" data-st-tab="account" onclick="switchSettingsTab('account')">
+            <span class="st-nav-ico">👤</span><span>Tài khoản &amp; YT</span>
+          </button>
+          <button type="button" class="st-nav-item" data-st-tab="playback" onclick="switchSettingsTab('playback')">
+            <span class="st-nav-ico">🎵</span><span>Phát nhạc</span>
+          </button>
+          <button type="button" class="st-nav-item" data-st-tab="appearance" onclick="switchSettingsTab('appearance')">
+            <span class="st-nav-ico">🎨</span><span>Giao diện</span>
+          </button>
+          <button type="button" class="st-nav-item" data-st-tab="audio-cache" onclick="switchSettingsTab('audio-cache')">
+            <span class="st-nav-ico">🎚️</span><span>Tách beat &amp; Cache</span>
+          </button>
+          <button type="button" class="st-nav-item" data-st-tab="system" onclick="switchSettingsTab('system')">
+            <span class="st-nav-ico">🛠️</span><span>Hệ thống</span>
+          </button>
+        </nav>
+      </aside>
+
+      <section class="st-content">
+        <div class="st-content-head">
+          <h3 id="st-pane-heading">Tài khoản &amp; YouTube Music</h3>
+          <button type="button" class="st-close-btn" onclick="closeSettingsModal()" title="Đóng (Esc)" aria-label="Đóng">✕</button>
+        </div>
+
+        <div class="st-content-body">
+          <!-- TAB 1: ACCOUNT & YOUTUBE MUSIC -->
+          <div class="st-pane active" data-st-pane="account">
+            <div id="settings-yt-mount"></div>
+          </div>
+
+          <!-- TAB 2: PLAYBACK -->
+          <div class="st-pane" data-st-pane="playback">
+            <div class="st-group">
+              <div class="st-group-title">Phát nhạc</div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Tự phát tiếp (Autoplay)</div>
+                  <div class="st-row-desc">Tự động chọn bài tiếp theo khi hết hàng chờ.</div>
+                </div>
+                <button type="button" id="btn-autoplay" class="st-pill-btn active" onclick="toggleAutoplay()">🔁 Tự phát tiếp (Autoplay): Bật</button>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Tốc độ bài hát</div>
+                  <div class="st-row-desc">Điều chỉnh tốc độ phát (giữ nguyên cao độ giọng).</div>
+                </div>
+                <select id="tempo-select" class="st-select" onchange="setTempoFromSelect(this.value)" title="Tốc độ phát nhạc">
+                  <option value="0.85">0.85x (Chậm)</option>
+                  <option value="0.90">0.90x</option>
+                  <option value="0.95">0.95x</option>
+                  <option value="1.00" selected>1.00x (Chuẩn)</option>
+                  <option value="1.05">1.05x</option>
+                  <option value="1.10">1.10x</option>
+                  <option value="1.15">1.15x (Nhanh)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: APPEARANCE & LYRICS DISPLAY -->
+          <div class="st-pane" data-st-pane="appearance">
+            <div class="st-group">
+              <div class="st-group-title">Hiển thị lời bài hát</div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Cỡ chữ lời</div>
+                  <div class="st-row-desc">Tối ưu cho laptop, màn hình lớn hoặc Smart TV.</div>
+                </div>
+                <select id="font-size-select" class="st-select" onchange="setLyricFontSize(this.value)" title="Kích thước chữ lời bài hát">
+                  <option value="sm">Nhỏ</option>
+                  <option value="md" selected>Vừa (Mặc định)</option>
+                  <option value="lg">Lớn</option>
+                  <option value="tv">Màn hình TV</option>
+                </select>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Phiên âm KR / JP / CN</div>
+                  <div class="st-row-desc">Tự hiện Romaji / Pinyin / Romanization cho nhạc ngoại.</div>
+                </div>
+                <button type="button" id="btn-roman" class="st-pill-btn active" onclick="toggleRomanization()">🔤 Phiên âm KR/JP/CN: Bật</button>
+              </div>
+              <div id="menu-ctrl-roman-row" class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Ưu tiên hiển thị phiên âm</div>
+                  <div class="st-row-desc">Đổi giữa chữ gốc to hoặc chữ phiên âm to.</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <label class="menu-toggle" style="cursor:pointer;" title="Chuyển đổi giữa hiển thị lời gốc to / phiên âm to">
+                    <input type="checkbox" id="menu-show-roman" onchange="toggleShowRomanization(this.checked)" />
+                    <span class="menu-toggle-slider"></span>
+                  </label>
+                  <span id="menu-roman-status" style="font-size:12px;color:var(--muted);min-width:64px;">Gốc to</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="st-group">
+              <div class="st-group-title">Thiết bị &amp; Ngôn ngữ</div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Bố cục thiết bị</div>
+                  <div class="st-row-desc">Tự nhận diện PC, Điện thoại, Smart TV hoặc ép thủ công.</div>
+                </div>
+                <select id="device-profile-select" class="st-select" onchange="setDeviceProfileMode(this.value)" title="Tự nhận diện Điện thoại / Máy tính / Smart TV hoặc chọn thủ công">
+                  <option value="auto" selected>Tự động</option>
+                  <option value="pc">💻 Máy tính (PC)</option>
+                  <option value="phone">📱 Điện thoại</option>
+                  <option value="tv">📺 Smart TV</option>
+                </select>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Ngôn ngữ / Language</div>
+                  <div class="st-row-desc">Đổi ngôn ngữ hiển thị toàn bộ giao diện.</div>
+                </div>
+                <select id="lang-select" class="st-select" onchange="setLanguage(this.value)" title="Chọn ngôn ngữ giao diện / Interface language">
+                  <option value="vi" selected>🇻🇳 Tiếng Việt</option>
+                  <option value="en">🇬🇧 English</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="st-group">
+              <div class="st-group-title">Hiệu năng &amp; Màn hình</div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Chế độ nhẹ (Lite Mode)</div>
+                  <div class="st-row-desc">Tắt nền động WebGL và blur nặng để chạy siêu mượt trên máy yếu.</div>
+                </div>
+                <button type="button" id="btn-lite-mode" class="st-pill-btn" onclick="toggleLiteMode()" title="Tắt nền động, hiệu ứng đặc biệt & blur nặng để chạy siêu mượt">⚡ Chế độ nhẹ: Tắt</button>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Màn hình chờ (Screensaver)</div>
+                  <div class="st-row-desc">Bật màn hình đồng hồ/nền thư giãn khi tạm nghỉ hát.</div>
+                </div>
+                <button type="button" class="st-pill-btn" onclick="closeSettingsModal(); openScreensaver();">🖼 Mở Screensaver</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: SEPARATOR & CACHE -->
+          <div class="st-pane" data-st-pane="audio-cache">
+            <div id="settings-cache-mount"></div>
+            <div class="st-group">
+              <div class="st-group-title">Công cụ tách beat &amp; dọn dẹp</div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Cấu hình bộ tách beat</div>
+                  <div class="st-row-desc">Chọn động cơ tách trên máy hoặc MVSep.</div>
+                </div>
+                <button type="button" id="btn-menu-sep" class="st-pill-btn" onclick="closeSettingsModal(); configureSeparator();">☁️ Bộ tách beat</button>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Dọn bộ nhớ đệm hệ thống</div>
+                  <div class="st-row-desc">Xóa model cũ, tệp tạm &amp; giải phóng dung lượng ổ cứng.</div>
+                </div>
+                <button type="button" id="btn-menu-clean-cache" class="st-pill-btn" onclick="closeSettingsModal(); openCleanCacheModal();">🧹 Clean Cache</button>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Thiết lập nhanh ban đầu</div>
+                  <div class="st-row-desc">Mở lại hướng dẫn 3 bước tối ưu cơ bản.</div>
+                </div>
+                <button type="button" id="btn-menu-wizard" class="st-pill-btn" onclick="closeSettingsModal(); openSetupWizard(true);">🪄 Setup Wizard</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: SYSTEM & ADMIN -->
+          <div class="st-pane" data-st-pane="system">
+            <div class="st-group">
+              <div class="st-group-title">Chẩn đoán &amp; Hỗ trợ</div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Kiểm tra sức khỏe hệ thống</div>
+                  <div class="st-row-desc">Xem trạng thái backend, độ trễ và phiên bản.</div>
+                </div>
+                <button type="button" class="st-pill-btn" onclick="closeSettingsModal(); openHealthModal();">🩺 Kiểm tra</button>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Phím tắt bàn phím</div>
+                  <div class="st-row-desc">Xem toàn bộ phím tắt điều khiển nhanh (nhấn ?).</div>
+                </div>
+                <button type="button" class="st-pill-btn" onclick="closeSettingsModal(); openShortcutsModal();">⌨️ Xem phím tắt</button>
+              </div>
+              <div class="st-row" id="st-row-logout-pin" style="display:none;">
+                <div class="st-row-info">
+                  <div class="st-row-label">Khóa phòng hát (PIN)</div>
+                  <div class="st-row-desc">Đăng xuất phiên PIN hiện tại.</div>
+                </div>
+                <button type="button" id="btn-logout-pin" class="st-pill-btn danger" onclick="closeSettingsModal(); logoutPinSession();" style="display:none;">🔒 Khóa PIN</button>
+              </div>
+            </div>
+
+            <div class="st-group" id="settings-admin-group">
+              <div class="st-group-title">Quản trị kho nhạc</div>
+              <div class="st-row" id="st-row-admin-pro">
+                <div class="st-row-info">
+                  <div class="st-row-label">Quản lý kho (Pro)</div>
+                  <div class="st-row-desc">Xóa hàng loạt, lọc bài lỗi/trùng, sửa nhanh metadata &amp; lời.</div>
+                </div>
+                <button type="button" id="btn-menu-admin-pro" class="st-pill-btn" onclick="closeSettingsModal(); window.open('/admin', '_blank');">🎛️ Mở Admin Pro</button>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Nhập Playlist hàng loạt</div>
+                  <div class="st-row-desc">Đưa danh sách Spotify / YouTube sang Kaggle GPU.</div>
+                </div>
+                <button type="button" id="btn-menu-batch-import" class="st-pill-btn" onclick="closeSettingsModal(); openBatchImportModal();">🚀 Nhập Playlist</button>
+              </div>
+              <div class="st-row">
+                <div class="st-row-info">
+                  <div class="st-row-label">Yêu cầu làm lời chạy chữ</div>
+                  <div class="st-row-desc">Xem hộp thư nhắc chủ shop làm lời từng chữ.</div>
+                </div>
+                <button type="button" id="btn-menu-shop-inbox" class="st-pill-btn" onclick="closeSettingsModal(); openShopInboxModal();">📩 Hộp thư yêu cầu</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
 
   <div id="search-results-panel"></div>
 
@@ -233,18 +383,12 @@
         </div>
         <h2>🎤 Karaoke Studio</h2>
         <p style="max-width:540px;line-height:1.5;margin-bottom:4px;">Karaoke nhà nấu, không lo bể beat — chọn ngay một lối vào để bắt đầu hát nhé!</p>
-        <div class="home-hero-grid">
-          <button type="button" class="home-hero-card side" onclick="openExploreModal()">
-            <div class="hh-icon">🧭</div>
-            <div class="hh-title">Khám phá</div>
-            <div class="hh-desc">Tìm những bài mới nếu thư viện không đáp ứng bạn</div>
-          </button>
-
+        <div class="home-hero-grid home-hero-two">
           <button type="button" class="home-hero-card featured" onclick="openLibrary()">
             <div class="hh-pill" id="home-lib-badge">✨ Đề xuất • Sẵn sàng hát ngay</div>
             <div class="hh-icon">📚</div>
-            <div class="hh-title">Thư viện</div>
-            <div class="hh-desc">Tìm kiếm những bài karaoke tủ, chất lượng cao có sẵn</div>
+            <div class="hh-title">Thư viện &amp; Gợi ý</div>
+            <div class="hh-desc">Gợi ý bài hot hôm nay cùng kho karaoke tủ chất lượng cao có sẵn</div>
           </button>
 
           <button type="button" class="home-hero-card side" onclick="openRouletteModal()">
@@ -1232,9 +1376,9 @@
   <script src="/static/amll-bundle.js"></script>
   <script src="/static/client-sep.js?v=20261226a"></script>
   <script src="/static/ui-dialogs.js?v=20261225b"></script>
-  <script src="/static/library.js?v=20261225c"></script>
+  <script src="/static/library.js?v=20261226a"></script>
   <script src="/static/app.js?v=20261226a"></script>
-  <script src="/static/desktop-mode.js?v=20261226b"></script>
+  <script src="/static/desktop-mode.js?v=20261226c"></script>
   <script src="/static/party-visuals.js?v=20261222e"></script>
   <script src="/static/scoring.js?v=20261220l"></script>
   <script src="/static/i18n.js?v=20261220l"></script>
