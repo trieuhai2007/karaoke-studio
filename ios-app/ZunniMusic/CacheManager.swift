@@ -8,6 +8,7 @@ final class CacheManager {
     private let cacheDir: URL
     private let maxCacheKey = "zm_max_cache_mb"
     private var inFlight: Set<String> = []
+    private let supportedExts = ["m4a", "mp3"]
 
     /// 0 = disabled, otherwise MB limit (default 500 MB)
     var maxCacheMB: Int {
@@ -30,29 +31,52 @@ final class CacheManager {
         }
     }
 
-    private func fileURL(for videoId: String) -> URL {
-        let safe = videoId.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
-        return cacheDir.appendingPathComponent("\(safe).mp3")
+    private func safeBaseName(_ videoId: String) -> String {
+        return videoId.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+    }
+
+    private func fileURL(for videoId: String, ext: String) -> URL {
+        return cacheDir.appendingPathComponent("\(safeBaseName(videoId)).\(ext)")
+    }
+
+    private func extFromURL(_ url: URL, contentType: String? = nil) -> String {
+        let ct = (contentType ?? "").lowercased()
+        if ct.contains("audio/mp4") || ct.contains("audio/x-m4a") || ct.contains("audio/aac") {
+            return "m4a"
+        }
+        if ct.contains("audio/mpeg") || ct.contains("audio/mp3") {
+            return "mp3"
+        }
+        let pathExt = url.pathExtension.lowercased()
+        return pathExt == "m4a" ? "m4a" : "mp3"
     }
 
     func localFileIfCached(videoId: String) -> URL? {
-        let target = fileURL(for: videoId)
-        guard fm.fileExists(atPath: target.path),
-              let attrs = try? fm.attributesOfItem(atPath: target.path),
-              let size = attrs[.size] as? Int64,
-              size > 8192 else {
-            return nil
+        for ext in supportedExts {
+            let target = fileURL(for: videoId, ext: ext)
+            guard fm.fileExists(atPath: target.path),
+                  let attrs = try? fm.attributesOfItem(atPath: target.path),
+                  let size = attrs[.size] as? Int64,
+                  size > 8192 else {
+                continue
+            }
+            // Touch modification date for LRU eviction
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
+            return target
         }
-        // Touch modification date for LRU eviction
-        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
-        return target
+        return nil
     }
 
     func isCached(videoId: String) -> Bool {
-        let target = fileURL(for: videoId)
-        guard let attrs = try? fm.attributesOfItem(atPath: target.path),
-              let size = attrs[.size] as? Int64 else { return false }
-        return size > 8192
+        for ext in supportedExts {
+            let target = fileURL(for: videoId, ext: ext)
+            if let attrs = try? fm.attributesOfItem(atPath: target.path),
+               let size = attrs[.size] as? Int64,
+               size > 8192 {
+                return true
+            }
+        }
+        return false
     }
 
     func cacheInBackground(videoId: String, remoteURL: URL) {
@@ -63,11 +87,10 @@ final class CacheManager {
             if self.inFlight.contains(videoId) { return }
             self.inFlight.insert(videoId)
 
-            let target = self.fileURL(for: videoId)
-            let tmp = self.cacheDir.appendingPathComponent("\(target.lastPathComponent).part")
-
+            let tmp = self.cacheDir.appendingPathComponent("\(self.safeBaseName(videoId)).part")
             var req = URLRequest(url: remoteURL)
-            req.setValue("ZunniMusic-iOS12/0.3.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
+
             let task = URLSession.shared.downloadTask(with: req) { [weak self] loc, resp, err in
                 guard let self = self else { return }
                 defer {
@@ -81,6 +104,9 @@ final class CacheManager {
                       (200...299).contains(http.statusCode) else {
                     return
                 }
+                let ct = (http.allHeaderFields["Content-Type"] as? String) ?? (http.allHeaderFields["content-type"] as? String)
+                let finalExt = self.extFromURL(remoteURL, contentType: ct)
+                let target = self.fileURL(for: videoId, ext: finalExt)
                 do {
                     if self.fm.fileExists(atPath: tmp.path) {
                         try? self.fm.removeItem(at: tmp)
@@ -115,7 +141,7 @@ final class CacheManager {
         }
         var count = 0
         var total: Int64 = 0
-        for u in items where u.pathExtension.lowercased() == "mp3" {
+        for u in items where supportedExts.contains(u.pathExtension.lowercased()) {
             if let v = try? u.resourceValues(forKeys: [.fileSizeKey]), let sz = v.fileSize {
                 count += 1
                 total += Int64(sz)
@@ -147,7 +173,7 @@ final class CacheManager {
     private func pruneLocked() {
         if maxCacheMB <= 0 {
             if let items = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil, options: []) {
-                for u in items where u.pathExtension.lowercased() == "mp3" {
+                for u in items where supportedExts.contains(u.pathExtension.lowercased()) {
                     try? fm.removeItem(at: u)
                 }
             }
@@ -162,7 +188,7 @@ final class CacheManager {
 
         var entries: [(url: URL, size: Int64, mtime: Date)] = []
         var total: Int64 = 0
-        for u in items where u.pathExtension.lowercased() == "mp3" {
+        for u in items where supportedExts.contains(u.pathExtension.lowercased()) {
             let rv = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let sz = Int64(rv?.fileSize ?? 0)
             let dt = rv?.contentModificationDate ?? Date.distantPast

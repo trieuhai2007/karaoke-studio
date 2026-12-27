@@ -6,13 +6,22 @@ struct LibraryResponse: Decodable {
 
 struct AvailableResponse: Decodable {
     let ids: [String]
+    let formats: [String: String]?
     let total: Int?
+}
+
+struct UserPlaylist: Codable, Equatable {
+    let id: String
+    var name: String
+    var songIds: [String]
+    let createdAt: Double
 }
 
 struct SongSummary: Codable {
     let video_id: String
     let title: String?
     let artist: String?
+    let album: String?
     let duration: Double?
     let category: String?
     let updated_at: Double?
@@ -25,6 +34,18 @@ struct SongSummary: Codable {
     var displayArtist: String {
         let a = (artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return a.isEmpty ? "Unknown Artist" : a
+    }
+
+    var displayAlbum: String {
+        return (album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var artistAlbumSubtitle: String {
+        let alb = displayAlbum
+        if alb.isEmpty || alb.lowercased() == displayTitle.lowercased() {
+            return displayArtist
+        }
+        return "\(displayArtist) · \(alb)"
     }
 
     var langCode: String {
@@ -43,7 +64,7 @@ struct SongSummary: Codable {
     }
 
     var normalizedSearch: String {
-        return TextNorm.normalize(displayTitle + " " + displayArtist)
+        return TextNorm.normalize(displayTitle + " " + displayArtist + " " + displayAlbum)
     }
 }
 
@@ -51,10 +72,12 @@ struct SongDetail: Decodable {
     let video_id: String
     let title: String?
     let artist: String?
+    let album: String?
     let duration: Double?
     let offset_ms: Double?
     let thumbnail: String?
     let music_url: String?
+    let music_mp3_url: String?
     let original_url: String?
     let ttml: String?
     let lrc: String?
@@ -70,8 +93,18 @@ struct SongDetail: Decodable {
         return a.isEmpty ? "Unknown Artist" : a
     }
 
-    var playableURLString: String? {
-        if let m = music_url, !m.isEmpty { return m }
+    var displayAlbum: String {
+        return (album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func playableURLString(preferredFormat: String?) -> String? {
+        if preferredFormat == "mp3" {
+            if let mp3 = music_mp3_url, !mp3.isEmpty { return mp3 }
+            if let m = music_url, !m.isEmpty { return m }
+        } else {
+            if let m = music_url, !m.isEmpty { return m }
+            if let mp3 = music_mp3_url, !mp3.isEmpty { return mp3 }
+        }
         if let o = original_url, !o.isEmpty { return o }
         return nil
     }
@@ -90,6 +123,7 @@ struct LyricLine {
     let text: String
     let words: [LyricWord]
     let isBackground: Bool
+    let romanization: String?
 
     var isWordLevel: Bool {
         return !words.isEmpty
@@ -109,6 +143,34 @@ enum TextNorm {
     }
 }
 
+enum Romanizer {
+    /// Returns true if text contains Hangul, Hiragana, Katakana, or CJK Unified Ideographs.
+    static func needsRomanization(_ text: String) -> Bool {
+        return text.range(of: "[\\u{AC00}-\\u{D7AF}\\u{3040}-\\u{30FF}\\u{4E00}-\\u{9FFF}]", options: .regularExpression) != nil
+    }
+
+    /// Lightweight on-device iOS 12+ CoreFoundation transliteration for KR / JP / CN lyrics.
+    static func romanize(_ text: String) -> String? {
+        guard needsRomanization(text) else { return nil }
+        let mutable = NSMutableString(string: text)
+        // Prefer Mandarin Latin for pure CJK (without Kana/Hangul) so Pinyin reads naturally
+        let hasKana = text.range(of: "[\\u{3040}-\\u{30FF}]", options: .regularExpression) != nil
+        let hasHangul = text.range(of: "[\\u{AC00}-\\u{D7AF}]", options: .regularExpression) != nil
+        if !hasKana && !hasHangul {
+            CFStringTransform(mutable, nil, kCFStringTransformMandarinLatin, false)
+        } else {
+            CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        }
+        let result = (mutable as String)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if result.isEmpty || result.lowercased() == text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            return nil
+        }
+        return result
+    }
+}
+
 enum MoodPreset: String, CaseIterable {
     case auto = "auto"
     case chill = "chill"
@@ -121,12 +183,24 @@ enum MoodPreset: String, CaseIterable {
     var label: String {
         switch self {
         case .auto: return "Tự động"
-        case .chill: return "Chill / Buồn"
+        case .chill: return "Chill"
         case .hype: return "Sôi động"
         case .love: return "Tình yêu"
         case .night: return "Đêm muộn"
-        case .vi: return "Việt"
+        case .vi: return "V-Pop"
         case .intl: return "Quốc tế"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .auto: return "Theo gu nghe"
+        case .chill: return "Nhẹ nhàng & sâu lắng"
+        case .hype: return "Tăng nhịp năng lượng"
+        case .love: return "Giai điệu ngọt ngào"
+        case .night: return "Êm dịu cuối ngày"
+        case .vi: return "Nhạc Việt chọn lọc"
+        case .intl: return "US-UK · K-Pop · J-Pop"
         }
     }
 
@@ -205,6 +279,7 @@ enum LyricsParser {
         let attrBeginRe = try? NSRegularExpression(pattern: "\\bbegin=[\"']([^\"']+)[\"']", options: [.caseInsensitive])
         let attrEndRe = try? NSRegularExpression(pattern: "\\bend=[\"']([^\"']+)[\"']", options: [.caseInsensitive])
         let spanRe = try? NSRegularExpression(pattern: "<span\\b([^>]*)>([\\s\\S]*?)</span>", options: [.caseInsensitive])
+        let romanRe = try? NSRegularExpression(pattern: "<span[^>]*ttm:role=[\"']x-roman[\"'][^>]*>([\\s\\S]*?)</span>", options: [.caseInsensitive])
 
         guard let pRe = try? NSRegularExpression(pattern: pPattern, options: [.caseInsensitive]) else {
             return out
@@ -228,7 +303,17 @@ enum LyricsParser {
 
             let isBgLine = attrs.lowercased().contains("x-bg")
             let rawBody = ns.substring(with: m.range(at: 2))
-            // Remove translation / romanization spans cleanly
+
+            // Extract embedded x-roman before stripping translation/romanization spans
+            var extractedRoman: String?
+            if let romanRe = romanRe {
+                let rbNs = rawBody as NSString
+                if let rm = romanRe.firstMatch(in: rawBody, options: [], range: NSRange(location: 0, length: rbNs.length)) {
+                    let rTxt = stripXmlTags(rbNs.substring(with: rm.range(at: 1)))
+                    if !rTxt.isEmpty { extractedRoman = rTxt }
+                }
+            }
+
             let body = rawBody.replacingOccurrences(
                 of: "<span[^>]*ttm:role=[\"']x-(?:translation|roman)[\"'][^>]*>[\\s\\S]*?</span>",
                 with: "",
@@ -240,7 +325,6 @@ enum LyricsParser {
                 options: [.regularExpression, .caseInsensitive]
             )
 
-            // Parse word-level spans while preserving syllable joins (e.g. Mo+tor+ways) and trailing spaces
             var builtText = ""
             var words: [LyricWord] = []
             if let spanRe = spanRe {
@@ -280,7 +364,6 @@ enum LyricsParser {
                 }
             }
 
-            // Trim leading/trailing whitespace safely while adjusting word ranges
             let finalText: String
             let finalWords: [LyricWord]
             if !words.isEmpty {
@@ -307,7 +390,8 @@ enum LyricsParser {
             }
 
             if !finalText.isEmpty {
-                out.append(LyricLine(startMs: startMs, endMs: endMs, text: finalText, words: finalWords, isBackground: isBgLine))
+                let roman = extractedRoman ?? Romanizer.romanize(finalText)
+                out.append(LyricLine(startMs: startMs, endMs: endMs, text: finalText, words: finalWords, isBackground: isBgLine, romanization: roman))
             }
         }
         return out
@@ -330,7 +414,6 @@ enum LyricsParser {
             let startMs = (minVal * 60.0 + secVal) * 1000.0
             let rawBody = ns.substring(with: m.range(at: 3))
 
-            // Support Enhanced LRC (<mm:ss.xx>word) if present
             let bodyNs = rawBody as NSString
             let wMatches = wordRe.matches(in: rawBody, options: [], range: NSRange(location: 0, length: bodyNs.length))
             if wMatches.count >= 2 {
@@ -360,7 +443,7 @@ enum LyricsParser {
                         }
                     }
                     let lineEnd = words.last?.endMs ?? (startMs + 4000)
-                    out.append(LyricLine(startMs: startMs, endMs: max(startMs + 400, lineEnd), text: trimmed, words: words, isBackground: false))
+                    out.append(LyricLine(startMs: startMs, endMs: max(startMs + 400, lineEnd), text: trimmed, words: words, isBackground: false, romanization: Romanizer.romanize(trimmed)))
                     continue
                 }
             }
@@ -369,13 +452,13 @@ enum LyricsParser {
                 .replacingOccurrences(of: "<\\d{1,2}:\\d{2}(?:\\.\\d{1,3})?>", with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !plain.isEmpty {
-                out.append(LyricLine(startMs: startMs, endMs: startMs + 4000, text: plain, words: [], isBackground: false))
+                out.append(LyricLine(startMs: startMs, endMs: startMs + 4000, text: plain, words: [], isBackground: false, romanization: Romanizer.romanize(plain)))
             }
         }
         if out.count > 1 {
             for i in 0..<(out.count - 1) {
                 let nextStart = max(out[i].startMs + 400, out[i + 1].startMs)
-                out[i] = LyricLine(startMs: out[i].startMs, endMs: nextStart, text: out[i].text, words: out[i].words, isBackground: out[i].isBackground)
+                out[i] = LyricLine(startMs: out[i].startMs, endMs: nextStart, text: out[i].text, words: out[i].words, isBackground: out[i].isBackground, romanization: out[i].romanization)
             }
         }
         return out

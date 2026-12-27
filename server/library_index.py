@@ -46,6 +46,7 @@ def _build_entry(song_dir: Path, meta_file: Path) -> tuple[dict, str, str] | Non
         "video_id": data.get("video_id") or song_dir.name,
         "title": title,
         "artist": artist,
+        "album": str(data.get("album") or "").strip(),
         "duration": int(data.get("duration") or 0),
         "has_lyrics": bool(data.get("lrc") or data.get("ttml")),
         "has_vocals": (song_dir / "vocals.mp3").exists(),

@@ -18,6 +18,8 @@ extension Notification.Name {
     static let zmArtworkUpdated = Notification.Name("zmArtworkUpdated")
     static let zmStatusMessage = Notification.Name("zmStatusMessage")
     static let zmServerStatusChanged = Notification.Name("zmServerStatusChanged")
+    static let zmQueueChanged = Notification.Name("zmQueueChanged")
+    static let zmPlaylistsChanged = Notification.Name("zmPlaylistsChanged")
 }
 
 final class MusicPlayerService: NSObject {
@@ -53,6 +55,7 @@ final class MusicPlayerService: NSObject {
 
     private(set) var library: [SongSummary] = []
     private(set) var availableIds: Set<String> = []
+    private(set) var availableFormats: [String: String] = [:]
     private(set) var currentSong: SongDetail?
     private(set) var currentArtwork: UIImage?
     private(set) var lyrics: [LyricLine] = []
@@ -61,6 +64,9 @@ final class MusicPlayerService: NSObject {
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
     private(set) var statusMessage: String = ""
+    private(set) var queue: [SongSummary] = []
+    private(set) var playlists: [UserPlaylist] = []
+    private(set) var recentIds: [String] = []
 
     private(set) var serverConnected: Bool = false
     private(set) var serverLatencyMs: Int = 0
@@ -70,6 +76,13 @@ final class MusicPlayerService: NSObject {
     private var favIds: Set<String>
     var shuffleEnabled: Bool = false
     var repeatMode: RepeatMode = .all
+
+    var romanizationEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(romanizationEnabled, forKey: "zm_romanization")
+            NotificationCenter.default.post(name: .zmLyricChanged, object: nil)
+        }
+    }
 
     var autoplayEnabled: Bool {
         didSet {
@@ -109,13 +122,25 @@ final class MusicPlayerService: NSObject {
         return base.appendingPathComponent("zm_available_cache.json")
     }()
 
+    private let availFormatsCacheURL: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return base.appendingPathComponent("zm_available_formats_cache.json")
+    }()
+
     private override init() {
         let savedFavs = UserDefaults.standard.stringArray(forKey: "zm_favs") ?? []
         favIds = Set(savedFavs)
+        recentIds = UserDefaults.standard.stringArray(forKey: "zm_recent_ids") ?? []
+        if let pData = UserDefaults.standard.data(forKey: "zm_user_playlists"),
+           let decoded = try? JSONDecoder().decode([UserPlaylist].self, from: pData) {
+            playlists = decoded
+        }
         let savedMoodRaw = UserDefaults.standard.string(forKey: "zm_mood") ?? "auto"
         currentMood = MoodPreset(rawValue: savedMoodRaw) ?? .auto
         lockLyricsEnabled = UserDefaults.standard.object(forKey: "zm_lock_lyrics") == nil ? true : UserDefaults.standard.bool(forKey: "zm_lock_lyrics")
         autoplayEnabled = UserDefaults.standard.object(forKey: "zm_autoplay") == nil ? true : UserDefaults.standard.bool(forKey: "zm_autoplay")
+        romanizationEnabled = UserDefaults.standard.object(forKey: "zm_romanization") == nil ? true : UserDefaults.standard.bool(forKey: "zm_romanization")
         crossfadeSeconds = UserDefaults.standard.object(forKey: "zm_crossfade_sec") == nil ? 3 : UserDefaults.standard.integer(forKey: "zm_crossfade_sec")
         super.init()
 
@@ -133,15 +158,22 @@ final class MusicPlayerService: NSObject {
            let decoded = try? JSONDecoder().decode([String].self, from: raw) {
             availableIds = Set(decoded)
         }
+        if let raw = try? Data(contentsOf: availFormatsCacheURL),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: raw) {
+            availableFormats = decoded
+        }
     }
 
     private func persistCatalog() {
-        DispatchQueue.global(qos: .utility).async { [library, availableIds, catalogCacheURL, availCacheURL] in
+        DispatchQueue.global(qos: .utility).async { [library, availableIds, availableFormats, catalogCacheURL, availCacheURL, availFormatsCacheURL] in
             if let data = try? JSONEncoder().encode(library) {
                 try? data.write(to: catalogCacheURL, options: .atomic)
             }
             if let data = try? JSONEncoder().encode(Array(availableIds)) {
                 try? data.write(to: availCacheURL, options: .atomic)
+            }
+            if let data = try? JSONEncoder().encode(availableFormats) {
+                try? data.write(to: availFormatsCacheURL, options: .atomic)
             }
         }
     }
@@ -180,7 +212,7 @@ final class MusicPlayerService: NSObject {
 
     private func getWithRetry(url: URL, retriesLeft: Int = 2, completion: @escaping (Data?, Error?) -> Void) {
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.3.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
         session.dataTask(with: req) { [weak self] data, resp, err in
             if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), let data = data {
                 completion(data, nil)
@@ -259,6 +291,7 @@ final class MusicPlayerService: NSObject {
         let group = DispatchGroup()
         var fetchedSongs: [SongSummary]?
         var fetchedAvail: Set<String>?
+        var fetchedFormats: [String: String]?
         var hadError = false
 
         group.enter()
@@ -285,6 +318,7 @@ final class MusicPlayerService: NSObject {
                     return
                 }
                 fetchedAvail = Set(decoded.ids)
+                fetchedFormats = decoded.formats
             }
         } else {
             group.leave()
@@ -294,6 +328,9 @@ final class MusicPlayerService: NSObject {
             guard let self = self else { return }
             if let avail = fetchedAvail {
                 self.availableIds = avail
+            }
+            if let fmts = fetchedFormats {
+                self.availableFormats = fmts
             }
             if let songs = fetchedSongs {
                 self.library = songs
@@ -326,6 +363,146 @@ final class MusicPlayerService: NSObject {
         }
         UserDefaults.standard.set(Array(favIds), forKey: "zm_favs")
         NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
+    }
+
+    func currentAlbumName() -> String {
+        if let alb = currentSong?.displayAlbum, !alb.isEmpty {
+            return alb
+        }
+        if let vid = currentSong?.video_id,
+           let s = library.first(where: { $0.video_id == vid }),
+           !s.displayAlbum.isEmpty {
+            return s.displayAlbum
+        }
+        return ""
+    }
+
+    func currentArtistAlbumText() -> String {
+        let artist = currentSong?.displayArtist ?? "Chưa có nghệ sĩ"
+        let album = currentAlbumName()
+        if album.isEmpty || album.lowercased() == (currentSong?.displayTitle ?? "").lowercased() {
+            return artist
+        }
+        return "\(artist) · \(album)"
+    }
+
+    // MARK: - Queue & ∞ Autoplay
+
+    func addToQueue(_ song: SongSummary, playNext: Bool = false) {
+        queue.removeAll { $0.video_id == song.video_id }
+        if playNext {
+            queue.insert(song, at: 0)
+        } else {
+            queue.append(song)
+        }
+        NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
+    }
+
+    func removeFromQueue(at index: Int) {
+        guard index >= 0 && index < queue.count else { return }
+        queue.remove(at: index)
+        NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
+    }
+
+    func moveQueueItem(from src: Int, to dst: Int) {
+        guard src >= 0 && src < queue.count, dst >= 0 && dst < queue.count, src != dst else { return }
+        let item = queue.remove(at: src)
+        queue.insert(item, at: dst)
+        NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
+    }
+
+    func clearQueue() {
+        queue.removeAll()
+        NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
+    }
+
+    func playQueueItem(at index: Int) {
+        guard index >= 0 && index < queue.count else { return }
+        let picked = queue[index]
+        queue.removeFirst(index + 1)
+        NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
+        loadAndPlay(videoId: picked.video_id)
+    }
+
+    // MARK: - Custom Playlists (local persistence)
+
+    private func savePlaylists() {
+        if let data = try? JSONEncoder().encode(playlists) {
+            UserDefaults.standard.set(data, forKey: "zm_user_playlists")
+        }
+        NotificationCenter.default.post(name: .zmPlaylistsChanged, object: nil)
+    }
+
+    @discardableResult
+    func createPlaylist(name: String) -> UserPlaylist {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pl = UserPlaylist(
+            id: UUID().uuidString,
+            name: trimmed.isEmpty ? "Playlist mới" : trimmed,
+            songIds: [],
+            createdAt: Date().timeIntervalSince1970
+        )
+        playlists.insert(pl, at: 0)
+        savePlaylists()
+        return pl
+    }
+
+    func renamePlaylist(id: String, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[idx].name = trimmed
+        savePlaylists()
+    }
+
+    func deletePlaylist(id: String) {
+        playlists.removeAll { $0.id == id }
+        savePlaylists()
+    }
+
+    func addSong(_ videoId: String, toPlaylist id: String) {
+        guard let idx = playlists.firstIndex(where: { $0.id == id }) else { return }
+        if !playlists[idx].songIds.contains(videoId) {
+            playlists[idx].songIds.append(videoId)
+            savePlaylists()
+        }
+    }
+
+    func removeSong(_ videoId: String, fromPlaylist id: String) {
+        guard let idx = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[idx].songIds.removeAll { $0 == videoId }
+        savePlaylists()
+    }
+
+    func recentSongs(limit: Int = 12) -> [SongSummary] {
+        var out: [SongSummary] = []
+        let byId = Dictionary(uniqueKeysWithValues: library.map { ($0.video_id, $0) })
+        for vid in recentIds {
+            if let s = byId[vid], isAvailable(vid) {
+                out.append(s)
+                if out.count >= limit { break }
+            }
+        }
+        return out
+    }
+
+    func allAlbums() -> [(name: String, artist: String, representativeId: String, songs: [SongSummary])] {
+        var groups: [String: [SongSummary]] = [:]
+        for s in library where isAvailable(s.video_id) {
+            let alb = s.displayAlbum
+            guard !alb.isEmpty else { continue }
+            groups[alb, default: []].append(s)
+        }
+        return groups.map { (name, items) in
+            let rep = items[0]
+            return (name: name, artist: rep.displayArtist, representativeId: rep.video_id, songs: items)
+        }.sorted {
+            if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
+            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    func topAlbums(limit: Int = 14) -> [(name: String, artist: String, representativeId: String, songs: [SongSummary])] {
+        return Array(allAlbums().prefix(limit))
     }
 
     // MARK: - Playback & Crossfade
@@ -375,10 +552,12 @@ final class MusicPlayerService: NSObject {
             video_id: videoId,
             title: summary?.title,
             artist: summary?.artist,
+            album: summary?.album,
             duration: summary?.duration,
             offset_ms: 0,
             thumbnail: nil,
             music_url: nil,
+            music_mp3_url: nil,
             original_url: nil,
             ttml: nil,
             lrc: nil,
@@ -399,7 +578,7 @@ final class MusicPlayerService: NSObject {
             return
         }
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.3.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
         let task = session.dataTask(with: req) { [weak self] data, resp, err in
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -456,9 +635,9 @@ final class MusicPlayerService: NSObject {
                     completion(.success((detail, cachedURL, true)))
                     return
                 }
-                guard let streamStr = detail.playableURLString,
+                guard let streamStr = detail.playableURLString(preferredFormat: self.availableFormats[detail.video_id]),
                       let streamURL = URL(string: streamStr) else {
-                    completion(.failure(NSError(domain: "ZunniMusic", code: 4, userInfo: [NSLocalizedDescriptionKey: "Bài này chưa có bản gốc (original.mp3) trên kho nhạc."])))
+                    completion(.failure(NSError(domain: "ZunniMusic", code: 4, userInfo: [NSLocalizedDescriptionKey: "Bài này chưa có bản gốc trên kho nhạc."])))
                     return
                 }
                 completion(.success((detail, streamURL, false)))
@@ -475,6 +654,10 @@ final class MusicPlayerService: NSObject {
             historyIds.append(detail.video_id)
             if historyIds.count > 40 { historyIds.removeFirst() }
         }
+        recentIds.removeAll { $0 == detail.video_id }
+        recentIds.insert(detail.video_id, at: 0)
+        if recentIds.count > 30 { recentIds = Array(recentIds.prefix(30)) }
+        UserDefaults.standard.set(recentIds, forKey: "zm_recent_ids")
 
         currentSong = detail
         currentArtwork = nil
@@ -629,11 +812,16 @@ final class MusicPlayerService: NSObject {
 
         let remaining = duration - currentTime
         if remaining <= Double(crossfadeSeconds) && remaining > 0.6 {
-            guard let next = pickNextSong() else { return }
+            guard let next = queue.first ?? pickNextSong() else { return }
+            let fromQueue = !queue.isEmpty
             crossfadeStartedForId = curId
             fetchSongDetail(videoId: next.video_id) { [weak self] result in
                 guard let self = self, self.currentSong?.video_id == curId, self.isPlaying else { return }
                 if case .success(let (detail, streamURL, isLocal)) = result {
+                    if fromQueue, self.queue.first?.video_id == next.video_id {
+                        self.queue.removeFirst()
+                        NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
+                    }
                     self.activateSong(detail: detail, streamURL: streamURL, isLocalCache: isLocal, useFadeIn: true, pushHistory: true)
                 }
             }
@@ -652,7 +840,7 @@ final class MusicPlayerService: NSObject {
         let raw = song.thumbnail ?? (baseURL + "/api/thumb/" + song.video_id)
         guard let url = URL(string: raw) else { return }
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.3.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
         artworkTask = session.dataTask(with: req) { [weak self] data, _, _ in
             guard let self = self, let data = data, let img = UIImage(data: data) else { return }
             DispatchQueue.main.async {
@@ -739,6 +927,12 @@ final class MusicPlayerService: NSObject {
     }
 
     func playNext() {
+        if !queue.isEmpty {
+            let next = queue.removeFirst()
+            NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
+            loadAndPlay(videoId: next.video_id)
+            return
+        }
         guard let next = pickNextSong() else {
             setStatus("Không còn bài hát phù hợp.")
             return
@@ -778,7 +972,7 @@ final class MusicPlayerService: NSObject {
             return
         }
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.3.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
         session.dataTask(with: req) { [weak self] data, _, _ in
             guard let data = data, let img = UIImage(data: data) else {
                 DispatchQueue.main.async { completion(nil) }

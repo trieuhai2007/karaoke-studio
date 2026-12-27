@@ -13,6 +13,7 @@ const CONTENT_TYPES = {
   "instrumental.mp3": "audio/mpeg",
   "vocals.mp3": "audio/mpeg",
   "original.mp3": "audio/mpeg",
+  "original.m4a": "audio/mp4",
 };
 
 function parseRange(rangeHdr, size) {

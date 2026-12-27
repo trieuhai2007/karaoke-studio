@@ -7,6 +7,7 @@ extension Notification.Name {
 struct ThemePalette {
     let isDark: Bool
     let bg: UIColor
+    let surface: UIColor
     let card: UIColor
     let text: UIColor
     let subText: UIColor
@@ -22,35 +23,37 @@ struct ThemePalette {
 
     static let dark = ThemePalette(
         isDark: true,
-        bg: UIColor(red: 0.06, green: 0.06, blue: 0.09, alpha: 1.0),
-        card: UIColor(white: 1.0, alpha: 0.08),
+        bg: UIColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 1.0),
+        surface: UIColor(red: 0.10, green: 0.10, blue: 0.13, alpha: 1.0),
+        card: UIColor(white: 1.0, alpha: 0.07),
         text: .white,
-        subText: UIColor(white: 1.0, alpha: 0.65),
-        border: UIColor(white: 1.0, alpha: 0.14),
+        subText: UIColor(white: 1.0, alpha: 0.62),
+        border: UIColor(white: 1.0, alpha: 0.12),
         accent: UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0),
-        tabBg: UIColor(red: 0.06, green: 0.06, blue: 0.09, alpha: 1.0),
-        chipBg: UIColor(white: 1.0, alpha: 0.09),
-        gradTopDefault: UIColor(red: 0.26, green: 0.08, blue: 0.19, alpha: 1.0),
-        gradMid: UIColor(red: 0.08, green: 0.08, blue: 0.12, alpha: 1.0),
+        tabBg: UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0),
+        chipBg: UIColor(white: 1.0, alpha: 0.08),
+        gradTopDefault: UIColor(red: 0.22, green: 0.08, blue: 0.16, alpha: 1.0),
+        gradMid: UIColor(red: 0.07, green: 0.07, blue: 0.10, alpha: 1.0),
         gradBottom: UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1.0),
-        lyricActiveBg: UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 0.18),
-        lyricHighlight: UIColor(red: 1.0, green: 0.82, blue: 0.40, alpha: 1.0)
+        lyricActiveBg: UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 0.16),
+        lyricHighlight: UIColor(red: 1.0, green: 0.84, blue: 0.44, alpha: 1.0)
     )
 
     static let light = ThemePalette(
         isDark: false,
         bg: UIColor(red: 0.96, green: 0.96, blue: 0.98, alpha: 1.0),
-        card: UIColor(white: 0.0, alpha: 0.05),
-        text: UIColor(red: 0.09, green: 0.09, blue: 0.13, alpha: 1.0),
+        surface: .white,
+        card: UIColor(white: 0.0, alpha: 0.045),
+        text: UIColor(red: 0.08, green: 0.08, blue: 0.12, alpha: 1.0),
         subText: UIColor(red: 0.36, green: 0.36, blue: 0.42, alpha: 1.0),
-        border: UIColor(white: 0.0, alpha: 0.10),
-        accent: UIColor(red: 0.92, green: 0.14, blue: 0.25, alpha: 1.0),
+        border: UIColor(white: 0.0, alpha: 0.09),
+        accent: UIColor(red: 0.90, green: 0.14, blue: 0.25, alpha: 1.0),
         tabBg: UIColor(red: 0.99, green: 0.99, blue: 1.0, alpha: 1.0),
-        chipBg: UIColor(white: 0.0, alpha: 0.06),
-        gradTopDefault: UIColor(red: 1.0, green: 0.86, blue: 0.90, alpha: 1.0),
-        gradMid: UIColor(red: 0.97, green: 0.96, blue: 0.98, alpha: 1.0),
+        chipBg: UIColor(white: 0.0, alpha: 0.055),
+        gradTopDefault: UIColor(red: 0.98, green: 0.86, blue: 0.90, alpha: 1.0),
+        gradMid: UIColor(red: 0.96, green: 0.96, blue: 0.98, alpha: 1.0),
         gradBottom: UIColor(red: 0.94, green: 0.94, blue: 0.97, alpha: 1.0),
-        lyricActiveBg: UIColor(red: 0.92, green: 0.14, blue: 0.25, alpha: 0.12),
+        lyricActiveBg: UIColor(red: 0.90, green: 0.14, blue: 0.25, alpha: 0.11),
         lyricHighlight: UIColor(red: 0.86, green: 0.12, blue: 0.24, alpha: 1.0)
     )
 }
@@ -102,114 +105,261 @@ extension UIImage {
         return UIColor(red: r, green: g, blue: b, alpha: 1.0)
     }
 
-    /// Tints extracted cover color appropriately for Dark or Light mode backdrop.
     func tintedBackdropColor(dark: Bool) -> UIColor? {
         guard let avg = averageColor() else { return nil }
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         guard avg.getHue(&h, saturation: &s, brightness: &b, alpha: &a) else { return nil }
         if dark {
-            return UIColor(hue: h, saturation: min(0.75, max(0.32, s)), brightness: min(0.38, max(0.20, b * 0.65)), alpha: 1.0)
+            return UIColor(hue: h, saturation: min(0.72, max(0.28, s)), brightness: min(0.32, max(0.14, b * 0.56)), alpha: 1.0)
         } else {
-            return UIColor(hue: h, saturation: min(0.28, max(0.10, s * 0.45)), brightness: 0.96, alpha: 1.0)
+            return UIColor(hue: h, saturation: min(0.26, max(0.08, s * 0.42)), brightness: 0.96, alpha: 1.0)
         }
     }
 }
 
+private func zmDrawIcon(size: CGSize = CGSize(width: 24, height: 24), _ block: (CGContext) -> Void) -> UIImage {
+    UIGraphicsBeginImageContextWithOptions(size, false, 0)
+    if let ctx = UIGraphicsGetCurrentContext() {
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        block(ctx)
+    }
+    let img = UIGraphicsGetImageFromCurrentImageContext() ?? UIImage()
+    UIGraphicsEndImageContext()
+    return img.withRenderingMode(.alwaysTemplate)
+}
+
 enum TabIcons {
-    private static func draw(size: CGSize = CGSize(width: 24, height: 24), _ block: (CGContext) -> Void) -> UIImage {
-        UIGraphicsBeginImageContextWithOptions(size, false, 0)
-        if let ctx = UIGraphicsGetCurrentContext() {
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            block(ctx)
-        }
-        let img = UIGraphicsGetImageFromCurrentImageContext() ?? UIImage()
-        UIGraphicsEndImageContext()
-        return img.withRenderingMode(.alwaysTemplate)
-    }
-
-    static func nowPlaying() -> UIImage {
-        return draw { ctx in
+    static func home() -> UIImage {
+        return zmDrawIcon { ctx in
             ctx.setStrokeColor(UIColor.black.cgColor)
-            ctx.setFillColor(UIColor.black.cgColor)
             ctx.setLineWidth(1.9)
-            ctx.move(to: CGPoint(x: 9, y: 17))
-            ctx.addLine(to: CGPoint(x: 9, y: 6.5))
-            ctx.addLine(to: CGPoint(x: 19, y: 4.5))
-            ctx.addLine(to: CGPoint(x: 19, y: 15))
+            ctx.move(to: CGPoint(x: 4, y: 11))
+            ctx.addLine(to: CGPoint(x: 12, y: 4))
+            ctx.addLine(to: CGPoint(x: 20, y: 11))
             ctx.strokePath()
-            ctx.fillEllipse(in: CGRect(x: 4.5, y: 14.5, width: 5.5, height: 4.5))
-            ctx.fillEllipse(in: CGRect(x: 14.5, y: 12.5, width: 5.5, height: 4.5))
-        }
-    }
-
-    static func lyrics() -> UIImage {
-        return draw { ctx in
-            ctx.setStrokeColor(UIColor.black.cgColor)
-            ctx.setLineWidth(2.0)
-            ctx.move(to: CGPoint(x: 4, y: 6.5))
-            ctx.addLine(to: CGPoint(x: 20, y: 6.5))
-            ctx.move(to: CGPoint(x: 4, y: 12))
-            ctx.addLine(to: CGPoint(x: 16, y: 12))
-            ctx.move(to: CGPoint(x: 4, y: 17.5))
-            ctx.addLine(to: CGPoint(x: 12, y: 17.5))
+            ctx.move(to: CGPoint(x: 6.5, y: 10.5))
+            ctx.addLine(to: CGPoint(x: 6.5, y: 19.5))
+            ctx.addLine(to: CGPoint(x: 17.5, y: 19.5))
+            ctx.addLine(to: CGPoint(x: 17.5, y: 10.5))
             ctx.strokePath()
         }
     }
 
     static func library() -> UIImage {
-        return draw { ctx in
+        return zmDrawIcon { ctx in
             ctx.setStrokeColor(UIColor.black.cgColor)
             ctx.setLineWidth(1.9)
-            let rect = CGRect(x: 5, y: 6, width: 14, height: 13)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 3)
-            path.stroke()
+            let rect = CGRect(x: 5, y: 6.5, width: 14, height: 13)
+            UIBezierPath(roundedRect: rect, cornerRadius: 3).stroke()
             ctx.move(to: CGPoint(x: 7.5, y: 3.5))
             ctx.addLine(to: CGPoint(x: 16.5, y: 3.5))
+            ctx.move(to: CGPoint(x: 9, y: 11))
+            ctx.addLine(to: CGPoint(x: 15, y: 11))
+            ctx.move(to: CGPoint(x: 9, y: 15))
+            ctx.addLine(to: CGPoint(x: 13.5, y: 15))
             ctx.strokePath()
-            ctx.move(to: CGPoint(x: 9, y: 10.5))
-            ctx.addLine(to: CGPoint(x: 15, y: 10.5))
-            ctx.move(to: CGPoint(x: 9, y: 14.5))
-            ctx.addLine(to: CGPoint(x: 13.5, y: 14.5))
+        }
+    }
+
+    static func search() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.9)
+            ctx.strokeEllipse(in: CGRect(x: 3.5, y: 3.5, width: 11.5, height: 11.5))
+            ctx.move(to: CGPoint(x: 13.5, y: 13.5))
+            ctx.addLine(to: CGPoint(x: 18.5, y: 18.5))
             ctx.strokePath()
         }
     }
 
     static func settings() -> UIImage {
-        return draw { ctx in
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
             ctx.setStrokeColor(UIColor.black.cgColor)
-            ctx.setLineWidth(1.7)
-            ctx.strokeEllipse(in: CGRect(x: 9, y: 9, width: 6, height: 6))
-            ctx.strokeEllipse(in: CGRect(x: 5.5, y: 5.5, width: 13, height: 13))
+            ctx.setLineWidth(1.6)
+            ctx.strokeEllipse(in: CGRect(x: 8.2, y: 8.2, width: 5.6, height: 5.6))
+            ctx.strokeEllipse(in: CGRect(x: 5, y: 5, width: 12, height: 12))
             for i in 0..<8 {
                 let angle = CGFloat(i) * (.pi / 4)
-                let x1 = 12 + cos(angle) * 6.8
-                let y1 = 12 + sin(angle) * 6.8
-                let x2 = 12 + cos(angle) * 9.8
-                let y2 = 12 + sin(angle) * 9.8
+                let x1 = 11 + cos(angle) * 6.2
+                let y1 = 11 + sin(angle) * 6.2
+                let x2 = 11 + cos(angle) * 9.0
+                let y2 = 11 + sin(angle) * 9.0
                 ctx.move(to: CGPoint(x: x1, y: y1))
                 ctx.addLine(to: CGPoint(x: x2, y: y2))
             }
             ctx.strokePath()
         }
     }
+
+    static func lyrics() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 20, height: 20)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.move(to: CGPoint(x: 3.5, y: 5.5))
+            ctx.addLine(to: CGPoint(x: 16.5, y: 5.5))
+            ctx.move(to: CGPoint(x: 3.5, y: 10))
+            ctx.addLine(to: CGPoint(x: 13.5, y: 10))
+            ctx.move(to: CGPoint(x: 3.5, y: 14.5))
+            ctx.addLine(to: CGPoint(x: 10.5, y: 14.5))
+            ctx.strokePath()
+        }
+    }
+
+    static func queue() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 20, height: 20)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.move(to: CGPoint(x: 3.5, y: 5.5))
+            ctx.addLine(to: CGPoint(x: 16.5, y: 5.5))
+            ctx.move(to: CGPoint(x: 3.5, y: 10))
+            ctx.addLine(to: CGPoint(x: 16.5, y: 10))
+            ctx.move(to: CGPoint(x: 3.5, y: 14.5))
+            ctx.addLine(to: CGPoint(x: 11.5, y: 14.5))
+            ctx.strokePath()
+        }
+    }
+
+    static func chevronDown() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 24, height: 24)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(2.2)
+            ctx.move(to: CGPoint(x: 5.5, y: 9))
+            ctx.addLine(to: CGPoint(x: 12, y: 15.5))
+            ctx.addLine(to: CGPoint(x: 18.5, y: 9))
+            ctx.strokePath()
+        }
+    }
+
+    static func more() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
+            ctx.setFillColor(UIColor.black.cgColor)
+            for x in [5.0, 11.0, 17.0] {
+                ctx.fillEllipse(in: CGRect(x: x - 1.6, y: 9.4, width: 3.2, height: 3.2))
+            }
+        }
+    }
+
+    static func plus() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(2.0)
+            ctx.move(to: CGPoint(x: 11, y: 4.5))
+            ctx.addLine(to: CGPoint(x: 11, y: 17.5))
+            ctx.move(to: CGPoint(x: 4.5, y: 11))
+            ctx.addLine(to: CGPoint(x: 17.5, y: 11))
+            ctx.strokePath()
+        }
+    }
+
+    static func moon() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 19, height: 19)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.7)
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 13.5, y: 12.2))
+            p.addArc(withCenter: CGPoint(x: 9.5, y: 9.5), radius: 5.8, startAngle: 0.55, endAngle: 4.65, clockwise: true)
+            p.addQuadCurve(to: CGPoint(x: 13.5, y: 12.2), controlPoint: CGPoint(x: 8.6, y: 9.8))
+            p.stroke()
+        }
+    }
+
+    static func playlistCover() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 24, height: 24)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setFillColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.move(to: CGPoint(x: 10, y: 16.5))
+            ctx.addLine(to: CGPoint(x: 10, y: 6.5))
+            ctx.addLine(to: CGPoint(x: 19, y: 4.5))
+            ctx.addLine(to: CGPoint(x: 19, y: 14.5))
+            ctx.strokePath()
+            ctx.fillEllipse(in: CGRect(x: 5.5, y: 14, width: 5, height: 4.2))
+            ctx.fillEllipse(in: CGRect(x: 14.5, y: 12, width: 5, height: 4.2))
+        }
+    }
+
+    static func albumDisc() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.7)
+            ctx.strokeEllipse(in: CGRect(x: 3, y: 3, width: 16, height: 16))
+            ctx.strokeEllipse(in: CGRect(x: 8.8, y: 8.8, width: 4.4, height: 4.4))
+        }
+    }
+}
+
+enum MoodIcons {
+    /// Minimalist line-art mood icons aligned with the playlist/tab icon style.
+    static func icon(for mood: MoodPreset) -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.7)
+            switch mood {
+            case .auto:
+                // Minimal sparkle star
+                ctx.move(to: CGPoint(x: 11, y: 3.5))
+                ctx.addQuadCurve(to: CGPoint(x: 18.5, y: 11), control: CGPoint(x: 11.8, y: 10.2))
+                ctx.addQuadCurve(to: CGPoint(x: 11, y: 18.5), control: CGPoint(x: 11.8, y: 11.8))
+                ctx.addQuadCurve(to: CGPoint(x: 3.5, y: 11), control: CGPoint(x: 10.2, y: 11.8))
+                ctx.addQuadCurve(to: CGPoint(x: 11, y: 3.5), control: CGPoint(x: 10.2, y: 10.2))
+                ctx.strokePath()
+            case .chill:
+                // Minimal calm wave lines
+                for y in [7.5, 11.5, 15.5] {
+                    ctx.move(to: CGPoint(x: 3.5, y: y))
+                    ctx.addCurve(to: CGPoint(x: 18.5, y: y), control1: CGPoint(x: 8, y: y - 3), control2: CGPoint(x: 14, y: y + 3))
+                }
+                ctx.strokePath()
+            case .hype:
+                // Minimal lightning bolt
+                ctx.move(to: CGPoint(x: 12.5, y: 3))
+                ctx.addLine(to: CGPoint(x: 6, y: 12))
+                ctx.addLine(to: CGPoint(x: 11, y: 12))
+                ctx.addLine(to: CGPoint(x: 9.5, y: 19))
+                ctx.addLine(to: CGPoint(x: 16, y: 10))
+                ctx.addLine(to: CGPoint(x: 11, y: 10))
+                ctx.closePath()
+                ctx.strokePath()
+            case .love:
+                // Minimal heart outline
+                let p = UIBezierPath()
+                p.move(to: CGPoint(x: 11, y: 18))
+                p.addCurve(to: CGPoint(x: 3.5, y: 8.8), controlPoint1: CGPoint(x: 6, y: 14.5), controlPoint2: CGPoint(x: 3.5, y: 11.8))
+                p.addArc(withCenter: CGPoint(x: 7.2, y: 8.0), radius: 3.7, startAngle: .pi, endAngle: 0, clockwise: true)
+                p.addArc(withCenter: CGPoint(x: 14.8, y: 8.0), radius: 3.7, startAngle: .pi, endAngle: 0, clockwise: true)
+                p.addCurve(to: CGPoint(x: 11, y: 18), controlPoint1: CGPoint(x: 18.5, y: 11.8), controlPoint2: CGPoint(x: 16, y: 14.5))
+                p.stroke()
+            case .night:
+                // Minimal crescent moon
+                let p = UIBezierPath()
+                p.move(to: CGPoint(x: 15.8, y: 14.2))
+                p.addArc(withCenter: CGPoint(x: 11, y: 11), radius: 6.8, startAngle: 0.55, endAngle: 4.65, clockwise: true)
+                p.addQuadCurve(to: CGPoint(x: 15.8, y: 14.2), controlPoint: CGPoint(x: 10.2, y: 11.4))
+                p.stroke()
+            case .vi:
+                // Minimal acoustic sound bars
+                let hs: [(CGFloat, CGFloat)] = [(5.5, 5), (9, 10), (12.5, 7), (16, 12)]
+                for (x, h) in hs {
+                    ctx.move(to: CGPoint(x: x, y: 11 - h * 0.5))
+                    ctx.addLine(to: CGPoint(x: x, y: 11 + h * 0.5))
+                }
+                ctx.strokePath()
+            case .intl:
+                // Minimal globe outline
+                ctx.strokeEllipse(in: CGRect(x: 3.5, y: 3.5, width: 15, height: 15))
+                ctx.strokeEllipse(in: CGRect(x: 7.5, y: 3.5, width: 7, height: 15))
+                ctx.move(to: CGPoint(x: 3.5, y: 11))
+                ctx.addLine(to: CGPoint(x: 18.5, y: 11))
+                ctx.strokePath()
+            }
+        }
+    }
 }
 
 enum PlayerIcons {
-    private static func draw(size: CGSize = CGSize(width: 28, height: 28), _ block: (CGContext) -> Void) -> UIImage {
-        UIGraphicsBeginImageContextWithOptions(size, false, 0)
-        if let ctx = UIGraphicsGetCurrentContext() {
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            block(ctx)
-        }
-        let img = UIGraphicsGetImageFromCurrentImageContext() ?? UIImage()
-        UIGraphicsEndImageContext()
-        return img.withRenderingMode(.alwaysTemplate)
-    }
-
     static func play() -> UIImage {
-        return draw(size: CGSize(width: 26, height: 26)) { ctx in
+        return zmDrawIcon(size: CGSize(width: 26, height: 26)) { ctx in
             ctx.setFillColor(UIColor.black.cgColor)
             ctx.move(to: CGPoint(x: 7, y: 4.5))
             ctx.addLine(to: CGPoint(x: 21.5, y: 13))
@@ -220,17 +370,15 @@ enum PlayerIcons {
     }
 
     static func pause() -> UIImage {
-        return draw(size: CGSize(width: 26, height: 26)) { ctx in
+        return zmDrawIcon(size: CGSize(width: 26, height: 26)) { ctx in
             ctx.setFillColor(UIColor.black.cgColor)
-            let left = UIBezierPath(roundedRect: CGRect(x: 6.5, y: 5, width: 4.8, height: 16), cornerRadius: 1.5)
-            let right = UIBezierPath(roundedRect: CGRect(x: 14.7, y: 5, width: 4.8, height: 16), cornerRadius: 1.5)
-            left.fill()
-            right.fill()
+            UIBezierPath(roundedRect: CGRect(x: 6.5, y: 5, width: 4.8, height: 16), cornerRadius: 1.5).fill()
+            UIBezierPath(roundedRect: CGRect(x: 14.7, y: 5, width: 4.8, height: 16), cornerRadius: 1.5).fill()
         }
     }
 
     static func prev() -> UIImage {
-        return draw { ctx in
+        return zmDrawIcon(size: CGSize(width: 28, height: 28)) { ctx in
             ctx.setFillColor(UIColor.black.cgColor)
             UIBezierPath(roundedRect: CGRect(x: 5, y: 6.5, width: 2.8, height: 15), cornerRadius: 1.2).fill()
             ctx.move(to: CGPoint(x: 22, y: 6.5))
@@ -242,7 +390,7 @@ enum PlayerIcons {
     }
 
     static func next() -> UIImage {
-        return draw { ctx in
+        return zmDrawIcon(size: CGSize(width: 28, height: 28)) { ctx in
             ctx.setFillColor(UIColor.black.cgColor)
             UIBezierPath(roundedRect: CGRect(x: 20.2, y: 6.5, width: 2.8, height: 15), cornerRadius: 1.2).fill()
             ctx.move(to: CGPoint(x: 6, y: 6.5))
@@ -254,7 +402,7 @@ enum PlayerIcons {
     }
 
     static func shuffle() -> UIImage {
-        return draw(size: CGSize(width: 22, height: 22)) { ctx in
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
             ctx.setStrokeColor(UIColor.black.cgColor)
             ctx.setLineWidth(1.9)
             ctx.move(to: CGPoint(x: 3, y: 7))
@@ -276,7 +424,7 @@ enum PlayerIcons {
     }
 
     static func repeatIcon() -> UIImage {
-        return draw(size: CGSize(width: 22, height: 22)) { ctx in
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
             ctx.setStrokeColor(UIColor.black.cgColor)
             ctx.setLineWidth(1.9)
             ctx.move(to: CGPoint(x: 4, y: 11))
@@ -304,12 +452,12 @@ extension UIButton {
 
     @objc private func zmPressDown() {
         UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .curveEaseOut], animations: {
-            self.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+            self.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
         }, completion: nil)
     }
 
     @objc private func zmPressUp() {
-        UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.58, initialSpringVelocity: 0.6, options: [.allowUserInteraction], animations: {
+        UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.60, initialSpringVelocity: 0.6, options: [.allowUserInteraction], animations: {
             self.transform = .identity
         }, completion: nil)
     }

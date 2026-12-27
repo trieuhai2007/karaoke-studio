@@ -36,6 +36,7 @@ const ALLOWED_MEDIA_FILES = new Set([
   "instrumental.mp3",
   "vocals.mp3",
   "original.mp3",
+  "original.m4a",
   "pitch.json",
 ]);
 
@@ -707,12 +708,12 @@ export default {
       return jsonResponse({ detail: "Method not allowed" }, 405, cors);
     }
 
-    // 1d) GET /api/music/available — List video_ids with original.mp3 on Zunni Music HF dataset (Edge-cached 5m)
+    // 1d) GET /api/music/available — List video_ids with original.m4a / original.mp3 on Zunni Music HF dataset (Edge-cached 5m)
     if (path === "/api/music/available") {
       if (!hasMusicHfConfigured(env)) {
-        return jsonResponse({ ids: [], total: 0, configured: false }, 200, cors);
+        return jsonResponse({ ids: [], formats: {}, total: 0, configured: false }, 200, cors);
       }
-      const cacheKey = new Request(`${url.origin}/__cache/music_available_v1`, { method: "GET" });
+      const cacheKey = new Request(`${url.origin}/__cache/music_available_v2`, { method: "GET" });
       if (edgeCache && url.searchParams.get("refresh") !== "1") {
         const hit = await edgeCache.match(cacheKey);
         if (hit) {
@@ -725,10 +726,12 @@ export default {
         const token = String(env.MUSIC_HF_TOKEN || "").trim();
         const repo = String(env.MUSIC_HF_DATASET_REPO || "").trim();
         const rev = String(env.HF_REVISION || "main").trim();
-        const ids = [];
+        const formats = {};
+        let m4aCount = 0;
+        let mp3Count = 0;
         let nextUrl = `https://huggingface.co/api/datasets/${repo}/tree/${encodeURIComponent(rev)}/songs_cache?recursive=true&limit=1000`;
         let pages = 0;
-        while (nextUrl && pages < 12) {
+        while (nextUrl && pages < 30) {
           pages += 1;
           const resp = await fetch(nextUrl, {
             headers: { Authorization: `Bearer ${token}` },
@@ -738,17 +741,27 @@ export default {
           if (Array.isArray(rows)) {
             for (const item of rows) {
               const p = String(item && item.path || "");
-              const m = /^songs_cache\/([^/]+)\/original\.mp3$/.exec(p);
-              if (m && m[1]) ids.push(m[1]);
+              const m = /^songs_cache\/([^/]+)\/original\.(m4a|mp3)$/.exec(p);
+              if (m && m[1]) {
+                const id = m[1];
+                const ext = m[2];
+                if (ext === "m4a") {
+                  m4aCount += 1;
+                  formats[id] = "m4a";
+                } else {
+                  mp3Count += 1;
+                  if (!formats[id]) formats[id] = "mp3";
+                }
+              }
             }
           }
           const linkHdr = resp.headers.get("Link") || resp.headers.get("link") || "";
           const lm = /<([^>]+)>;\s*rel="next"/i.exec(linkHdr);
           nextUrl = lm ? lm[1] : "";
         }
-        const unique = Array.from(new Set(ids)).sort();
+        const unique = Object.keys(formats).sort();
         const out = jsonResponse(
-          { ids: unique, total: unique.length, configured: true },
+          { ids: unique, formats, total: unique.length, m4a_count: m4aCount, mp3_count: mp3Count, configured: true },
           200,
           { "Cache-Control": "public, max-age=300, s-maxage=300", ...cors }
         );
@@ -837,7 +850,8 @@ export default {
       if (out.vocals_url) out.vocals_url = await buildSignedMediaUrl(url.origin, vid, "vocals.mp3", env, exp);
       if (out.original_url) out.original_url = await buildSignedMediaUrl(url.origin, vid, "original.mp3", env, exp);
       if (hasMusicHfConfigured(env)) {
-        out.music_url = await buildSignedMediaUrl(url.origin, vid, "original.mp3", env, exp);
+        out.music_url = await buildSignedMediaUrl(url.origin, vid, "original.m4a", env, exp);
+        out.music_mp3_url = await buildSignedMediaUrl(url.origin, vid, "original.mp3", env, exp);
       }
       const ver = Math.floor(Number(out.updated_at || 0));
       out.thumbnail = `${url.origin}/api/thumb/${encodeURIComponent(vid)}${ver > 0 ? `?v=${ver}` : ""}`;
@@ -901,7 +915,7 @@ export default {
       }
 
       const rangeHeader = request.headers.get("Range") || "";
-      const isAudio = fname.endsWith(".mp3");
+      const isAudio = fname.endsWith(".mp3") || fname.endsWith(".m4a");
       const canonicalUrl = `${url.origin}/__cache/media/${vid}/${fname}`;
       const matchReq = rangeHeader
         ? new Request(canonicalUrl, { method: "GET", headers: { Range: rangeHeader } })
@@ -925,10 +939,26 @@ export default {
 
       const adapter = createAdapter(env);
       let upstream = null;
-      if (fname === "original.mp3" && hasMusicHfConfigured(env)) {
+      let warmAdapter = adapter;
+      let warmFname = fname;
+      if (fname === "original.m4a" && hasMusicHfConfigured(env)) {
         const musicAdapter = createMusicAdapter(env);
+        warmAdapter = musicAdapter;
+        upstream = await musicAdapter.getMediaResponse(vid, "original.m4a", rangeHeader);
+        if (upstream.status === 404) {
+          warmFname = "original.mp3";
+          upstream = await musicAdapter.getMediaResponse(vid, "original.mp3", rangeHeader);
+          if (upstream.status === 404) {
+            warmAdapter = adapter;
+            upstream = await adapter.getMediaResponse(vid, "original.mp3", rangeHeader);
+          }
+        }
+      } else if (fname === "original.mp3" && hasMusicHfConfigured(env)) {
+        const musicAdapter = createMusicAdapter(env);
+        warmAdapter = musicAdapter;
         upstream = await musicAdapter.getMediaResponse(vid, fname, rangeHeader);
         if (!upstream.ok && upstream.status !== 206 && upstream.status === 404) {
+          warmAdapter = adapter;
           upstream = await adapter.getMediaResponse(vid, fname, rangeHeader);
         }
       } else {
@@ -1009,8 +1039,8 @@ export default {
         ) {
           warmingMedia.add(canonicalUrl);
           ctx.waitUntil(
-            adapter
-              .getMediaResponse(vid, fname, "")
+            warmAdapter
+              .getMediaResponse(vid, warmFname, "")
               .then(async (fullResp) => {
                 if (fullResp.status === 200) {
                   const fullHdrs = new Headers(fullResp.headers);

@@ -61,6 +61,7 @@ def build_index(cache_dir: Path) -> dict:
             "video_id": vid,
             "title": title,
             "artist": artist,
+            "album": str(data.get("album") or "").strip(),
             "duration": int(data.get("duration") or 0),
             "has_lyrics": bool(lrc_sample),
             "has_vocals": (d / "vocals.mp3").is_file() or bool(data.get("vocals_url")),

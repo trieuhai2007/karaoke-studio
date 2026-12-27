@@ -15,6 +15,9 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Cài đặt"
+        if presentingViewController != nil {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Xong", style: .done, target: self, action: #selector(onClose))
+        }
         tableView.dataSource = self
         tableView.delegate = self
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -49,6 +52,10 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         tableView.reloadData()
     }
 
+    @objc private func onClose() {
+        dismiss(animated: true)
+    }
+
     @objc private func applyTheme() {
         let p = theme.palette
         view.backgroundColor = p.bg
@@ -79,7 +86,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 2
+        case 0: return 3
         case 1: return 3
         case 2: return 3
         default: return 3
@@ -105,12 +112,20 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 sw.addTarget(self, action: #selector(onToggleDark(_:)), for: .valueChanged)
                 cell.accessoryView = sw
                 cell.selectionStyle = .none
-            } else {
+            } else if indexPath.row == 1 {
                 cell.textLabel?.text = "Lời khóa (thay dòng nghệ sĩ)"
                 let sw = UISwitch()
                 sw.isOn = svc.lockLyricsEnabled
                 sw.onTintColor = p.accent
                 sw.addTarget(self, action: #selector(onToggleLockLyrics(_:)), for: .valueChanged)
+                cell.accessoryView = sw
+                cell.selectionStyle = .none
+            } else {
+                cell.textLabel?.text = "Phiên âm lời (KR / JP / CN)"
+                let sw = UISwitch()
+                sw.isOn = svc.romanizationEnabled
+                sw.onTintColor = p.accent
+                sw.addTarget(self, action: #selector(onToggleRomanization(_:)), for: .valueChanged)
                 cell.accessoryView = sw
                 cell.selectionStyle = .none
             }
@@ -158,7 +173,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.3.0"
+                cell.detailTextLabel?.text = "v0.4.0"
                 cell.selectionStyle = .none
             }
         }
@@ -199,6 +214,10 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
 
     @objc private func onToggleLockLyrics(_ sender: UISwitch) {
         svc.lockLyricsEnabled = sender.isOn
+    }
+
+    @objc private func onToggleRomanization(_ sender: UISwitch) {
+        svc.romanizationEnabled = sender.isOn
     }
 
     @objc private func onToggleAutoplay(_ sender: UISwitch) {
