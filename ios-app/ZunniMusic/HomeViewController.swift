@@ -53,7 +53,6 @@ final class HomeViewController: UIViewController {
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
 
         applyTheme()
-        refreshAll(force: true)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -299,21 +298,42 @@ final class HomeViewController: UIViewController {
         }
     }
 
+    private var recSongsCache: [SongSummary] = []
+    private var recentSongsCache: [SongSummary] = []
+
     private func refreshAll(force: Bool) {
-        refreshRecent()
-        recReasonLbl.text = svc.recommendationReasonText()
         let readyCount = svc.availableIds.isEmpty ? svc.library.count : svc.availableIds.count
         let key = "\(svc.currentMood.rawValue)|\(readyCount)|\(svc.library.count)|\(theme.isDarkMode)"
         if !force && key == lastRecKey { return }
         lastRecKey = key
 
-        populateSongCarousel(stack: recStack, songs: svc.recommendedSongs(limit: 14, forMood: .auto, useGlobalTaste: true), section: recSection)
-        albumGroups = svc.topAlbums(limit: 14)
-        populateAlbumCarousel()
+        recReasonLbl.text = svc.recommendationReasonText()
+        // Compute carousels asynchronously so switching to Khám phá tab responds immediately!
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let recents = self.svc.recentSongs(limit: 12)
+            let recs = self.svc.recommendedSongs(limit: 14, forMood: .auto, useGlobalTaste: true, seedSong: nil)
+            let albs = self.svc.topAlbums(limit: 14)
+            DispatchQueue.main.async {
+                guard self.lastRecKey == key else { return }
+                self.recentSongsCache = recents
+                self.recSongsCache = recs
+                self.albumGroups = albs
+                self.populateSongCarousel(stack: self.recentStack, songs: recents, section: self.recentSection)
+                DispatchQueue.main.async {
+                    self.populateSongCarousel(stack: self.recStack, songs: recs, section: self.recSection)
+                }
+                DispatchQueue.main.async {
+                    self.populateAlbumCarousel()
+                }
+            }
+        }
     }
 
     private func refreshRecent() {
-        populateSongCarousel(stack: recentStack, songs: svc.recentSongs(limit: 12), section: recentSection)
+        let recents = svc.recentSongs(limit: 12)
+        recentSongsCache = recents
+        populateSongCarousel(stack: recentStack, songs: recents, section: recentSection)
     }
 
     private func clearStack(_ stack: UIStackView) {
@@ -336,6 +356,9 @@ final class HomeViewController: UIViewController {
             )
             card.accessibilityIdentifier = song.video_id
             card.addTarget(self, action: #selector(onTapSongCard(_:)), for: .touchUpInside)
+            let lp = UILongPressGestureRecognizer(target: self, action: #selector(onLongPressSongCard(_:)))
+            lp.minimumPressDuration = 0.42
+            card.addGestureRecognizer(lp)
             stack.addArrangedSubview(card)
         }
     }
@@ -420,6 +443,14 @@ final class HomeViewController: UIViewController {
         guard let vid = sender.accessibilityIdentifier, !vid.isEmpty else { return }
         svc.loadAndPlay(videoId: vid)
         onOpenNowPlaying?()
+    }
+
+    @objc private func onLongPressSongCard(_ gr: UILongPressGestureRecognizer) {
+        guard gr.state == .began,
+              let vid = gr.view?.accessibilityIdentifier,
+              let song = svc.searchById[vid]?.song ?? svc.library.first(where: { $0.video_id == vid }) else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        presentSongActionSheet(from: self, song: song)
     }
 
     @objc private func onTapAlbumCard(_ sender: UIButton) {

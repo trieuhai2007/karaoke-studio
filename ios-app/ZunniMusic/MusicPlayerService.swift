@@ -42,6 +42,9 @@ final class MusicPlayerService: NSObject {
     private var fadeTimer: Timer?
     private var crossfadeStartedForId: String?
     private var nextTask: URLSessionDataTask?
+    private var preloadedNext: (videoId: String, detail: SongDetail, streamURL: URL, isLocal: Bool, item: AVPlayerItem)?
+    private var preloadInFlightId: String?
+    private var lockedUpcomingSong: SongSummary?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
@@ -77,6 +80,8 @@ final class MusicPlayerService: NSObject {
     private(set) var recentIds: [String] = []
     private(set) var activeStationName: String? = nil
     private var taste = TasteProfile()
+    private var sessionPlayedIds: [String] = []
+    private var recentArtistKeys: [String] = []
     private var currentSongPlayedSec: Double = 0
     private var currentSongCompletedRecorded = false
     private let thumbDiskQueue = DispatchQueue(label: "org.karaokestudio.zunnimusic.thumbs", qos: .utility)
@@ -88,8 +93,12 @@ final class MusicPlayerService: NSObject {
         let normArtist: String
         let normAlbum: String
         let normAll: String
+        let langCode: String
+        let primaryArtistKey: String
+        let vibe: String
     }
     private(set) var searchIndex: [SearchEntry] = []
+    private(set) var searchById: [String: SearchEntry] = [:]
     private(set) var cachedAlbums: [(name: String, artist: String, representativeId: String, songs: [SongSummary], normKey: String)] = []
     private(set) var cachedArtists: [(name: String, representativeId: String, songs: [SongSummary], normKey: String)] = []
     private let indexBuildQueue = DispatchQueue(label: "org.karaokestudio.zunnimusic.index", qos: .userInitiated)
@@ -301,9 +310,23 @@ final class MusicPlayerService: NSObject {
             availableFormats = decoded
         }
         if let raw = try? Data(contentsOf: tasteProfileURL),
-           let decoded = try? JSONDecoder().decode(TasteProfile.self, from: raw) {
+           var decoded = try? JSONDecoder().decode(TasteProfile.self, from: raw) {
+            // Gentle session decay so old binges (e.g. one artist) never hijack recommendations forever
+            decoded.artistScores = decoded.artistScores.compactMapValues { v in
+                let d = v * 0.92
+                return abs(d) < 0.15 ? nil : d
+            }
+            decoded.langScores = decoded.langScores.compactMapValues { v in
+                let d = v * 0.92
+                return abs(d) < 0.15 ? nil : d
+            }
+            decoded.keywordScores = decoded.keywordScores.compactMapValues { v in
+                let d = v * 0.90
+                return abs(d) < 0.15 ? nil : d
+            }
             taste = decoded
         }
+        sessionPlayedIds = recentIds
         rebuildDerivedCachesAsync()
     }
 
@@ -312,11 +335,19 @@ final class MusicPlayerService: NSObject {
         let availSnap = availableIds
         indexBuildQueue.async { [weak self] in
             let playable = availSnap.isEmpty ? libSnap : libSnap.filter { availSnap.contains($0.video_id) }
+            var byId: [String: SearchEntry] = [:]
+            byId.reserveCapacity(playable.count)
             let entries: [SearchEntry] = playable.map { s in
                 let nt = TextNorm.normalize(s.displayTitle)
                 let na = TextNorm.normalize(s.displayArtist)
                 let nl = TextNorm.normalize(s.displayAlbum)
-                return SearchEntry(song: s, normTitle: nt, normArtist: na, normAlbum: nl, normAll: "\(nt) \(na) \(nl)")
+                let all = "\(nt) \(na) \(nl)"
+                let lang = s.langCode
+                let aKey = s.primaryArtistKey
+                let vibe = SongSummary.inferVibe(normAll: all, lang: lang)
+                let e = SearchEntry(song: s, normTitle: nt, normArtist: na, normAlbum: nl, normAll: all, langCode: lang, primaryArtistKey: aKey, vibe: vibe)
+                byId[s.video_id] = e
+                return e
             }
             var albumGroups: [String: [SongSummary]] = [:]
             var artistGroups: [String: [SongSummary]] = [:]
@@ -348,6 +379,7 @@ final class MusicPlayerService: NSObject {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.searchIndex = entries
+                self.searchById = byId
                 self.cachedAlbums = builtAlbums
                 self.cachedArtists = builtArtists
                 NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
@@ -420,7 +452,7 @@ final class MusicPlayerService: NSObject {
 
     private func getWithRetry(url: URL, retriesLeft: Int = 2, completion: @escaping (Data?, Error?) -> Void) {
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.5.2", forHTTPHeaderField: "User-Agent")
         session.dataTask(with: req) { [weak self] data, resp, err in
             if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), let data = data {
                 completion(data, nil)
@@ -617,14 +649,14 @@ final class MusicPlayerService: NSObject {
     private func applyTasteDelta(for song: SongSummary, weight: Double) {
         let aKey = song.primaryArtistKey
         if !aKey.isEmpty {
-            taste.artistScores[aKey] = max(-5.0, min(30.0, (taste.artistScores[aKey] ?? 0) + weight))
+            taste.artistScores[aKey] = max(-5.0, min(14.0, (taste.artistScores[aKey] ?? 0) + weight))
         }
         let lKey = song.langCode
-        taste.langScores[lKey] = max(-5.0, min(30.0, (taste.langScores[lKey] ?? 0) + weight * 0.7))
-        let hay = song.normalizedSearch
+        taste.langScores[lKey] = max(-5.0, min(14.0, (taste.langScores[lKey] ?? 0) + weight * 0.65))
+        let hay = searchById[song.video_id]?.normAll ?? song.normalizedSearch
         for mood in MoodPreset.allCases {
             for kw in mood.keywords where hay.contains(kw) {
-                taste.keywordScores[kw] = max(-3.0, min(20.0, (taste.keywordScores[kw] ?? 0) + weight * 0.45))
+                taste.keywordScores[kw] = max(-3.0, min(10.0, (taste.keywordScores[kw] ?? 0) + weight * 0.4))
             }
         }
     }
@@ -646,7 +678,7 @@ final class MusicPlayerService: NSObject {
         activeStationName = "Đài · \(mood.label)"
         NotificationCenter.default.post(name: .zmStationChanged, object: nil)
 
-        let tracks = recommendedSongs(limit: 25, forMood: mood, useGlobalTaste: false)
+        let tracks = recommendedSongs(limit: 25, forMood: mood, useGlobalTaste: false, seedSong: nil)
         guard let first = tracks.first else {
             setStatus("Chưa có bài hát phù hợp cho đài \(mood.label).")
             return
@@ -719,15 +751,20 @@ final class MusicPlayerService: NSObject {
         queue.removeAll { $0.video_id == song.video_id }
         if playNext {
             queue.insert(song, at: 0)
+            invalidatePreloadedNext()
         } else {
             queue.append(song)
+            if queue.count == 1 { invalidatePreloadedNext() }
         }
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
     func removeFromQueue(at index: Int) {
         guard index >= 0 && index < queue.count else { return }
-        queue.remove(at: index)
+        let removed = queue.remove(at: index)
+        if preloadedNext?.videoId == removed.video_id || lockedUpcomingSong?.video_id == removed.video_id {
+            invalidatePreloadedNext()
+        }
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
@@ -735,11 +772,13 @@ final class MusicPlayerService: NSObject {
         guard src >= 0 && src < queue.count, dst >= 0 && dst < queue.count, src != dst else { return }
         let item = queue.remove(at: src)
         queue.insert(item, at: dst)
+        if src == 0 || dst == 0 { invalidatePreloadedNext() }
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
     func clearQueue() {
         queue.removeAll()
+        invalidatePreloadedNext()
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
@@ -1004,6 +1043,14 @@ final class MusicPlayerService: NSObject {
         return currentTime * 1000.0 + (currentSong?.offset_ms ?? 0)
     }
 
+    private func invalidatePreloadedNext() {
+        nextTask?.cancel()
+        nextTask = nil
+        preloadInFlightId = nil
+        preloadedNext = nil
+        lockedUpcomingSong = nil
+    }
+
     private func cancelCrossfade() {
         fadeTimer?.invalidate()
         fadeTimer = nil
@@ -1069,7 +1116,7 @@ final class MusicPlayerService: NSObject {
             return
         }
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.5.2", forHTTPHeaderField: "User-Agent")
         let task = session.dataTask(with: req) { [weak self] data, resp, err in
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -1150,13 +1197,23 @@ final class MusicPlayerService: NSObject {
         }
         recentIds.removeAll { $0 == detail.video_id }
         recentIds.insert(detail.video_id, at: 0)
-        if recentIds.count > 30 { recentIds = Array(recentIds.prefix(30)) }
+        if recentIds.count > 40 { recentIds = Array(recentIds.prefix(40)) }
         UserDefaults.standard.set(recentIds, forKey: "zm_recent_ids")
-        if let summary = library.first(where: { $0.video_id == detail.video_id }) {
+        sessionPlayedIds.removeAll { $0 == detail.video_id }
+        sessionPlayedIds.insert(detail.video_id, at: 0)
+        if sessionPlayedIds.count > 80 { sessionPlayedIds = Array(sessionPlayedIds.prefix(80)) }
+        if let summary = searchById[detail.video_id]?.song ?? library.first(where: { $0.video_id == detail.video_id }) {
+            let aKey = searchById[detail.video_id]?.primaryArtistKey ?? summary.primaryArtistKey
+            if !aKey.isEmpty {
+                recentArtistKeys.removeAll { $0 == aKey }
+                recentArtistKeys.insert(aKey, at: 0)
+                if recentArtistKeys.count > 6 { recentArtistKeys = Array(recentArtistKeys.prefix(6)) }
+            }
             taste.totalPlays += 1
             applyTasteDelta(for: summary, weight: 1.0)
             persistTaste()
         }
+        invalidatePreloadedNext()
 
         currentSong = detail
         isRestoredPlaceholder = false
@@ -1272,6 +1329,7 @@ final class MusicPlayerService: NSObject {
                 }
             }
             self.updateActiveLyric()
+            self.maybePreloadNextSong()
             self.maybeStartAutoCrossfade()
             if Date().timeIntervalSince(self.lastSavedPosAt) > 5.0 {
                 self.lastSavedPosAt = Date()
@@ -1299,12 +1357,12 @@ final class MusicPlayerService: NSObject {
         }
     }
 
-    private func startCrossfadeHandoff(to nextURL: URL) {
+    private func startCrossfadeHandoff(to nextURL: URL, prewarmedItem: AVPlayerItem? = nil) {
         let fadeDur = max(1.0, Double(crossfadeSeconds))
         let oldPlayer = player
         detachPlayerObservers()
 
-        let nextItem = AVPlayerItem(url: nextURL)
+        let nextItem = prewarmedItem ?? AVPlayerItem(url: nextURL)
         let incoming = AVPlayer(playerItem: nextItem)
         incoming.volume = 0.0
         configureAudioSession()
@@ -1336,6 +1394,55 @@ final class MusicPlayerService: NSObject {
         }
     }
 
+    private func resolveUpcomingSong() -> SongSummary? {
+        if let qFirst = queue.first {
+            lockedUpcomingSong = qFirst
+            return qFirst
+        }
+        if let locked = lockedUpcomingSong, locked.video_id != currentSong?.video_id {
+            return locked
+        }
+        let next = pickNextSong()
+        lockedUpcomingSong = next
+        return next
+    }
+
+    /// Pre-fetches next track detail, warms AVURLAsset, and starts background cache ~28s before track end
+    /// so crossfade starts with ZERO buffering gap!
+    private func maybePreloadNextSong() {
+        guard isPlaying,
+              !sleepEndOfSong,
+              repeatMode != .one,
+              (autoplayEnabled || repeatMode == .all || shuffleEnabled),
+              duration > 18.0,
+              let curId = currentSong?.video_id else { return }
+
+        let remaining = duration - currentTime
+        guard remaining <= 28.0 && remaining > 1.0 else { return }
+        guard let next = resolveUpcomingSong(), next.video_id != curId else { return }
+        if preloadedNext?.videoId == next.video_id || preloadInFlightId == next.video_id { return }
+
+        preloadInFlightId = next.video_id
+        fetchSongDetail(videoId: next.video_id) { [weak self] result in
+            guard let self = self, self.preloadInFlightId == next.video_id else { return }
+            self.preloadInFlightId = nil
+            guard self.currentSong?.video_id == curId else { return }
+            if case .success(let (detail, streamURL, isLocal)) = result {
+                if !isLocal {
+                    CacheManager.shared.cacheInBackground(videoId: detail.video_id, remoteURL: streamURL)
+                }
+                let asset = AVURLAsset(url: streamURL)
+                asset.loadValuesAsynchronously(forKeys: ["playable", "duration"]) {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.currentSong?.video_id == curId else { return }
+                        let item = AVPlayerItem(asset: asset)
+                        self.preloadedNext = (videoId: detail.video_id, detail: detail, streamURL: streamURL, isLocal: isLocal, item: item)
+                    }
+                }
+            }
+        }
+    }
+
     private func maybeStartAutoCrossfade() {
         guard crossfadeSeconds > 0,
               isPlaying,
@@ -1347,21 +1454,80 @@ final class MusicPlayerService: NSObject {
               crossfadeStartedForId != curId else { return }
 
         let remaining = duration - currentTime
-        if remaining <= Double(crossfadeSeconds) && remaining > 0.6 {
-            guard let next = queue.first ?? pickNextSong() else { return }
-            let fromQueue = !queue.isEmpty
+        guard remaining <= Double(crossfadeSeconds) && remaining > 0.4 else { return }
+
+        // Instant zero-latency handoff if already preloaded!
+        if let pre = preloadedNext, pre.videoId != curId {
             crossfadeStartedForId = curId
-            fetchSongDetail(videoId: next.video_id) { [weak self] result in
-                guard let self = self, self.currentSong?.video_id == curId, self.isPlaying else { return }
-                if case .success(let (detail, streamURL, isLocal)) = result {
-                    if fromQueue, self.queue.first?.video_id == next.video_id {
-                        self.queue.removeFirst()
-                        NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
-                    }
-                    self.activateSong(detail: detail, streamURL: streamURL, isLocalCache: isLocal, useFadeIn: true, pushHistory: true)
+            let fromQueue = (queue.first?.video_id == pre.videoId)
+            preloadedNext = nil
+            lockedUpcomingSong = nil
+            if fromQueue {
+                queue.removeFirst()
+                NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
+            }
+            activatePreloadedSong(detail: pre.detail, streamURL: pre.streamURL, isLocalCache: pre.isLocal, item: pre.item)
+            return
+        }
+
+        // Fallback if track was skipped close to the end before preload completed
+        guard let next = resolveUpcomingSong(), next.video_id != curId else { return }
+        let fromQueue = (queue.first?.video_id == next.video_id)
+        crossfadeStartedForId = curId
+        fetchSongDetail(videoId: next.video_id) { [weak self] result in
+            guard let self = self, self.currentSong?.video_id == curId, self.isPlaying else { return }
+            if case .success(let (detail, streamURL, isLocal)) = result {
+                if fromQueue, self.queue.first?.video_id == next.video_id {
+                    self.queue.removeFirst()
+                    NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
                 }
+                self.activateSong(detail: detail, streamURL: streamURL, isLocalCache: isLocal, useFadeIn: true, pushHistory: true)
             }
         }
+    }
+
+    private func activatePreloadedSong(detail: SongDetail, streamURL: URL, isLocalCache: Bool, item: AVPlayerItem) {
+        recordTasteSkipIfQuick()
+        currentSongPlayedSec = 0
+        currentSongCompletedRecorded = false
+        if currentSong?.video_id != detail.video_id {
+            historyIds.append(detail.video_id)
+            if historyIds.count > 40 { historyIds.removeFirst() }
+        }
+        recentIds.removeAll { $0 == detail.video_id }
+        recentIds.insert(detail.video_id, at: 0)
+        if recentIds.count > 40 { recentIds = Array(recentIds.prefix(40)) }
+        UserDefaults.standard.set(recentIds, forKey: "zm_recent_ids")
+        sessionPlayedIds.removeAll { $0 == detail.video_id }
+        sessionPlayedIds.insert(detail.video_id, at: 0)
+        if sessionPlayedIds.count > 80 { sessionPlayedIds = Array(sessionPlayedIds.prefix(80)) }
+        if let summary = searchById[detail.video_id]?.song ?? library.first(where: { $0.video_id == detail.video_id }) {
+            let aKey = searchById[detail.video_id]?.primaryArtistKey ?? summary.primaryArtistKey
+            if !aKey.isEmpty {
+                recentArtistKeys.removeAll { $0 == aKey }
+                recentArtistKeys.insert(aKey, at: 0)
+                if recentArtistKeys.count > 6 { recentArtistKeys = Array(recentArtistKeys.prefix(6)) }
+            }
+            taste.totalPlays += 1
+            applyTasteDelta(for: summary, weight: 1.0)
+            persistTaste()
+        }
+        invalidatePreloadedNext()
+        currentSong = detail
+        isRestoredPlaceholder = false
+        currentArtwork = nil
+        lyrics = LyricsParser.parse(ttml: detail.ttml, lrc: detail.lrc)
+        activeLyricIndex = -1
+        currentTime = 0
+        duration = detail.duration ?? 0
+        crossfadeStartedForId = nil
+        setStatus(isLocalCache ? "Đang phát từ bộ nhớ máy (0 KB 4G)" : "")
+        persistLastPlayedMeta(song: detail)
+        startCrossfadeHandoff(to: streamURL, prewarmedItem: item)
+        loadArtwork(for: detail)
+        NotificationCenter.default.post(name: .zmSongChanged, object: nil)
+        NotificationCenter.default.post(name: .zmLyricChanged, object: nil)
+        pushNowPlayingInfo()
     }
 
     private func saveThumbToDisk(_ data: Data, videoId: String) {
@@ -1390,7 +1556,7 @@ final class MusicPlayerService: NSObject {
         let raw = song.thumbnail ?? (baseURL + "/api/thumb/" + song.video_id)
         guard let url = URL(string: raw) else { return }
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.5.2", forHTTPHeaderField: "User-Agent")
         artworkTask = session.dataTask(with: req) { [weak self] data, _, _ in
             guard let self = self, let data = data, let img = UIImage(data: data) else { return }
             self.saveThumbToDisk(data, videoId: song.video_id)
@@ -1535,7 +1701,7 @@ final class MusicPlayerService: NSObject {
                 return
             }
             var req = URLRequest(url: url)
-            req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("ZunniMusic-iOS12/0.5.2", forHTTPHeaderField: "User-Agent")
             self.session.dataTask(with: req) { [weak self] data, _, _ in
                 guard let data = data, let img = UIImage(data: data) else {
                     DispatchQueue.main.async { completion(nil) }
@@ -1548,70 +1714,148 @@ final class MusicPlayerService: NSObject {
         }
     }
 
-    /// Spotify-style on-device recommendation engine:
-    /// Combines TasteProfile (artists, languages, keywords, favorites, dislikes, quick skips),
-    /// recency cooldown, diversity cap (max 2 tracks/artist), and discovery slots.
-    func recommendedSongs(limit: Int = 12, forMood moodOverride: MoodPreset? = nil, useGlobalTaste: Bool = true) -> [SongSummary] {
-        let playablePool = playableSongs().filter { !taste.dislikedIds.contains($0.video_id) }
-        guard !playablePool.isEmpty else { return [] }
+    /// YouTube Music / Spotify-inspired on-device recommendation engine (zero regexes on main thread!):
+    /// - Uses precomputed `searchIndex` (O(N) plain string checks, < 2ms on iPhone 6 A8).
+    /// - Hard recency cooldown prevents looping recently played tracks (e.g. SOOBIN spinning forever).
+    /// - When `seedSong` is provided (Autoplay / Up Next Radio), strictly prioritizes matching
+    ///   language & vibe (so K-Pop upbeat like TWICE never jumps to sad V-Pop ballad!).
+    func recommendedSongs(
+        limit: Int = 12,
+        forMood moodOverride: MoodPreset? = nil,
+        useGlobalTaste: Bool = true,
+        seedSong: SongSummary? = nil
+    ) -> [SongSummary] {
+        let indexPool = searchIndex.filter { !taste.dislikedIds.contains($0.song.video_id) }
+        guard !indexPool.isEmpty else {
+            return playableSongs().filter { !taste.dislikedIds.contains($0.video_id) }.prefix(limit).map { $0 }
+        }
 
         let mood = moodOverride ?? currentMood
-        let curId = currentSong?.video_id
-        let recentTop = Set(recentIds.prefix(6))
-        let candidates = playablePool.filter { $0.video_id != curId }
-        let pool = candidates.isEmpty ? playablePool : candidates
+        let curId = seedSong?.video_id ?? currentSong?.video_id
+        let isSeedRadio = (seedSong != nil)
+
+        // Strong hard cooldown so played songs don't loop back quickly!
+        let cooldownLimit = isSeedRadio
+            ? min(60, max(8, indexPool.count / 2))
+            : min(12, max(4, indexPool.count / 4))
+        var cooldownSet = Set(sessionPlayedIds.prefix(cooldownLimit))
+        for rid in recentIds.prefix(isSeedRadio ? 35 : 8) { cooldownSet.insert(rid) }
+        if let cid = curId { cooldownSet.insert(cid) }
+
+        let freshCandidates = indexPool.filter { !cooldownSet.contains($0.song.video_id) }
+        let pool = freshCandidates.count >= max(limit, 8)
+            ? freshCandidates
+            : indexPool.filter { $0.song.video_id != curId }
+
+        let seedEntry: SearchEntry? = seedSong.flatMap { searchById[$0.video_id] }
+        let seedLang = seedEntry?.langCode ?? seedSong?.langCode
+        let seedVibe = seedEntry?.vibe
+        let seedAlbum = seedEntry?.normAlbum ?? ""
+        let recentArtSet = Set(recentArtistKeys.prefix(3))
         let cache = CacheManager.shared
 
-        let scored = pool.map { s -> (SongSummary, Double) in
-            var score = Double.random(in: 0...1.6)
-            let aKey = s.primaryArtistKey
-            if useGlobalTaste {
-                if let aAff = taste.artistScores[aKey] { score += min(6.5, aAff * 0.85) }
-                if let lAff = taste.langScores[s.langCode] { score += min(4.2, lAff * 0.65) }
-                let hay = s.normalizedSearch
-                for (kw, w) in taste.keywordScores where w > 0.3 && hay.contains(kw) {
-                    score += min(3.5, w * 0.5)
+        let scored = pool.map { e -> (SearchEntry, Double) in
+            let s = e.song
+            var score = Double.random(in: 0...2.4)
+
+            if isSeedRadio, let sLang = seedLang {
+                // YouTube Music / Spotify Radio: stay in the same language & energy world!
+                let seedIsVi = (sLang == "vi")
+                let candIsVi = (e.langCode == "vi")
+                if e.langCode == sLang {
+                    score += 8.5
+                } else if !seedIsVi && !candIsVi {
+                    score += 3.5 // kr/jp/en/cn blend softly
+                } else {
+                    score -= 7.5 // strongly prevent TWICE <-> sad V-Pop whiplash!
                 }
+
+                // Vibe coherence (upbeat <-> upbeat, sad <-> sad/night, never clash upbeat <-> sad)
+                if let sv = seedVibe, sv != "neutral" {
+                    if e.vibe == sv {
+                        score += 4.5
+                    } else if (sv == "sad" && e.vibe == "night") || (sv == "night" && e.vibe == "sad") {
+                        score += 2.2
+                    } else if (sv == "upbeat" && e.vibe == "sad") || (sv == "sad" && e.vibe == "upbeat") {
+                        score -= 5.5
+                    }
+                }
+
+                // Gentle bonus for same album/mood era, strong penalty for back-to-back same artist!
+                if !seedAlbum.isEmpty && e.normAlbum == seedAlbum { score += 1.5 }
+                if recentArtSet.contains(e.primaryArtistKey) { score -= 6.5 }
+
+                // Subtle taste tie-breaker (capped low so taste NEVER hijacks the current song's vibe!)
+                if let aAff = taste.artistScores[e.primaryArtistKey] {
+                    score += min(1.5, max(-2.0, aAff * 0.25))
+                }
+            } else if useGlobalTaste {
+                // Global Home feed: capped taste + discovery balance (no SOOBIN monopoly!)
+                if let aAff = taste.artistScores[e.primaryArtistKey] {
+                    score += min(3.2, max(-3.0, aAff * 0.55))
+                }
+                if let lAff = taste.langScores[e.langCode] {
+                    score += min(2.2, max(-2.5, lAff * 0.40))
+                }
+                for (kw, w) in taste.keywordScores where w > 0.3 && e.normAll.contains(kw) {
+                    score += min(2.0, w * 0.35)
+                }
+                if recentArtSet.contains(e.primaryArtistKey) { score -= 2.2 }
             }
-            if isFavorite(s.video_id) { score += 1.8 }
-            if cache.isCached(videoId: s.video_id) { score += 0.6 }
-            if recentTop.contains(s.video_id) { score -= 4.0 }
-            else if historyIds.contains(s.video_id) { score -= 1.8 }
+
+            if isFavorite(s.video_id) { score += isSeedRadio ? 0.9 : 1.4 }
+            if cache.isCached(videoId: s.video_id) { score += 0.35 }
+            if historyIds.contains(s.video_id) { score -= isSeedRadio ? 5.0 : 1.5 }
 
             if mood != .auto {
                 switch mood {
                 case .vi:
-                    score += (s.langCode == "vi") ? 9.0 : -4.0
+                    score += (e.langCode == "vi") ? 9.5 : -6.0
                 case .intl:
-                    score += (s.langCode != "vi") ? 9.0 : -4.0
+                    score += (e.langCode != "vi") ? 9.5 : -6.0
                 default:
-                    let hay = s.normalizedSearch
                     var kwHit = false
-                    for kw in mood.keywords where hay.contains(kw) {
+                    for kw in mood.keywords where e.normAll.contains(kw) {
                         score += 5.5
                         kwHit = true
                     }
-                    if !kwHit { score -= 1.2 }
+                    if !kwHit { score -= 1.8 }
                 }
             }
-            return (s, score)
+            return (e, score)
         }.sorted { $0.1 > $1.1 }
 
-        // Diversity cap: max 2 tracks per artist so Home/Station always feels like Spotify Daily Mix
+        // Diversity cap: max 1 track/artist for Radio Autoplay, max 2 for global Home/Station!
+        let maxPerArtist = isSeedRadio ? 1 : 2
         var result: [SongSummary] = []
         var artistCounts: [String: Int] = [:]
-        for (song, _) in scored {
-            let k = song.primaryArtistKey
-            if (artistCounts[k] ?? 0) >= 2 { continue }
+        for (entry, _) in scored {
+            let k = entry.primaryArtistKey
+            if (artistCounts[k] ?? 0) >= maxPerArtist { continue }
             artistCounts[k] = (artistCounts[k] ?? 0) + 1
-            result.append(song)
+            result.append(entry.song)
             if result.count >= limit { break }
         }
         return result
     }
 
     private func pickNextSong() -> SongSummary? {
-        return recommendedSongs(limit: 8).shuffled().first ?? playableSongs().first
+        let seed: SongSummary? = currentSong.map { cur in
+            searchById[cur.video_id]?.song ?? SongSummary(
+                video_id: cur.video_id,
+                title: cur.title,
+                artist: cur.artist,
+                album: cur.album,
+                duration: cur.duration,
+                category: cur.category,
+                updated_at: nil
+            )
+        }
+        // Radio mode uses seedSong language + vibe + strict 60-track cooldown!
+        // Respect explicit Mood Station only when mood != .auto
+        let moodForNext: MoodPreset = activeStationName != nil ? currentMood : .auto
+        let picks = recommendedSongs(limit: 10, forMood: moodForNext, useGlobalTaste: seed == nil, seedSong: seed)
+        return picks.shuffled().first ?? playableSongs().first
     }
 
     func activeLyricText() -> String? {

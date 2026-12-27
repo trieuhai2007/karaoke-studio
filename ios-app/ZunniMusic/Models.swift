@@ -70,6 +70,20 @@ struct SongSummary: Codable {
         return "\(displayArtist) · \(alb)"
     }
 
+    static let zmKpopArtists: [String] = [
+        "twice", "blackpink", "bts", "newjeans", "aespa", "ive", "le sserafim", "stray kids",
+        "seventeen", "exo", "bigbang", "iu", "g idle", "red velvet", "itzy", "txt", "enhypen",
+        "babymonster", "illit", "kiss of life", "nmixx", "taeyeon", "jungkook", "jennie", "rose",
+        "lisa", "jisoo", "stayc", "oh my girl", "mamamoo", "gfriend", "akmu", "heize", "deantrbl",
+        "zico", "g dragon", "taeyang", "sunmi", "chungha", "somi", "bibi", "baekhyun", "d o",
+        "nct", "shinee", "got7", "monsta x", "ateez", "riize", "boynextdoor", "tws", "zerobaseone"
+    ]
+    static let zmJpopArtists: [String] = [
+        "yoasobi", "kenshi yonezu", "fujii kaze", "ado", "vaundy", "king gnu", "imase", "radwimps",
+        "official hige dandism", "aimyon", "lisa", "eve", "tuki", "natori", "creepy nuts", "mrs green apple",
+        "yuuri", "back number", "higedan", "yorushika", "zutomayo", "one ok rock", "koda kumi", "utada hikaru"
+    ]
+
     var langCode: String {
         let c = (category ?? "").lowercased()
         if c == "vi" || c == "en" || c == "kr" || c == "jp" || c == "cn" {
@@ -83,7 +97,24 @@ struct SongSummary: Codable {
         if hay.rangeOfCharacter(from: viChars) != nil {
             return "vi"
         }
+        let normA = TextNorm.normalize(displayArtist)
+        for k in SongSummary.zmKpopArtists where normA.contains(k) { return "kr" }
+        for j in SongSummary.zmJpopArtists where normA.contains(j) { return "jp" }
         return "en"
+    }
+
+    /// Lightweight vibe tag inferred from title/album/artist text (no regexes!).
+    static func inferVibe(normAll: String, lang: String) -> String {
+        let sadKw = ["buon", "co don", "khoc", "chia tay", "nguoi cu", "dau", "lac", "ket thuc", "nuoc mat", "tan vo", "nho em", "nho anh", "xa roi", "sad", "cry", "broken", "goodbye", "alone", "hurt", "miss you", "ballad", "acoustic", "lofi", "slow", "rain", "gone", "end of", "tears"]
+        for kw in sadKw where normAll.contains(kw) { return "sad" }
+        let upbeatKw = ["remix", "edm", "dance", "party", "dj", "rap", "trap", "rock", "upbeat", "summer", "fire", "beat", "vinahouse", "bass", "club", "pop", "sunrise", "moonlight", "super", "happy", "love dive", "hype", "groovy", "disco", "funk", "energetic", "concert", "hit"]
+        for kw in upbeatKw where normAll.contains(kw) { return "upbeat" }
+        let nightKw = ["dem", "khuya", "muon", "trang", "sao", "giac mo", "sleep", "night", "midnight", "dream", "quiet", "chill"]
+        for kw in nightKw where normAll.contains(kw) { return "night" }
+        let loveKw = ["yeu", "thuong", "hanh phuc", "mai mai", "hon", "cuoi", "love", "heart", "sweet", "baby", "kiss", "forever", "wedding"]
+        for kw in loveKw where normAll.contains(kw) { return "love" }
+        if lang == "kr" { return "upbeat" }
+        return "neutral"
     }
 
     var normalizedSearch: String {

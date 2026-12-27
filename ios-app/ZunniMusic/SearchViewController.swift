@@ -418,39 +418,10 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     }
 }
 
-/// Shared minimalist action sheet for adding any song to Queue, Playlist, Offline, or Favorites.
+/// Shared Apple Music iOS 12 styled action sheet for any song (supports both `...` tap and long-press).
 func presentSongActionSheet(from vc: UIViewController, song: SongSummary) {
-    let svc = MusicPlayerService.shared
-    let sheet = UIAlertController(title: song.displayTitle, message: song.artistAlbumSubtitle, preferredStyle: .actionSheet)
-    sheet.addAction(UIAlertAction(title: "Phát kế tiếp", style: .default) { _ in
-        svc.addToQueue(song, playNext: true)
-    })
-    sheet.addAction(UIAlertAction(title: "Thêm vào hàng chờ", style: .default) { _ in
-        svc.addToQueue(song, playNext: false)
-    })
-    let favTitle = svc.isFavorite(song.video_id) ? "Bỏ yêu thích" : "Thích bài này"
-    sheet.addAction(UIAlertAction(title: favTitle, style: .default) { _ in
-        svc.toggleFavorite(song.video_id)
-    })
-    let cache = CacheManager.shared
-    if cache.isCached(videoId: song.video_id) {
-        sheet.addAction(UIAlertAction(title: "Xóa bản tải offline", style: .destructive) { _ in
-            cache.removeCached(videoId: song.video_id)
-        })
-    } else {
-        sheet.addAction(UIAlertAction(title: "Tải để nghe offline", style: .default) { _ in
-            svc.downloadSongOffline(song) { ok in
-                let alert = UIAlertController(title: ok ? "Đã tải offline" : "Tải thất bại", message: ok ? "\(song.displayTitle) đã lưu trên máy." : "Không tải được bài này. Thử lại sau.", preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
-                vc.present(alert, animated: true)
-            }
-        })
-    }
-    sheet.addAction(UIAlertAction(title: "Thêm vào Playlist...", style: .default) { _ in
-        presentPlaylistPicker(from: vc, videoId: song.video_id)
-    })
-    sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
-    vc.present(sheet, animated: true)
+    let sheet = AppleMusicActionSheetViewController(song: song, presenter: vc)
+    vc.present(sheet, animated: false)
 }
 
 func presentPlaylistPicker(from vc: UIViewController, videoId: String) {

@@ -231,7 +231,7 @@ final class LibraryViewController: UIViewController {
         menuCountLabels[1]?.text = "\(svc.allArtists().count)"
         menuCountLabels[2]?.text = "\(svc.allAlbums().count)"
         menuCountLabels[3]?.text = "\(svc.playableSongs().count)"
-        let cCount = svc.cachedSongs().count
+        let cCount = CacheManager.shared.cachedVideoIdsCount()
         menuCountLabels[4]?.text = cCount > 0 ? "\(cCount)" : ""
         menuCountLabels[5]?.text = ""
     }

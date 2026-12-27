@@ -13,6 +13,9 @@ final class CacheManager {
     private let maxCacheKey = "zm_max_cache_mb"
     private var inFlight: Set<String> = []
     private let supportedExts = ["m4a", "mp3"]
+    private let keysLock = NSLock()
+    private var cachedKeys: Set<String> = []
+    private var keysIndexed = false
 
     /// 0 = disabled, otherwise MB limit (default 500 MB)
     var maxCacheMB: Int {
@@ -32,6 +35,32 @@ final class CacheManager {
             maxCacheMB = 500
         } else {
             maxCacheMB = UserDefaults.standard.integer(forKey: maxCacheKey)
+        }
+        rebuildCachedKeysAsync()
+    }
+
+    private func rebuildCachedKeysAsync() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            var found: Set<String> = []
+            if let items = try? self.fm.contentsOfDirectory(
+                at: self.cacheDir,
+                includingPropertiesForKeys: [.fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                for u in items where self.supportedExts.contains(u.pathExtension.lowercased()) {
+                    if let v = try? u.resourceValues(forKeys: [.fileSizeKey]), (v.fileSize ?? 0) > 8192 {
+                        found.insert(u.deletingPathExtension().lastPathComponent)
+                    }
+                }
+            }
+            self.keysLock.lock()
+            self.cachedKeys = found
+            self.keysIndexed = true
+            self.keysLock.unlock()
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .zmCacheUpdated, object: nil)
+            }
         }
     }
 
@@ -72,15 +101,20 @@ final class CacheManager {
     }
 
     func isCached(videoId: String) -> Bool {
-        for ext in supportedExts {
-            let target = fileURL(for: videoId, ext: ext)
-            if let attrs = try? fm.attributesOfItem(atPath: target.path),
-               let size = attrs[.size] as? Int64,
-               size > 8192 {
-                return true
-            }
-        }
+        let key = safeBaseName(videoId)
+        keysLock.lock()
+        let indexed = keysIndexed
+        let hit = cachedKeys.contains(key)
+        keysLock.unlock()
+        if indexed { return hit }
         return false
+    }
+
+    func cachedVideoIdsCount() -> Int {
+        keysLock.lock()
+        let n = cachedKeys.count
+        keysLock.unlock()
+        return n
     }
 
     func cacheInBackground(videoId: String, remoteURL: URL) {
@@ -106,7 +140,7 @@ final class CacheManager {
 
             let tmp = self.cacheDir.appendingPathComponent("\(self.safeBaseName(videoId)).part")
             var req = URLRequest(url: remoteURL)
-            req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("ZunniMusic-iOS12/0.5.2", forHTTPHeaderField: "User-Agent")
 
             let task = URLSession.shared.downloadTask(with: req) { [weak self] loc, resp, err in
                 guard let self = self else {
@@ -144,6 +178,10 @@ final class CacheManager {
                         try? self.fm.removeItem(at: target)
                     }
                     try self.fm.moveItem(at: tmp, to: target)
+                    let safeKey = self.safeBaseName(videoId)
+                    self.keysLock.lock()
+                    self.cachedKeys.insert(safeKey)
+                    self.keysLock.unlock()
                     if !bypassLimit {
                         self.pruneLocked()
                     }
@@ -169,6 +207,10 @@ final class CacheManager {
                     try? self.fm.removeItem(at: target)
                 }
             }
+            let safeKey = self.safeBaseName(videoId)
+            self.keysLock.lock()
+            self.cachedKeys.remove(safeKey)
+            self.keysLock.unlock()
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .zmCacheUpdated, object: nil)
             }
@@ -202,6 +244,9 @@ final class CacheManager {
                     try? self.fm.removeItem(at: u)
                 }
             }
+            self.keysLock.lock()
+            self.cachedKeys.removeAll()
+            self.keysLock.unlock()
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .zmCacheUpdated, object: nil)
                 completion?()
@@ -246,6 +291,10 @@ final class CacheManager {
         for e in entries {
             if total <= limitBytes { break }
             try? fm.removeItem(at: e.url)
+            let safeKey = e.url.deletingPathExtension().lastPathComponent
+            keysLock.lock()
+            cachedKeys.remove(safeKey)
+            keysLock.unlock()
             total -= e.size
         }
     }

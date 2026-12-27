@@ -26,10 +26,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let miniFavBtn = UIButton(type: .system)
     private let miniMoreBtn = UIButton(type: .system)
 
-    // Mode 1 & 2 middle area (full-height borderless Lyrics or Queue — NO popup box!)
+    // Mode 1 & 2 middle area (full-height borderless Lyrics or Queue — lazy mounted for instant open!)
     private let panelHost = UIView()
-    private let lyricsVC = LyricsViewController()
-    private let queueVC = QueueViewController()
+    private var lyricsVC: LyricsViewController?
+    private var queueVC: QueueViewController?
+    private var backdropColorCache: [String: UIColor] = [:]
 
     // Mode 0 metadata + inline lyric teaser
     private let playerMetaBlock = UIStackView()
@@ -150,7 +151,15 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
 
     private func updateAmbientGradient() {
         let p = theme.nowPlayingPalette
-        let top = svc.currentArtwork?.tintedBackdropColor(dark: true) ?? UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 1.0)
+        let top: UIColor
+        if let vid = svc.currentSong?.video_id, let cached = backdropColorCache[vid] {
+            top = cached
+        } else if let vid = svc.currentSong?.video_id, let extracted = svc.currentArtwork?.tintedBackdropColor(dark: true) {
+            backdropColorCache[vid] = extracted
+            top = extracted
+        } else {
+            top = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 1.0)
+        }
         let mid = top
         let bot = UIColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 1.0)
         bgGrad.colors = [top.cgColor, mid.cgColor, bot.cgColor]
@@ -295,28 +304,41 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         panelHost.backgroundColor = .clear
         panelHost.isHidden = true
         view.addSubview(panelHost)
+    }
 
-        lyricsVC.embeddedMode = true
-        addChild(lyricsVC)
-        addChild(queueVC)
-        lyricsVC.view.translatesAutoresizingMaskIntoConstraints = false
-        queueVC.view.translatesAutoresizingMaskIntoConstraints = false
-        panelHost.addSubview(lyricsVC.view)
-        panelHost.addSubview(queueVC.view)
-        lyricsVC.didMove(toParent: self)
-        queueVC.didMove(toParent: self)
-
+    private func ensureLyricsMounted() -> LyricsViewController {
+        if let vc = lyricsVC { return vc }
+        let vc = LyricsViewController()
+        vc.embeddedMode = true
+        addChild(vc)
+        vc.view.translatesAutoresizingMaskIntoConstraints = false
+        panelHost.addSubview(vc.view)
+        vc.didMove(toParent: self)
         NSLayoutConstraint.activate([
-            lyricsVC.view.topAnchor.constraint(equalTo: panelHost.topAnchor),
-            lyricsVC.view.leadingAnchor.constraint(equalTo: panelHost.leadingAnchor),
-            lyricsVC.view.trailingAnchor.constraint(equalTo: panelHost.trailingAnchor),
-            lyricsVC.view.bottomAnchor.constraint(equalTo: panelHost.bottomAnchor),
-
-            queueVC.view.topAnchor.constraint(equalTo: panelHost.topAnchor),
-            queueVC.view.leadingAnchor.constraint(equalTo: panelHost.leadingAnchor),
-            queueVC.view.trailingAnchor.constraint(equalTo: panelHost.trailingAnchor),
-            queueVC.view.bottomAnchor.constraint(equalTo: panelHost.bottomAnchor)
+            vc.view.topAnchor.constraint(equalTo: panelHost.topAnchor),
+            vc.view.leadingAnchor.constraint(equalTo: panelHost.leadingAnchor),
+            vc.view.trailingAnchor.constraint(equalTo: panelHost.trailingAnchor),
+            vc.view.bottomAnchor.constraint(equalTo: panelHost.bottomAnchor)
         ])
+        lyricsVC = vc
+        return vc
+    }
+
+    private func ensureQueueMounted() -> QueueViewController {
+        if let vc = queueVC { return vc }
+        let vc = QueueViewController()
+        addChild(vc)
+        vc.view.translatesAutoresizingMaskIntoConstraints = false
+        panelHost.addSubview(vc.view)
+        vc.didMove(toParent: self)
+        NSLayoutConstraint.activate([
+            vc.view.topAnchor.constraint(equalTo: panelHost.topAnchor),
+            vc.view.leadingAnchor.constraint(equalTo: panelHost.leadingAnchor),
+            vc.view.trailingAnchor.constraint(equalTo: panelHost.trailingAnchor),
+            vc.view.bottomAnchor.constraint(equalTo: panelHost.bottomAnchor)
+        ])
+        queueVC = vc
+        return vc
     }
 
     // MARK: - Bottom Controls (BitChord clean layout pinned to bottom)
@@ -494,14 +516,26 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         let isLyrics = (mode == 1)
         let isQueue = (mode == 2)
 
-        lyricsVC.setActive(isLyrics)
+        if isLyrics {
+            let lvc = ensureLyricsMounted()
+            lvc.setActive(true)
+            lvc.view.isHidden = false
+            queueVC?.view.isHidden = true
+        } else if isQueue {
+            lyricsVC?.setActive(false)
+            lyricsVC?.view.isHidden = true
+            let qvc = ensureQueueMounted()
+            qvc.view.isHidden = false
+        } else {
+            lyricsVC?.setActive(false)
+            lyricsVC?.view.isHidden = true
+            queueVC?.view.isHidden = true
+        }
         // Clean non-overlapping crossfade (fixes f_06 duplicate title/artwork flash!)
         artworkView.layer.removeAllAnimations()
         panelHost.layer.removeAllAnimations()
         self.playerMetaBlock.isHidden = !isPlayer
         self.miniHeader.isHidden = isPlayer
-        self.lyricsVC.view.isHidden = !isLyrics
-        self.queueVC.view.isHidden = !isQueue
         self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
         self.statusLabel.isHidden = !isPlayer || self.svc.statusMessage.isEmpty && !self.svc.isBuffering
         self.syncBottomIcons()

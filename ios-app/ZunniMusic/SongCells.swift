@@ -755,6 +755,9 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         if kind != .songs {
             tableView.tableHeaderView = buildHeader()
         }
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(onLongPressRow(_:)))
+        lp.minimumPressDuration = 0.42
+        tableView.addGestureRecognizer(lp)
         applyTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(onChanged), name: .zmSongChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(onChanged), name: .zmCacheUpdated, object: nil)
@@ -819,19 +822,39 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         tableView.reloadData()
     }
 
+    @objc private func onLongPressRow(_ gr: UILongPressGestureRecognizer) {
+        guard gr.state == .began else { return }
+        let pt = gr.location(in: tableView)
+        guard let ip = tableView.indexPathForRow(at: pt) else { return }
+        let s = song(at: ip)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        presentSongActionSheet(from: self, song: s)
+    }
+
+    /// Redesigned Apple Music iOS 12 Album / Playlist / Artist Detail header:
+    /// Side-by-side artwork + meta + dynamic height (ZERO clipping or overlap on multi-line titles!).
     private func buildHeader() -> UIView {
         let p = theme.palette
-        let w = UIScreen.main.bounds.width
-        let header = UIView(frame: CGRect(x: 0, y: 0, width: w, height: kind == .album ? 250 : 272))
+        let w = view.bounds.width > 100 ? view.bounds.width : UIScreen.main.bounds.width
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 220))
         header.backgroundColor = .clear
 
-        let artSize: CGFloat = kind == .album ? 124 : 132
+        let artSize: CGFloat = 114
+        let artWrap = UIView()
+        artWrap.translatesAutoresizingMaskIntoConstraints = false
+        artWrap.layer.shadowColor = UIColor.black.cgColor
+        artWrap.layer.shadowOpacity = p.isDark ? 0.35 : 0.16
+        artWrap.layer.shadowOffset = CGSize(width: 0, height: 5)
+        artWrap.layer.shadowRadius = 10
+
         let art = UIImageView()
         art.translatesAutoresizingMaskIntoConstraints = false
-        art.layer.cornerRadius = kind == .artist ? artSize * 0.5 : 12
+        art.layer.cornerRadius = kind == .artist ? artSize * 0.5 : 8
         art.clipsToBounds = true
         art.contentMode = .scaleAspectFill
-        art.backgroundColor = p.isDark ? UIColor(white: 0.14, alpha: 1.0) : UIColor(white: 0.88, alpha: 1.0)
+        art.backgroundColor = p.surface
+        art.layer.borderWidth = 0.5
+        art.layer.borderColor = UIColor(white: p.isDark ? 1.0 : 0.0, alpha: 0.08).cgColor
         if let vid = representativeId {
             if let cached = svc.cachedThumbnail(videoId: vid) {
                 art.image = cached
@@ -843,47 +866,67 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
             art.image = TabIcons.playlistCover()
             art.tintColor = p.subText
         }
-        header.addSubview(art)
+        artWrap.addSubview(art)
+        NSLayoutConstraint.activate([
+            art.topAnchor.constraint(equalTo: artWrap.topAnchor),
+            art.bottomAnchor.constraint(equalTo: artWrap.bottomAnchor),
+            art.leadingAnchor.constraint(equalTo: artWrap.leadingAnchor),
+            art.trailingAnchor.constraint(equalTo: artWrap.trailingAnchor),
+            artWrap.widthAnchor.constraint(equalToConstant: artSize),
+            artWrap.heightAnchor.constraint(equalToConstant: artSize)
+        ])
 
         let titleLbl = UILabel()
         titleLbl.text = pageTitle
         titleLbl.textColor = p.text
-        titleLbl.font = UIFont.systemFont(ofSize: 21, weight: .bold)
-        titleLbl.numberOfLines = 2
-        titleLbl.textAlignment = .center
+        titleLbl.font = UIFont.systemFont(ofSize: 20, weight: .bold)
+        titleLbl.numberOfLines = 3
+        titleLbl.lineBreakMode = .byTruncatingTail
 
-        let subLbl = UILabel()
-        subLbl.text = "\(subtitleText) · \(songs.count) bài · \(MusicPlayerService.formatTotalDuration(songs))"
-        subLbl.textColor = p.subText
-        subLbl.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        subLbl.numberOfLines = 1
-        subLbl.textAlignment = .center
+        let artistLbl = UILabel()
+        artistLbl.text = subtitleText
+        artistLbl.textColor = p.accent
+        artistLbl.font = UIFont.systemFont(ofSize: 16, weight: .medium)
+        artistLbl.numberOfLines = 2
 
-        let metaStack = UIStackView(arrangedSubviews: [titleLbl, subLbl])
+        let countMetaLbl = UILabel()
+        let kindWord = kind == .album ? "Album" : (kind == .playlist ? "Playlist" : "Nghệ sĩ")
+        countMetaLbl.text = "\(kindWord) · \(songs.count) bài · \(MusicPlayerService.formatTotalDuration(songs))"
+        countMetaLbl.textColor = p.subText
+        countMetaLbl.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+        countMetaLbl.numberOfLines = 1
+
+        let metaStack = UIStackView(arrangedSubviews: [titleLbl, artistLbl, countMetaLbl])
         metaStack.axis = .vertical
         metaStack.spacing = 4
-        metaStack.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(metaStack)
+        metaStack.alignment = .leading
+
+        let topRow = UIStackView(arrangedSubviews: [artWrap, metaStack])
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+        topRow.spacing = 16
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(topRow)
 
         let playBtn = UIButton(type: .system)
         playBtn.setTitle("  ▶  Phát", for: .normal)
         playBtn.setTitleColor(p.accent, for: .normal)
         playBtn.backgroundColor = p.surface
-        playBtn.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
+        playBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
         playBtn.layer.cornerRadius = 9
-        playBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        playBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
         playBtn.addTarget(self, action: #selector(onPlayAll), for: .touchUpInside)
         playBtn.enableSpringTap()
 
         let shufBtn = UIButton(type: .system)
         shufBtn.setTitle("  Trộn bài", for: .normal)
-        shufBtn.setImage(PlayerIcons.shuffle(), for: .normal)
+        shufBtn.setImage(PlayerIcons.shuffle().withRenderingMode(.alwaysTemplate), for: .normal)
         shufBtn.tintColor = p.accent
         shufBtn.setTitleColor(p.accent, for: .normal)
         shufBtn.backgroundColor = p.surface
-        shufBtn.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
+        shufBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
         shufBtn.layer.cornerRadius = 9
-        shufBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        shufBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
         shufBtn.addTarget(self, action: #selector(onShufflePlay), for: .touchUpInside)
         shufBtn.enableSpringTap()
 
@@ -894,21 +937,31 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         btnRow.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(btnRow)
 
+        let bottomLine = UIView()
+        bottomLine.translatesAutoresizingMaskIntoConstraints = false
+        bottomLine.backgroundColor = p.border
+        header.addSubview(bottomLine)
+
         NSLayoutConstraint.activate([
-            art.topAnchor.constraint(equalTo: header.topAnchor, constant: 12),
-            art.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-            art.widthAnchor.constraint(equalToConstant: artSize),
-            art.heightAnchor.constraint(equalToConstant: artSize),
+            topRow.topAnchor.constraint(equalTo: header.topAnchor, constant: 14),
+            topRow.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 18),
+            topRow.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -18),
 
-            metaStack.topAnchor.constraint(equalTo: art.bottomAnchor, constant: 10),
-            metaStack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 18),
-            metaStack.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -18),
-
+            btnRow.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 18),
             btnRow.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 18),
             btnRow.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -18),
-            btnRow.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -12)
+
+            bottomLine.topAnchor.constraint(equalTo: btnRow.bottomAnchor, constant: 14),
+            bottomLine.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 18),
+            bottomLine.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            bottomLine.heightAnchor.constraint(equalToConstant: 0.5),
+            bottomLine.bottomAnchor.constraint(equalTo: header.bottomAnchor)
         ])
 
+        // Compute exact dynamic height so multi-line titles can NEVER collide with buttons!
+        let targetSize = CGSize(width: w, height: UIView.layoutFittingCompressedSize.height)
+        let fit = header.systemLayoutSizeFitting(targetSize, withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        header.frame = CGRect(x: 0, y: 0, width: w, height: ceil(max(196, fit.height)))
         return header
     }
 
