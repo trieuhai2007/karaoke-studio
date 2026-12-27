@@ -24,6 +24,8 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         }
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 56
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
 
@@ -122,17 +124,22 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let p = theme.palette
-        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+        let isValueRow = (indexPath.section == 1 && (indexPath.row == 0 || indexPath.row == 2))
+            || (indexPath.section == 2 && indexPath.row <= 1)
+            || (indexPath.section == 3)
+        let cell = UITableViewCell(style: isValueRow ? .value1 : .subtitle, reuseIdentifier: nil)
         cell.backgroundColor = p.isDark ? UIColor(red: 0.11, green: 0.11, blue: 0.15, alpha: 1.0) : .white
         cell.textLabel?.textColor = p.text
         cell.detailTextLabel?.textColor = p.subText
-        cell.textLabel?.font = UIFont.systemFont(ofSize: 15, weight: .regular)
-        cell.detailTextLabel?.font = UIFont.systemFont(ofSize: 14)
+        cell.textLabel?.font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        cell.detailTextLabel?.font = UIFont.systemFont(ofSize: isValueRow ? 14 : 12)
+        cell.detailTextLabel?.numberOfLines = isValueRow ? 1 : 2
 
         switch indexPath.section {
         case 0:
             if indexPath.row == 0 {
                 cell.textLabel?.text = "Giao diện tối (tab duyệt)"
+                cell.detailTextLabel?.text = "Mặc định sáng kiểu Apple Music; Now Playing luôn tối"
                 let sw = UISwitch()
                 sw.isOn = theme.isDarkMode
                 sw.onTintColor = p.accent
@@ -140,7 +147,8 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.accessoryView = sw
                 cell.selectionStyle = .none
             } else if indexPath.row == 1 {
-                cell.textLabel?.text = "Lời khóa (thay dòng nghệ sĩ)"
+                cell.textLabel?.text = "Lời trên màn khóa"
+                cell.detailTextLabel?.text = "Hiện câu hát đang phát thay tên ca sĩ"
                 let sw = UISwitch()
                 sw.isOn = svc.lockLyricsEnabled
                 sw.onTintColor = p.accent
@@ -149,6 +157,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.selectionStyle = .none
             } else {
                 cell.textLabel?.text = "Phiên âm lời (KR / JP / CN)"
+                cell.detailTextLabel?.text = "Tự động hiển thị Romaji / Pinyin dưới lời gốc"
                 let sw = UISwitch()
                 sw.isOn = svc.romanizationEnabled
                 sw.onTintColor = p.accent
@@ -158,11 +167,12 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
             }
         case 1:
             if indexPath.row == 0 {
-                cell.textLabel?.text = "Crossfade (chuyển bài mượt)"
-                cell.detailTextLabel?.text = svc.crossfadeSeconds == 0 ? "Tắt" : "\(svc.crossfadeSeconds) giây"
+                cell.textLabel?.text = "Crossfade"
+                cell.detailTextLabel?.text = svc.crossfadeSeconds == 0 ? "Tắt" : "\(svc.crossfadeSeconds)s (tắt khi nghe Album)"
                 cell.accessoryType = .disclosureIndicator
             } else if indexPath.row == 1 {
-                cell.textLabel?.text = "Tự động phát tiếp (Autoplay)"
+                cell.textLabel?.text = "Phát tự động (Autoplay)"
+                cell.detailTextLabel?.text = "Tiếp tục phát bài tương tự khi hết hàng chờ"
                 let sw = UISwitch()
                 sw.isOn = svc.autoplayEnabled
                 sw.onTintColor = p.accent
@@ -200,7 +210,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.5.2.4"
+                cell.detailTextLabel?.text = "v0.5.3"
                 cell.selectionStyle = .none
             }
         }

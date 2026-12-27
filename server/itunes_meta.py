@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 import time
 import unicodedata
 
@@ -15,10 +16,27 @@ logger = logging.getLogger(__name__)
 
 _ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 _DEEZER_SEARCH_URL = "https://api.deezer.com/search"
+_DEEZER_ALBUM_SEARCH_URL = "https://api.deezer.com/search/album"
+_DEEZER_ALBUM_URL = "https://api.deezer.com/album"
 _SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 _SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search"
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
 _spotify_token_cache: dict[str, object] = {"token": "", "expires_at": 0.0, "blocked_until": 0.0}
+_itunes_blocked_until: float = 0.0
+_deezer_blocked_until: float = 0.0
+_throttle_lock = threading.Lock()
+_last_req_ts: dict[str, float] = {}
+
+
+def _throttle(provider: str, min_interval: float) -> None:
+    """Thread-safe minimum spacing between outbound requests per provider."""
+    with _throttle_lock:
+        now = time.monotonic()
+        prev = _last_req_ts.get(provider, 0.0)
+        wait = (prev + min_interval) - now
+        if wait > 0:
+            time.sleep(wait)
+        _last_req_ts[provider] = time.monotonic()
 
 
 def _get_spotify_token() -> str:
@@ -120,18 +138,28 @@ def _search_spotify(term: str, limit: int = 8) -> list[dict]:
 
 
 def _search_deezer(term: str, limit: int = 8) -> list[dict]:
+    global _deezer_blocked_until
+    if time.time() < _deezer_blocked_until:
+        return []
     try:
+        _throttle("deezer", 0.22)
         res = requests.get(
             _DEEZER_SEARCH_URL,
             params={"q": term, "limit": str(limit)},
             headers=_HEADERS,
-            timeout=5,
+            timeout=6,
         )
+        if res.status_code == 429:
+            _deezer_blocked_until = time.time() + 15.0
+            return []
         if res.status_code != 200:
             return []
         payload = res.json() or {}
+        if isinstance(payload.get("error"), dict) and payload["error"].get("code") == 4:
+            # Deezer quota exceeded (code 4)
+            _deezer_blocked_until = time.time() + 12.0
+            return []
         items = payload.get("data") or []
-        # Normalize into iTunes-compatible shape so _score_candidate works identically
         out = []
         for it in items:
             if not isinstance(it, dict):
@@ -145,6 +173,7 @@ def _search_deezer(term: str, limit: int = 8) -> list[dict]:
                 "trackName": it.get("title") or "",
                 "artistName": artist.get("name") or "",
                 "collectionName": album.get("title") or "",
+                "collectionId": album.get("id") or 0,
                 "trackTimeMillis": int(it.get("duration") or 0) * 1000,
                 "artworkUrl100": cover,
                 "releaseDate": "",
@@ -157,6 +186,87 @@ def _search_deezer(term: str, limit: int = 8) -> list[dict]:
     except Exception as exc:
         logger.debug("Deezer search failed: %s", exc)
         return []
+
+
+def lookup_deezer_album_tracks(artist: str, album: str) -> dict | None:
+    """Batch-fetch album metadata (year, genre, and every track's track_number/disc_number) in 2 Deezer requests."""
+    global _deezer_blocked_until
+    if not album.strip() or time.time() < _deezer_blocked_until:
+        return None
+    primary_artist = re.split(r"[,&/;]|(?:\b(?:feat\.?|ft\.?|x)\b)", artist or "", flags=re.I)[0].strip()
+    q = f"{primary_artist} {album}".strip() if primary_artist else album.strip()
+    try:
+        _throttle("deezer", 0.22)
+        res = requests.get(_DEEZER_ALBUM_SEARCH_URL, params={"q": q, "limit": "5"}, headers=_HEADERS, timeout=6)
+        if res.status_code != 200:
+            if res.status_code == 429:
+                _deezer_blocked_until = time.time() + 15.0
+            return None
+        payload = res.json() or {}
+        if isinstance(payload.get("error"), dict) and payload["error"].get("code") == 4:
+            _deezer_blocked_until = time.time() + 12.0
+            return None
+        cands = payload.get("data") or []
+        norm_alb = _norm(album)
+        norm_art = _norm(primary_artist)
+        best_id = 0
+        best_score = -1
+        for c in cands:
+            if not isinstance(c, dict):
+                continue
+            cn = _norm(str(c.get("title") or ""))
+            ca = _norm(str((c.get("artist") or {}).get("name") or ""))
+            if not cn:
+                continue
+            sc = 0
+            if cn == norm_alb:
+                sc += 6
+            elif norm_alb and (norm_alb in cn or cn in norm_alb):
+                sc += 3
+            else:
+                continue
+            if norm_art and (norm_art == ca or norm_art in ca or ca in norm_art):
+                sc += 4
+            if sc > best_score:
+                best_score = sc
+                best_id = int(c.get("id") or 0)
+        if best_id <= 0 or best_score < 6:
+            return None
+
+        _throttle("deezer", 0.22)
+        ares = requests.get(f"{_DEEZER_ALBUM_URL}/{best_id}", headers=_HEADERS, timeout=6)
+        if ares.status_code != 200:
+            return None
+        adata = ares.json() or {}
+        if isinstance(adata.get("error"), dict):
+            return None
+        rel = str(adata.get("release_date") or "")
+        year = int(rel[:4]) if len(rel) >= 4 and rel[:4].isdigit() else 0
+        genres = ((adata.get("genres") or {}).get("data") or [])
+        genre = str(genres[0].get("name") or "").strip() if genres and isinstance(genres[0], dict) else ""
+        raw_tracks = ((adata.get("tracks") or {}).get("data") or [])
+        tracks_by_norm: dict[str, dict] = {}
+        for idx, t in enumerate(raw_tracks, start=1):
+            if not isinstance(t, dict):
+                continue
+            tn = _norm(str(t.get("title") or ""))
+            if not tn:
+                continue
+            tracks_by_norm[tn] = {
+                "track_number": int(t.get("track_position") or idx),
+                "disc_number": int(t.get("disk_number") or 1),
+                "duration": int(t.get("duration") or 0),
+                "title": str(t.get("title") or ""),
+            }
+        return {
+            "album": str(adata.get("title") or album).strip(),
+            "year": year,
+            "genre": genre,
+            "tracks": tracks_by_norm,
+        }
+    except Exception as exc:
+        logger.debug("Deezer album lookup failed: %s", exc)
+        return None
 
 
 def _norm(s: str) -> str:
@@ -248,7 +358,11 @@ def _score_candidate(
 
 
 def _search_country(term: str, country: str, limit: int = 8) -> list[dict]:
+    global _itunes_blocked_until
+    if time.time() < _itunes_blocked_until:
+        return []
     try:
+        _throttle("itunes", 3.1)  # Apple iTunes caps ~20 req/min per IP
         res = requests.get(
             _ITUNES_SEARCH_URL,
             params={
@@ -259,8 +373,12 @@ def _search_country(term: str, country: str, limit: int = 8) -> list[dict]:
                 "country": country,
             },
             headers=_HEADERS,
-            timeout=4.5,
+            timeout=6,
         )
+        if res.status_code in (403, 429):
+            _itunes_blocked_until = time.time() + 45.0
+            logger.info("iTunes rate-limited (HTTP %s); cooling down 45s", res.status_code)
+            return []
         if res.status_code != 200:
             logger.debug("iTunes search (%s) HTTP %s", country, res.status_code)
             return []
@@ -271,12 +389,22 @@ def _search_country(term: str, country: str, limit: int = 8) -> list[dict]:
         return []
 
 
+def is_any_provider_rate_limited() -> bool:
+    now = time.time()
+    return (
+        float(_spotify_token_cache.get("blocked_until") or 0.0) > now
+        or _itunes_blocked_until > now
+        or _deezer_blocked_until > now
+    )
+
+
 def lookup_itunes_metadata(
     title: str,
     artist: str = "",
     duration_sec: int = 0,
     countries: tuple[str, ...] = ("VN", "US"),
     strict_artist: bool = False,
+    out_status: dict | None = None,
 ) -> dict | None:
     """Tìm metadata chuẩn từ Spotify -> iTunes -> Deezer. Trả về None nếu không tìm thấy bản khớp tin cậy."""
     clean_t, clean_a = clean_song_title_pro(title, artist)
@@ -338,6 +466,8 @@ def lookup_itunes_metadata(
                 break
 
     if best_item is None or best_score < 4.5:
+        if out_status is not None:
+            out_status["transient_error"] = is_any_provider_rate_limited()
         return None
 
     raw_title = str(best_item.get("trackName") or clean_t)

@@ -362,7 +362,7 @@ final class AlbumGridViewController: UIViewController, UICollectionViewDataSourc
 }
 
 /// Reusable circular-artwork Artist row cell (with reuse guard).
-private final class ArtistRowCell: UITableViewCell {
+final class ArtistRowCell: UITableViewCell {
     static let reuseId = "ArtistRowCell"
     private let artView = UIImageView()
     private let nameLbl = UILabel()
@@ -728,6 +728,9 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     private var groupedSongs: [String: [SongSummary]] = [:]
     private let playlistId: String?
     private let tableView = UITableView(frame: .zero, style: .plain)
+    private var relatedAlbumItems: [(name: String, artist: String, representativeId: String, songs: [SongSummary])] = []
+    private var discKeys: [Int] = []
+    private var discGroups: [Int: [SongSummary]] = [:]
 
     var onOpenNowPlaying: (() -> Void)?
 
@@ -747,6 +750,28 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
 
     private var useAZSections: Bool {
         return kind == .songs && sortMode == .titleAZ && songs.count > 15
+    }
+
+    private var useDiscSections: Bool {
+        return kind == .album && discKeys.count > 1
+    }
+
+    private func rebuildDiscSections() {
+        discGroups = [:]
+        guard kind == .album else {
+            discKeys = []
+            return
+        }
+        let distinct = Set(songs.compactMap { ($0.disc_number ?? 0) > 0 ? $0.disc_number : nil })
+        guard distinct.count > 1 else {
+            discKeys = []
+            return
+        }
+        for s in songs {
+            let d = (s.disc_number ?? 0) > 0 ? s.disc_number! : 1
+            discGroups[d, default: []].append(s)
+        }
+        discKeys = discGroups.keys.sorted()
     }
 
     private func rebuildSections() {
@@ -784,6 +809,8 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         } else {
             if kind == .album {
                 songs = SongSummary.sortAlbumTracks(songs)
+                rebuildDiscSections()
+                relatedAlbumItems = svc.relatedAlbums(forAlbumName: pageTitle, artist: subtitleText, songs: songs, limit: 10)
             }
             if !songs.isEmpty {
                 let dlBtn = UIBarButtonItem(image: TabIcons.offline(), style: .plain, target: self, action: #selector(onDownloadAll))
@@ -809,6 +836,9 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
 
         if kind != .songs {
             tableView.tableHeaderView = buildHeader()
+            if kind == .album && !relatedAlbumItems.isEmpty {
+                tableView.tableFooterView = buildRelatedFooter()
+            }
         }
         let lp = UILongPressGestureRecognizer(target: self, action: #selector(onLongPressRow(_:)))
         lp.minimumPressDuration = 0.42
@@ -873,6 +903,9 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         tableView.sectionIndexColor = p.accent
         if kind != .songs {
             tableView.tableHeaderView = buildHeader()
+            if kind == .album && !relatedAlbumItems.isEmpty {
+                tableView.tableFooterView = buildRelatedFooter()
+            }
         }
         tableView.reloadData()
     }
@@ -939,10 +972,15 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         titleLbl.lineBreakMode = .byTruncatingTail
 
         let artistLbl = UILabel()
-        artistLbl.text = subtitleText
+        let hasArtistTarget = (kind == .album && svc.findArtist(named: subtitleText) != nil)
+        artistLbl.text = hasArtistTarget ? "\(subtitleText) ›" : subtitleText
         artistLbl.textColor = p.accent
         artistLbl.font = UIFont.systemFont(ofSize: 16, weight: .medium)
         artistLbl.numberOfLines = 2
+        if hasArtistTarget {
+            artistLbl.isUserInteractionEnabled = true
+            artistLbl.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onTapHeaderArtist)))
+        }
 
         let countMetaLbl = UILabel()
         let kindWord = kind == .album ? "Album" : (kind == .playlist ? "Playlist" : "Nghệ sĩ")
@@ -1029,11 +1067,148 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         return header
     }
 
+    @objc private func onTapHeaderArtist() {
+        guard let art = svc.findArtist(named: subtitleText) else { return }
+        let vc = MediaDetailViewController(kind: .artist, title: art.name, subtitle: "\(art.songs.count) bài hát", representativeId: art.representativeId, songs: art.songs)
+        vc.onOpenNowPlaying = onOpenNowPlaying
+        navigationController?.pushViewController(vc, animated: true)
+    }
+
+    private func buildRelatedFooter() -> UIView {
+        let p = theme.palette
+        let w = view.bounds.width > 100 ? view.bounds.width : UIScreen.main.bounds.width
+        let footer = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 242))
+        footer.backgroundColor = .clear
+
+        let sep = UIView()
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        sep.backgroundColor = p.border
+        footer.addSubview(sep)
+
+        let titleLbl = UILabel()
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.text = "Có thể bạn sẽ thích"
+        titleLbl.textColor = p.text
+        titleLbl.font = UIFont.systemFont(ofSize: 20, weight: .bold)
+        footer.addSubview(titleLbl)
+
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.contentInset = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
+        footer.addSubview(scroll)
+
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+
+        for (idx, alb) in relatedAlbumItems.enumerated() {
+            let card = UIButton(type: .custom)
+            card.translatesAutoresizingMaskIntoConstraints = false
+            card.widthAnchor.constraint(equalToConstant: 124).isActive = true
+            card.heightAnchor.constraint(equalToConstant: 168).isActive = true
+            card.tag = idx
+            card.addTarget(self, action: #selector(onTapRelatedAlbum(_:)), for: .touchUpInside)
+            card.enableSpringTap()
+
+            let iv = UIImageView()
+            iv.translatesAutoresizingMaskIntoConstraints = false
+            iv.backgroundColor = p.surface
+            iv.layer.cornerRadius = 7
+            iv.clipsToBounds = true
+            iv.contentMode = .scaleAspectFill
+            iv.isUserInteractionEnabled = false
+            if let cached = svc.cachedThumbnail(videoId: alb.representativeId) {
+                iv.image = cached
+            } else {
+                svc.fetchThumbnail(videoId: alb.representativeId) { img in iv.image = img }
+            }
+
+            let nLbl = UILabel()
+            nLbl.translatesAutoresizingMaskIntoConstraints = false
+            nLbl.text = alb.name
+            nLbl.textColor = p.text
+            nLbl.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            nLbl.numberOfLines = 1
+            nLbl.isUserInteractionEnabled = false
+
+            let aLbl = UILabel()
+            aLbl.translatesAutoresizingMaskIntoConstraints = false
+            aLbl.text = alb.artist
+            aLbl.textColor = p.subText
+            aLbl.font = UIFont.systemFont(ofSize: 12)
+            aLbl.numberOfLines = 1
+            aLbl.isUserInteractionEnabled = false
+
+            card.addSubview(iv)
+            card.addSubview(nLbl)
+            card.addSubview(aLbl)
+            NSLayoutConstraint.activate([
+                iv.topAnchor.constraint(equalTo: card.topAnchor),
+                iv.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                iv.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                iv.heightAnchor.constraint(equalToConstant: 124),
+
+                nLbl.topAnchor.constraint(equalTo: iv.bottomAnchor, constant: 6),
+                nLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                nLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+
+                aLbl.topAnchor.constraint(equalTo: nLbl.bottomAnchor, constant: 1),
+                aLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                aLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor)
+            ])
+            stack.addArrangedSubview(card)
+        }
+
+        NSLayoutConstraint.activate([
+            sep.topAnchor.constraint(equalTo: footer.topAnchor, constant: 14),
+            sep.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 18),
+            sep.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            sep.heightAnchor.constraint(equalToConstant: 0.5),
+
+            titleLbl.topAnchor.constraint(equalTo: sep.bottomAnchor, constant: 16),
+            titleLbl.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 18),
+            titleLbl.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -18),
+
+            scroll.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 12),
+            scroll.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            scroll.heightAnchor.constraint(equalToConstant: 170),
+
+            stack.topAnchor.constraint(equalTo: scroll.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.heightAnchor)
+        ])
+        return footer
+    }
+
+    @objc private func onTapRelatedAlbum(_ sender: UIButton) {
+        guard sender.tag >= 0 && sender.tag < relatedAlbumItems.count else { return }
+        let alb = relatedAlbumItems[sender.tag]
+        let vc = MediaDetailViewController(kind: .album, title: alb.name, subtitle: alb.artist, representativeId: alb.representativeId, songs: alb.songs)
+        vc.onOpenNowPlaying = onOpenNowPlaying
+        navigationController?.pushViewController(vc, animated: true)
+    }
+
     @objc private func onPlayAll() {
+        if kind == .album {
+            svc.playAlbumTracks(songs, startAt: 0, albumName: pageTitle, shuffled: false)
+            onOpenNowPlaying?()
+            return
+        }
         startSongs(songs)
     }
 
     @objc private func onShufflePlay() {
+        if kind == .album {
+            svc.playAlbumTracks(songs, startAt: 0, albumName: pageTitle, shuffled: true)
+            onOpenNowPlaying?()
+            return
+        }
         startSongs(songs.shuffled())
     }
 
@@ -1051,11 +1226,16 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         if useAZSections {
             return groupedSongs[sectionKeys[indexPath.section]]![indexPath.row]
         }
+        if useDiscSections {
+            return discGroups[discKeys[indexPath.section]]![indexPath.row]
+        }
         return songs[indexPath.row]
     }
 
     func numberOfSections(in tableView: UITableView) -> Int {
-        return useAZSections ? sectionKeys.count : 1
+        if useAZSections { return sectionKeys.count }
+        if useDiscSections { return discKeys.count }
+        return 1
     }
 
     func sectionIndexTitles(for tableView: UITableView) -> [String]? {
@@ -1063,16 +1243,23 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     }
 
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        return useAZSections ? 26 : 0
+        return (useAZSections || useDiscSections) ? 28 : 0
     }
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard useAZSections else { return nil }
-        return makeThemedSectionHeader(title: sectionKeys[section], palette: theme.palette)
+        if useAZSections {
+            return makeThemedSectionHeader(title: sectionKeys[section], palette: theme.palette)
+        }
+        if useDiscSections {
+            return makeThemedSectionHeader(title: "Đĩa \(discKeys[section])", palette: theme.palette)
+        }
+        return nil
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return useAZSections ? (groupedSongs[sectionKeys[section]]?.count ?? 0) : songs.count
+        if useAZSections { return groupedSongs[sectionKeys[section]]?.count ?? 0 }
+        if useDiscSections { return discGroups[discKeys[section]]?.count ?? 0 }
+        return songs.count
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -1099,7 +1286,11 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let s = song(at: indexPath)
-        svc.loadAndPlay(videoId: s.video_id)
+        if kind == .album, let idx = songs.firstIndex(where: { $0.video_id == s.video_id }) {
+            svc.playAlbumTracks(songs, startAt: idx, albumName: pageTitle, shuffled: false)
+        } else {
+            svc.loadAndPlay(videoId: s.video_id)
+        }
         onOpenNowPlaying?()
     }
 
@@ -1148,5 +1339,318 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         let cfg = UISwipeActionsConfiguration(actions: [delAct])
         cfg.performsFirstActionWithFullSwipe = true
         return cfg
+    }
+}
+
+/// Spotify-inspired Genre / Region Hub pushed from Search Browse Topics (V-Pop, K-Pop, US-UK, C-Pop, J-Pop, For You).
+final class CategoryHubViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    private let svc = MusicPlayerService.shared
+    private let theme = ThemeManager.shared
+    private let cache = CacheManager.shared
+    private let langCode: String
+    private let topicTitle: String
+    private let accentColor: UIColor
+
+    private let tableView = UITableView(frame: .zero, style: .plain)
+    private var albums: [(name: String, artist: String, representativeId: String, songs: [SongSummary])] = []
+    private var artists: [(name: String, representativeId: String, songs: [SongSummary])] = []
+    private var songs: [SongSummary] = []
+
+    var onOpenNowPlaying: (() -> Void)?
+
+    init(langCode: String, title: String, accentColor: UIColor) {
+        self.langCode = langCode
+        self.topicTitle = title
+        self.accentColor = accentColor
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = topicTitle
+        albums = svc.categoryHubAlbums(langCode: langCode, limit: 12)
+        artists = svc.categoryHubArtists(langCode: langCode, limit: 12)
+        songs = svc.categoryHubSongs(langCode: langCode, limit: 30)
+
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.rowHeight = 58
+        tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 92, right: 0)
+        tableView.register(ArtworkSongCell.self, forCellReuseIdentifier: ArtworkSongCell.reuseId)
+        tableView.tableFooterView = UIView()
+        view.addSubview(tableView)
+        NSLayoutConstraint.activate([
+            tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+
+        tableView.tableHeaderView = buildHeader()
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(onLongPressRow(_:)))
+        lp.minimumPressDuration = 0.42
+        tableView.addGestureRecognizer(lp)
+        applyTheme()
+        NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func applyTheme() {
+        let p = theme.palette
+        view.backgroundColor = p.bg
+        tableView.backgroundColor = p.bg
+        tableView.separatorColor = p.border
+        tableView.tableHeaderView = buildHeader()
+        tableView.reloadData()
+    }
+
+    private func buildHeader() -> UIView {
+        let p = theme.palette
+        let w = view.bounds.width > 100 ? view.bounds.width : UIScreen.main.bounds.width
+        let container = UIStackView()
+        container.axis = .vertical
+        container.spacing = 14
+        container.layoutMargins = UIEdgeInsets(top: 16, left: 0, bottom: 12, right: 0)
+        container.isLayoutMarginsRelativeArrangement = true
+
+        // Banner strip with topic title + "Phát Đài" CTA
+        let banner = UIView()
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        banner.backgroundColor = accentColor
+        banner.layer.cornerRadius = 12
+        let bTitle = UILabel()
+        bTitle.translatesAutoresizingMaskIntoConstraints = false
+        bTitle.text = topicTitle
+        bTitle.textColor = .white
+        bTitle.font = UIFont.systemFont(ofSize: 26, weight: .bold)
+
+        let bSub = UILabel()
+        bSub.translatesAutoresizingMaskIntoConstraints = false
+        bSub.text = "\(songs.count) gợi ý · \(albums.count) album · \(artists.count) nghệ sĩ"
+        bSub.textColor = UIColor(white: 1.0, alpha: 0.86)
+        bSub.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+
+        let playRadio = UIButton(type: .system)
+        playRadio.translatesAutoresizingMaskIntoConstraints = false
+        playRadio.setTitle("▶ Phát Đài", for: .normal)
+        playRadio.setTitleColor(accentColor, for: .normal)
+        playRadio.backgroundColor = .white
+        playRadio.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
+        playRadio.layer.cornerRadius = 17
+        playRadio.contentEdgeInsets = UIEdgeInsets(top: 7, left: 14, bottom: 7, right: 14)
+        playRadio.addTarget(self, action: #selector(onPlayStation), for: .touchUpInside)
+        playRadio.enableSpringTap()
+
+        banner.addSubview(bTitle)
+        banner.addSubview(bSub)
+        banner.addSubview(playRadio)
+        NSLayoutConstraint.activate([
+            banner.heightAnchor.constraint(equalToConstant: 100),
+            bTitle.topAnchor.constraint(equalTo: banner.topAnchor, constant: 18),
+            bTitle.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 18),
+            bSub.topAnchor.constraint(equalTo: bTitle.bottomAnchor, constant: 4),
+            bSub.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 18),
+            playRadio.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -16),
+            playRadio.centerYAnchor.constraint(equalTo: banner.centerYAnchor)
+        ])
+        let bannerWrap = UIStackView(arrangedSubviews: [banner])
+        bannerWrap.layoutMargins = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        bannerWrap.isLayoutMarginsRelativeArrangement = true
+        container.addArrangedSubview(bannerWrap)
+
+        if !albums.isEmpty {
+            container.addArrangedSubview(makeHeaderText("Album nổi bật", palette: p))
+            let scroll = makeHScroll()
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.spacing = 12
+            row.translatesAutoresizingMaskIntoConstraints = false
+            scroll.addSubview(row)
+            for (idx, alb) in albums.enumerated() {
+                let card = makeCard(title: alb.name, sub: alb.artist, vid: alb.representativeId, circular: false, palette: p)
+                card.tag = idx
+                card.addTarget(self, action: #selector(onTapAlbum(_:)), for: .touchUpInside)
+                row.addArrangedSubview(card)
+            }
+            NSLayoutConstraint.activate([
+                scroll.heightAnchor.constraint(equalToConstant: 166),
+                row.topAnchor.constraint(equalTo: scroll.topAnchor),
+                row.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+                row.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+                row.heightAnchor.constraint(equalTo: scroll.heightAnchor)
+            ])
+            container.addArrangedSubview(scroll)
+        }
+
+        if !artists.isEmpty {
+            container.addArrangedSubview(makeHeaderText("Nghệ sĩ tiêu biểu", palette: p))
+            let scroll = makeHScroll()
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.spacing = 12
+            row.translatesAutoresizingMaskIntoConstraints = false
+            scroll.addSubview(row)
+            for (idx, art) in artists.enumerated() {
+                let card = makeCard(title: art.name, sub: "\(art.songs.count) bài", vid: art.representativeId, circular: true, palette: p, size: 88)
+                card.tag = idx
+                card.addTarget(self, action: #selector(onTapArtist(_:)), for: .touchUpInside)
+                row.addArrangedSubview(card)
+            }
+            NSLayoutConstraint.activate([
+                scroll.heightAnchor.constraint(equalToConstant: 132),
+                row.topAnchor.constraint(equalTo: scroll.topAnchor),
+                row.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+                row.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+                row.heightAnchor.constraint(equalTo: scroll.heightAnchor)
+            ])
+            container.addArrangedSubview(scroll)
+        }
+
+        container.addArrangedSubview(makeHeaderText("Bài hát nên nghe", palette: p))
+
+        let wrap = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 100))
+        container.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(container)
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: wrap.topAnchor),
+            container.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+            container.bottomAnchor.constraint(equalTo: wrap.bottomAnchor)
+        ])
+        let fit = wrap.systemLayoutSizeFitting(CGSize(width: w, height: UIView.layoutFittingCompressedSize.height), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        wrap.frame = CGRect(x: 0, y: 0, width: w, height: ceil(fit.height))
+        return wrap
+    }
+
+    private func makeHeaderText(_ text: String, palette p: ThemePalette) -> UIView {
+        let lbl = UILabel()
+        lbl.text = text
+        lbl.textColor = p.text
+        lbl.font = UIFont.systemFont(ofSize: 20, weight: .bold)
+        let box = UIStackView(arrangedSubviews: [lbl])
+        box.layoutMargins = UIEdgeInsets(top: 4, left: 16, bottom: 0, right: 16)
+        box.isLayoutMarginsRelativeArrangement = true
+        return box
+    }
+
+    private func makeHScroll() -> UIScrollView {
+        let s = UIScrollView()
+        s.translatesAutoresizingMaskIntoConstraints = false
+        s.showsHorizontalScrollIndicator = false
+        s.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        return s
+    }
+
+    private func makeCard(title: String, sub: String, vid: String, circular: Bool, palette p: ThemePalette, size: CGFloat = 122) -> UIButton {
+        let btn = UIButton(type: .custom)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.widthAnchor.constraint(equalToConstant: size).isActive = true
+        btn.heightAnchor.constraint(equalToConstant: size + 42).isActive = true
+        btn.enableSpringTap()
+
+        let iv = UIImageView()
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.backgroundColor = p.surface
+        iv.layer.cornerRadius = circular ? size * 0.5 : 8
+        iv.clipsToBounds = true
+        iv.contentMode = .scaleAspectFill
+        iv.isUserInteractionEnabled = false
+        if let cached = svc.cachedThumbnail(videoId: vid) {
+            iv.image = cached
+        } else {
+            svc.fetchThumbnail(videoId: vid) { img in iv.image = img }
+        }
+
+        let tLbl = UILabel()
+        tLbl.translatesAutoresizingMaskIntoConstraints = false
+        tLbl.text = title
+        tLbl.textColor = p.text
+        tLbl.textAlignment = circular ? .center : .left
+        tLbl.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        tLbl.numberOfLines = 1
+        tLbl.isUserInteractionEnabled = false
+
+        let sLbl = UILabel()
+        sLbl.translatesAutoresizingMaskIntoConstraints = false
+        sLbl.text = sub
+        sLbl.textColor = p.subText
+        sLbl.textAlignment = circular ? .center : .left
+        sLbl.font = UIFont.systemFont(ofSize: 11.5)
+        sLbl.numberOfLines = 1
+        sLbl.isUserInteractionEnabled = false
+
+        btn.addSubview(iv)
+        btn.addSubview(tLbl)
+        btn.addSubview(sLbl)
+        NSLayoutConstraint.activate([
+            iv.topAnchor.constraint(equalTo: btn.topAnchor),
+            iv.leadingAnchor.constraint(equalTo: btn.leadingAnchor),
+            iv.trailingAnchor.constraint(equalTo: btn.trailingAnchor),
+            iv.heightAnchor.constraint(equalToConstant: size),
+
+            tLbl.topAnchor.constraint(equalTo: iv.bottomAnchor, constant: 6),
+            tLbl.leadingAnchor.constraint(equalTo: btn.leadingAnchor),
+            tLbl.trailingAnchor.constraint(equalTo: btn.trailingAnchor),
+
+            sLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 1),
+            sLbl.leadingAnchor.constraint(equalTo: btn.leadingAnchor),
+            sLbl.trailingAnchor.constraint(equalTo: btn.trailingAnchor)
+        ])
+        return btn
+    }
+
+    @objc private func onPlayStation() {
+        svc.startCategoryStation(langCode: langCode, label: topicTitle)
+        onOpenNowPlaying?()
+    }
+
+    @objc private func onTapAlbum(_ sender: UIButton) {
+        guard sender.tag >= 0 && sender.tag < albums.count else { return }
+        let alb = albums[sender.tag]
+        let vc = MediaDetailViewController(kind: .album, title: alb.name, subtitle: alb.artist, representativeId: alb.representativeId, songs: alb.songs)
+        vc.onOpenNowPlaying = onOpenNowPlaying
+        navigationController?.pushViewController(vc, animated: true)
+    }
+
+    @objc private func onTapArtist(_ sender: UIButton) {
+        guard sender.tag >= 0 && sender.tag < artists.count else { return }
+        let art = artists[sender.tag]
+        let vc = MediaDetailViewController(kind: .artist, title: art.name, subtitle: "\(art.songs.count) bài hát", representativeId: art.representativeId, songs: art.songs)
+        vc.onOpenNowPlaying = onOpenNowPlaying
+        navigationController?.pushViewController(vc, animated: true)
+    }
+
+    @objc private func onLongPressRow(_ gr: UILongPressGestureRecognizer) {
+        guard gr.state == .began,
+              let ip = tableView.indexPathForRow(at: gr.location(in: tableView)) else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        presentSongActionSheet(from: self, song: songs[ip.row])
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { return songs.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        guard let cell = tableView.dequeueReusableCell(withIdentifier: ArtworkSongCell.reuseId, for: indexPath) as? ArtworkSongCell else {
+            return UITableViewCell()
+        }
+        let s = songs[indexPath.row]
+        cell.configure(song: s, palette: theme.palette, isCurrent: svc.currentSong?.video_id == s.video_id, isCached: cache.isCached(videoId: s.video_id), showArtwork: true)
+        cell.onTapMore = { [weak self] in
+            guard let self = self else { return }
+            presentSongActionSheet(from: self, song: s)
+        }
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        svc.loadAndPlay(videoId: songs[indexPath.row].video_id)
+        onOpenNowPlaying?()
     }
 }

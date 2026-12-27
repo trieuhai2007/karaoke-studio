@@ -99,7 +99,8 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         apply(shufflePill, on: svc.shuffleEnabled)
         apply(repeatPill, on: svc.repeatMode != .off)
         apply(autoplayPill, on: svc.autoplayEnabled)
-        apply(crossfadePill, on: svc.crossfadeSeconds > 0)
+        apply(crossfadePill, on: svc.shouldUseCrossfadeNow)
+        crossfadePill.alpha = svc.isCrossfadeSuppressedForAlbum ? 0.45 : 1.0
     }
 
     @objc private func onPlaybackState() {

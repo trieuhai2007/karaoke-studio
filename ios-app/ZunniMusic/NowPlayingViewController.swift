@@ -55,6 +55,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let remTimeLabel = UILabel()
     private let prevBtn = UIButton(type: .system)
     private let playBtn = UIButton(type: .system)
+    private let playSpinner = UIActivityIndicatorView(style: .whiteLarge)
     private let nextBtn = UIButton(type: .system)
     private let statusLabel = UILabel()
     private let lyricsIconBtn = UIButton(type: .system)
@@ -419,6 +420,8 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         titleLabel.numberOfLines = 1
         artistAlbumLabel.font = UIFont.systemFont(ofSize: 15, weight: .regular)
         artistAlbumLabel.numberOfLines = 1
+        artistAlbumLabel.isUserInteractionEnabled = true
+        artistAlbumLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onOpenArtist)))
 
         sleepStatusLbl.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
         sleepStatusLbl.isHidden = true
@@ -503,6 +506,17 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         playBtn.heightAnchor.constraint(equalToConstant: 64).isActive = true
         playBtn.addTarget(self, action: #selector(onPlayPause), for: .touchUpInside)
         playBtn.enableSpringTap()
+
+        playSpinner.translatesAutoresizingMaskIntoConstraints = false
+        playSpinner.color = .white
+        playSpinner.hidesWhenStopped = true
+        playSpinner.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+        playSpinner.isUserInteractionEnabled = false
+        playBtn.addSubview(playSpinner)
+        NSLayoutConstraint.activate([
+            playSpinner.centerXAnchor.constraint(equalTo: playBtn.centerXAnchor),
+            playSpinner.centerYAnchor.constraint(equalTo: playBtn.centerYAnchor)
+        ])
 
         nextBtn.setImage(PlayerIcons.next(), for: .normal)
         nextBtn.widthAnchor.constraint(equalToConstant: 56).isActive = true
@@ -803,7 +817,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         artistAlbumLabel.text = sub
         miniTitle.text = t
         miniSub.text = svc.currentSong?.displayArtist ?? ""
-        playBtn.setImage(svc.isPlaying ? PlayerIcons.pauseLarge() : PlayerIcons.playLarge(), for: .normal)
+        syncPlayButtonVisual()
         syncSleepStatus()
         syncStation()
         syncArtwork()
@@ -884,8 +898,22 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         miniFavBtn.tintColor = tint
     }
 
+    private func syncPlayButtonVisual() {
+        if svc.isBuffering && svc.currentSong != nil {
+            playBtn.setImage(nil, for: .normal)
+            if !playSpinner.isAnimating { playSpinner.startAnimating() }
+        } else {
+            playSpinner.stopAnimating()
+            playBtn.setImage(svc.isPlaying ? PlayerIcons.pauseLarge() : PlayerIcons.playLarge(), for: .normal)
+        }
+    }
+
     @objc private func syncStatus() {
-        let text = svc.isBuffering && svc.statusMessage.isEmpty ? "Đang tải nhạc..." : svc.statusMessage
+        syncPlayButtonVisual()
+        var text = svc.isBuffering && svc.statusMessage.isEmpty ? "Đang tải nhạc..." : svc.statusMessage
+        if text.isEmpty && svc.isCrossfadeSuppressedForAlbum {
+            text = "Phát nguyên bản Album (tạm tắt Crossfade)"
+        }
         statusLabel.text = text
         statusLabel.isHidden = (mode != 0 || text.isEmpty)
     }
@@ -901,14 +929,40 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     @objc private func onPrev() { svc.playPrevious() }
     @objc private func onNext() { svc.playNext() }
 
+    @objc private func onOpenArtist() {
+        guard let song = svc.currentSong,
+              let artist = svc.findArtist(named: song.displayArtist) else { return }
+        let presenter = presentingViewController
+        dismiss(animated: true) {
+            guard let tabs = presenter as? MainTabBarController ?? (UIApplication.shared.keyWindow?.rootViewController as? MainTabBarController),
+                  let nav = tabs.selectedViewController as? UINavigationController else { return }
+            let vc = MediaDetailViewController(kind: .artist, title: artist.name, subtitle: "\(artist.songs.count) bài hát", representativeId: artist.representativeId, songs: artist.songs)
+            vc.onOpenNowPlaying = { [weak tabs] in tabs?.presentNowPlaying() }
+            nav.setNavigationBarHidden(false, animated: false)
+            nav.pushViewController(vc, animated: true)
+        }
+    }
+
     @objc private func onMore() {
         guard let song = svc.currentSong else { return }
         let sheet = UIAlertController(title: song.displayTitle, message: svc.currentArtistAlbumText(), preferredStyle: .actionSheet)
-        let favTitle = svc.isFavorite(song.video_id) ? "Bỏ yêu thích" : "Thích bài này (Gợi ý nhiều hơn)"
-        sheet.addAction(UIAlertAction(title: favTitle, style: .default) { [weak self] _ in
-            self?.svc.toggleFavorite(song.video_id)
-        })
-        let disTitle = svc.isDisliked(song.video_id) ? "Bỏ đánh dấu không thích" : "Không thích (Ít gợi ý hơn)"
+        if svc.findArtist(named: song.displayArtist) != nil {
+            sheet.addAction(UIAlertAction(title: "Xem nghệ sĩ (\(song.displayArtist.split(separator: ",").first.map(String.init) ?? song.displayArtist))", style: .default) { [weak self] _ in
+                self?.onOpenArtist()
+            })
+        }
+        if svc.lyrics.isEmpty && !song.video_id.hasPrefix("local:") {
+            let sent = svc.hasRequestedLyrics(song.video_id)
+            sheet.addAction(UIAlertAction(title: sent ? "✓ Đã gửi yêu cầu lời đồng bộ" : "Yêu cầu lời đồng bộ", style: .default) { [weak self] _ in
+                guard let self = self, !sent else { return }
+                self.svc.requestLyricsAlignment(for: song) { _, msg in
+                    let a = UIAlertController(title: "Yêu cầu lời bài hát", message: msg, preferredStyle: .alert)
+                    a.addAction(UIAlertAction(title: "OK", style: .default))
+                    self.present(a, animated: true)
+                }
+            })
+        }
+        let disTitle = svc.isDisliked(song.video_id) ? "Cho phép phát lại bài này" : "Không phát bài này"
         sheet.addAction(UIAlertAction(title: disTitle, style: .destructive) { [weak self] _ in
             self?.svc.toggleDislike(song.video_id)
         })

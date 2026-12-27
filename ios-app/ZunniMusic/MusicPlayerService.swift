@@ -9,6 +9,14 @@ enum RepeatMode: Int {
     case one = 2
 }
 
+enum PlaybackContext: Equatable {
+    case generic
+    case album(String)
+    case playlist
+    case artist(String)
+    case radio
+}
+
 extension Notification.Name {
     static let zmLibraryUpdated = Notification.Name("zmLibraryUpdated")
     static let zmSongChanged = Notification.Name("zmSongChanged")
@@ -72,6 +80,10 @@ final class MusicPlayerService: NSObject {
     private(set) var activeLyricIndex: Int = -1
     private(set) var isPlaying: Bool = false
     private(set) var isBuffering: Bool = false
+    private(set) var isLoadingTrack: Bool = false
+    private(set) var playbackContext: PlaybackContext = .generic
+    private var requestedLyricsIds: Set<String> = []
+    private var recentSongBag: [String] = []
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
     private(set) var statusMessage: String = ""
@@ -178,6 +190,7 @@ final class MusicPlayerService: NSObject {
     private override init() {
         let savedFavs = UserDefaults.standard.stringArray(forKey: "zm_favs") ?? []
         favIds = Set(savedFavs)
+        requestedLyricsIds = Set(UserDefaults.standard.stringArray(forKey: "zm_requested_lyrics_ids") ?? [])
         recentIds = UserDefaults.standard.stringArray(forKey: "zm_recent_ids") ?? []
         if let pData = UserDefaults.standard.data(forKey: "zm_user_playlists"),
            let decoded = try? JSONDecoder().decode([UserPlaylist].self, from: pData) {
@@ -618,6 +631,63 @@ final class MusicPlayerService: NSObject {
         return taste.dislikedIds.contains(vid)
     }
 
+    func hasRequestedLyrics(_ vid: String) -> Bool {
+        return requestedLyricsIds.contains(vid)
+    }
+
+    /// Submits a synced-lyrics request to the shared Cloudflare Worker `/api/shop-requests` (identical to Karaoke Web).
+    func requestLyricsAlignment(for song: SongDetail, note: String = "", completion: @escaping (Bool, String) -> Void) {
+        guard !song.video_id.isEmpty, !song.video_id.hasPrefix("local:") else {
+            completion(false, "Bài nhạc trên máy không hỗ trợ gửi yêu cầu lời.")
+            return
+        }
+        guard let url = URL(string: baseURL + "/api/shop-requests") else {
+            completion(false, "Địa chỉ server không hợp lệ.")
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("ZunniMusic-iOS12/0.5.3", forHTTPHeaderField: "User-Agent")
+        let body: [String: Any] = [
+            "video_id": song.video_id,
+            "kind": "align",
+            "title": song.displayTitle,
+            "artist": song.displayArtist,
+            "url": "https://www.youtube.com/watch?v=\(song.video_id)",
+            "note": note.isEmpty ? "Yêu cầu từ Zunni Music iOS 12" : note
+        ]
+        guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
+            completion(false, "Không tạo được dữ liệu yêu cầu.")
+            return
+        }
+        req.httpBody = payload
+        session.dataTask(with: req) { [weak self] data, resp, err in
+            DispatchQueue.main.async {
+                if let err = err {
+                    completion(false, "Lỗi mạng: \(err.localizedDescription)")
+                    return
+                }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200...299).contains(code) else {
+                    var msg = "Server lỗi HTTP \(code)"
+                    if let d = data,
+                       let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                       let detail = obj["detail"] as? String, !detail.isEmpty {
+                        msg = detail
+                    }
+                    completion(false, msg)
+                    return
+                }
+                if let self = self {
+                    self.requestedLyricsIds.insert(song.video_id)
+                    UserDefaults.standard.set(Array(self.requestedLyricsIds), forKey: "zm_requested_lyrics_ids")
+                }
+                completion(true, "Đã gửi yêu cầu lời đồng bộ cho \"\(song.displayTitle)\"! Shop sẽ xử lý sớm.")
+            }
+        }.resume()
+    }
+
     func toggleDislike(_ vid: String) {
         if taste.dislikedIds.contains(vid) {
             taste.dislikedIds.remove(vid)
@@ -680,6 +750,7 @@ final class MusicPlayerService: NSObject {
     func startMoodStation(_ mood: MoodPreset) {
         currentMood = mood
         autoplayEnabled = true
+        playbackContext = .radio
         activeStationName = "Đài · \(mood.label)"
         NotificationCenter.default.post(name: .zmStationChanged, object: nil)
 
@@ -692,7 +763,115 @@ final class MusicPlayerService: NSObject {
         for s in tracks.dropFirst() {
             addToQueue(s)
         }
-        loadAndPlay(videoId: first.video_id)
+        loadAndPlay(videoId: first.video_id, context: .radio)
+    }
+
+    func startCategoryStation(langCode: String, label: String) {
+        autoplayEnabled = true
+        playbackContext = .radio
+        activeStationName = "Đài · \(label)"
+        NotificationCenter.default.post(name: .zmStationChanged, object: nil)
+        let pool = categoryHubSongs(langCode: langCode, limit: 30)
+        guard let first = pool.first else {
+            setStatus("Chưa có bài hát phù hợp cho \(label).")
+            return
+        }
+        clearQueue()
+        for s in pool.dropFirst() {
+            addToQueue(s)
+        }
+        loadAndPlay(videoId: first.video_id, context: .radio)
+    }
+
+    func findArtist(named rawName: String) -> (name: String, representativeId: String, songs: [SongSummary])? {
+        let primary = rawName.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? rawName
+        let norm = TextNorm.normalize(primary.isEmpty ? rawName : primary)
+        guard !norm.isEmpty else { return nil }
+        if let exact = cachedArtists.first(where: { $0.normKey == norm }) {
+            return (exact.name, exact.representativeId, exact.songs)
+        }
+        if let partial = cachedArtists.first(where: { $0.normKey.contains(norm) || norm.contains($0.normKey) }) {
+            return (partial.name, partial.representativeId, partial.songs)
+        }
+        return nil
+    }
+
+    func categoryHubSongs(langCode: String, limit: Int = 24) -> [SongSummary] {
+        let pool: [SearchEntry]
+        if langCode == "mix" {
+            return recommendedSongs(limit: limit, forMood: .auto, useGlobalTaste: true, seedSong: nil)
+        } else {
+            pool = searchIndex.filter { $0.langCode == langCode && !taste.dislikedIds.contains($0.song.video_id) }
+        }
+        let scored = pool.map { e -> (SearchEntry, Double) in
+            var score = Double.random(in: 0...1.8)
+            if let aAff = taste.artistScores[e.primaryArtistKey] {
+                score += min(3.0, max(-2.5, aAff * 0.5))
+            }
+            if isFavorite(e.song.video_id) { score += 1.6 }
+            if CacheManager.shared.isCached(videoId: e.song.video_id) { score += 0.4 }
+            if (e.song.year ?? 0) >= 2022 { score += 0.6 }
+            if recentIds.prefix(12).contains(e.song.video_id) { score -= 1.8 }
+            return (e, score)
+        }.sorted { $0.1 > $1.1 }
+        var out: [SongSummary] = []
+        var counts: [String: Int] = [:]
+        for (e, _) in scored {
+            if (counts[e.primaryArtistKey] ?? 0) >= 2 { continue }
+            counts[e.primaryArtistKey, default: 0] += 1
+            out.append(e.song)
+            if out.count >= limit { break }
+        }
+        return out
+    }
+
+    func categoryHubAlbums(langCode: String, limit: Int = 14) -> [(name: String, artist: String, representativeId: String, songs: [SongSummary])] {
+        if langCode == "mix" {
+            return Array(allAlbums().prefix(limit))
+        }
+        let filtered = cachedAlbums.filter { alb in
+            let firstLang = alb.songs.first.flatMap { searchById[$0.video_id]?.langCode ?? $0.langCode } ?? "en"
+            return firstLang == langCode
+        }
+        return filtered.prefix(limit).map { ($0.name, $0.artist, $0.representativeId, $0.songs) }
+    }
+
+    func categoryHubArtists(langCode: String, limit: Int = 14) -> [(name: String, representativeId: String, songs: [SongSummary])] {
+        if langCode == "mix" {
+            return Array(allArtists().prefix(limit))
+        }
+        let filtered = cachedArtists.filter { art in
+            let firstLang = art.songs.first.flatMap { searchById[$0.video_id]?.langCode ?? $0.langCode } ?? "en"
+            return firstLang == langCode
+        }
+        return filtered.prefix(limit).map { ($0.name, $0.representativeId, $0.songs) }
+    }
+
+    func relatedAlbums(forAlbumName albumName: String, artist: String, songs: [SongSummary], limit: Int = 10) -> [(name: String, artist: String, representativeId: String, songs: [SongSummary])] {
+        let normAlb = TextNorm.normalize(albumName)
+        let normArt = TextNorm.normalize(artist.split(separator: ",").first.map { String($0) } ?? artist)
+        let seedLang = songs.first.flatMap { searchById[$0.video_id]?.langCode ?? $0.langCode } ?? "vi"
+        let seedGenre = TextNorm.normalize(songs.compactMap { $0.genre }.first(where: { !$0.isEmpty }) ?? "")
+        let seedYear = songs.reduce(0) { max($0, $1.year ?? 0) }
+
+        let scored = cachedAlbums.compactMap { alb -> ((String, String, String, [SongSummary]), Double)? in
+            if TextNorm.normalize(alb.name) == normAlb { return nil }
+            var score = Double.random(in: 0...0.8)
+            let albArt = TextNorm.normalize(alb.artist.split(separator: ",").first.map { String($0) } ?? alb.artist)
+            let albLang = alb.songs.first.flatMap { searchById[$0.video_id]?.langCode ?? $0.langCode } ?? "en"
+            let albGenre = TextNorm.normalize(alb.songs.compactMap { $0.genre }.first(where: { !$0.isEmpty }) ?? "")
+            let albYear = alb.songs.reduce(0) { max($0, $1.year ?? 0) }
+
+            if !normArt.isEmpty && albArt == normArt { score += 10.0 }
+            if albLang == seedLang { score += 4.5 }
+            if !seedGenre.isEmpty && !albGenre.isEmpty && (albGenre.contains(seedGenre) || seedGenre.contains(albGenre)) { score += 2.6 }
+            if seedYear > 0 && albYear > 0 && abs(albYear - seedYear) <= 4 { score += 1.4 }
+            if alb.songs.count >= 4 { score += 0.9 }
+            if let aAff = taste.artistScores[albArt] { score += min(1.8, max(-1.5, aAff * 0.3)) }
+            return ((alb.name, alb.artist, alb.representativeId, alb.songs), score)
+        }.sorted { $0.1 > $1.1 }
+
+        return scored.prefix(limit).map { (name: $0.0.0, artist: $0.0.1, representativeId: $0.0.2, songs: $0.0.3) }
     }
 
     func recommendationReasonText() -> String {
@@ -867,8 +1046,9 @@ final class MusicPlayerService: NSObject {
             groups[alb, default: []].append(s)
         }
         return groups.map { (name, items) in
-            let rep = items[0]
-            return (name: name, artist: rep.displayArtist, representativeId: rep.video_id, songs: items)
+            let ordered = SongSummary.sortAlbumTracks(items)
+            let rep = ordered[0]
+            return (name: name, artist: rep.displayArtist, representativeId: rep.video_id, songs: ordered)
         }.sorted {
             if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
             return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
@@ -1066,11 +1246,45 @@ final class MusicPlayerService: NSObject {
         player?.volume = 1.0
     }
 
-    func loadAndPlay(videoId: String, pushHistory: Bool = true) {
+    var isCrossfadeSuppressedForAlbum: Bool {
+        if case .album = playbackContext {
+            return !shuffleEnabled
+        }
+        return false
+    }
+
+    var shouldUseCrossfadeNow: Bool {
+        return crossfadeSeconds > 0 && !isCrossfadeSuppressedForAlbum
+    }
+
+    func playAlbumTracks(_ songs: [SongSummary], startAt index: Int, albumName: String, shuffled: Bool = false) {
+        guard index >= 0 && index < songs.count else { return }
+        let ordered = shuffled ? songs.shuffled() : songs
+        let startIdx = shuffled ? 0 : index
+        clearQueue()
+        shuffleEnabled = shuffled
+        activeStationName = nil
+        NotificationCenter.default.post(name: .zmStationChanged, object: nil)
+        if startIdx + 1 < ordered.count {
+            for s in ordered[(startIdx + 1)...].prefix(100) {
+                addToQueue(s)
+            }
+        }
+        loadAndPlay(videoId: ordered[startIdx].video_id, context: shuffled ? .generic : .album(albumName))
+    }
+
+    func loadAndPlay(videoId: String, pushHistory: Bool = true, context: PlaybackContext? = nil) {
         cancelCrossfade()
         currentTask?.cancel()
         if pushHistory {
             pendingResumeSeek = 0
+        }
+        if let ctx = context {
+            playbackContext = ctx
+        } else if !pushHistory {
+            // keep existing context when going back
+        } else {
+            playbackContext = .generic
         }
         isRestoredPlaceholder = false
         let token = UUID()
@@ -1079,11 +1293,15 @@ final class MusicPlayerService: NSObject {
         // Immediately drop previous song's artwork so Hero Zoom never flashes the wrong cover!
         currentArtwork = cachedThumbnail(videoId: videoId)
         NotificationCenter.default.post(name: .zmArtworkUpdated, object: nil)
+        isLoadingTrack = true
+        setBuffering(true)
         setStatus("Đang tải bài hát...")
         fetchSongDetail(videoId: videoId, token: token, retriesLeft: 1) { [weak self] result in
             guard let self = self, self.detailRequestToken == token else { return }
+            self.isLoadingTrack = false
             switch result {
             case .failure(let err):
+                self.setBuffering(false)
                 self.setStatus(err.localizedDescription)
             case .success(let (detail, streamURL, isLocalCache)):
                 self.activateSong(detail: detail, streamURL: streamURL, isLocalCache: isLocalCache, useFadeIn: false, pushHistory: pushHistory)
@@ -1277,8 +1495,9 @@ final class MusicPlayerService: NSObject {
     }
 
     private func setBuffering(_ buffering: Bool) {
-        if isBuffering != buffering {
-            isBuffering = buffering
+        let effective = buffering || isLoadingTrack
+        if isBuffering != effective {
+            isBuffering = effective
             NotificationCenter.default.post(name: .zmBufferingChanged, object: nil)
         }
     }
@@ -1452,7 +1671,7 @@ final class MusicPlayerService: NSObject {
     }
 
     private func maybeStartAutoCrossfade() {
-        guard crossfadeSeconds > 0,
+        guard shouldUseCrossfadeNow,
               isPlaying,
               !sleepEndOfSong,
               repeatMode != .one,
@@ -1662,14 +1881,23 @@ final class MusicPlayerService: NSObject {
         if !queue.isEmpty {
             let next = queue.removeFirst()
             NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
-            loadAndPlay(videoId: next.video_id)
+            // Keep album context only if the queued track belongs to the currently playing album.
+            let nextCtx: PlaybackContext
+            if case .album(let albName) = playbackContext,
+               TextNorm.normalize(next.displayAlbum) == TextNorm.normalize(albName) {
+                nextCtx = .album(albName)
+            } else {
+                nextCtx = .generic
+            }
+            loadAndPlay(videoId: next.video_id, context: nextCtx)
             return
         }
+        // Album queue finished -> switch smoothly back to Autoplay Radio (crossfade re-enabled!)
         guard let next = pickNextSong() else {
             setStatus("Không còn bài hát phù hợp.")
             return
         }
-        loadAndPlay(videoId: next.video_id)
+        loadAndPlay(videoId: next.video_id, context: .radio)
     }
 
     private func handleSongEnded() {
@@ -1760,23 +1988,30 @@ final class MusicPlayerService: NSObject {
         let seedVibe = seedEntry?.vibe
         let seedGenre = seedEntry?.normGenre ?? ""
         let seedAlbum = seedEntry?.normAlbum ?? ""
+        let seedYear = seedEntry?.song.year ?? seedSong?.year ?? 0
+        // Blend last 3 session tracks for smooth Spotify-style session drift!
+        let driftEntries: [(SearchEntry, Double)] = sessionPlayedIds.prefix(3).enumerated().compactMap { idx, vid in
+            guard let e = searchById[vid] else { return nil }
+            let w = idx == 0 ? 1.0 : (idx == 1 ? 0.5 : 0.25)
+            return (e, w)
+        }
         let recentArtSet = Set(recentArtistKeys.prefix(3))
         let cache = CacheManager.shared
 
         let scored = pool.map { e -> (SearchEntry, Double) in
             let s = e.song
-            var score = Double.random(in: 0...2.4)
+            var score = Double.random(in: 0...2.0)
 
             if isSeedRadio, let sLang = seedLang {
-                // YouTube Music / Spotify Radio: stay in the same language & energy world!
+                // YouTube Music / Spotify Radio: stay in the same language, era, genre & energy world!
                 let seedIsVi = (sLang == "vi")
                 let candIsVi = (e.langCode == "vi")
                 if e.langCode == sLang {
                     score += 8.5
                 } else if !seedIsVi && !candIsVi {
-                    score += 3.5 // kr/jp/en/cn blend softly
+                    score += 3.2 // kr/jp/en/cn blend softly
                 } else {
-                    score -= 7.5 // strongly prevent TWICE <-> sad V-Pop whiplash!
+                    score -= 7.8 // strongly prevent TWICE <-> sad V-Pop whiplash!
                 }
 
                 // Vibe coherence (upbeat <-> upbeat, sad <-> sad/night, never clash upbeat <-> sad)
@@ -1786,21 +2021,40 @@ final class MusicPlayerService: NSObject {
                     } else if (sv == "sad" && e.vibe == "night") || (sv == "night" && e.vibe == "sad") {
                         score += 2.2
                     } else if (sv == "upbeat" && e.vibe == "sad") || (sv == "sad" && e.vibe == "upbeat") {
-                        score -= 5.5
+                        score -= 5.8
                     }
                 }
 
-                // Gentle bonus for same album/mood era or matching genre, strong penalty for back-to-back same artist!
-                if !seedGenre.isEmpty && !e.normGenre.isEmpty && (e.normGenre == seedGenre || e.normGenre.contains(seedGenre) || seedGenre.contains(e.normGenre)) { score += 1.8 }
-                if !seedAlbum.isEmpty && e.normAlbum == seedAlbum { score += 1.5 }
-                if recentArtSet.contains(e.primaryArtistKey) { score -= 6.5 }
+                // Session drift across last 3 tracks (genre & era proximity)
+                for (de, w) in driftEntries {
+                    if !de.normGenre.isEmpty && !e.normGenre.isEmpty && (e.normGenre == de.normGenre || e.normGenre.contains(de.normGenre) || de.normGenre.contains(e.normGenre)) {
+                        score += 1.4 * w
+                    }
+                    if de.vibe == e.vibe && de.vibe != "neutral" {
+                        score += 0.9 * w
+                    }
+                }
+
+                // Year era cohesion (±5 yrs bonus, e.g. 2010s classics stay near 2010s!)
+                let cYear = s.year ?? 0
+                if seedYear > 0 && cYear > 0 {
+                    let dy = abs(cYear - seedYear)
+                    if dy <= 3 { score += 1.6 }
+                    else if dy <= 6 { score += 0.9 }
+                    else if dy >= 15 { score -= 1.0 }
+                }
+
+                // Genre & album bonuses, strong penalty for back-to-back same artist!
+                if !seedGenre.isEmpty && !e.normGenre.isEmpty && (e.normGenre == seedGenre || e.normGenre.contains(seedGenre) || seedGenre.contains(e.normGenre)) { score += 1.9 }
+                if !seedAlbum.isEmpty && e.normAlbum == seedAlbum { score += 1.2 }
+                if recentArtSet.contains(e.primaryArtistKey) { score -= 6.8 }
 
                 // Subtle taste tie-breaker (capped low so taste NEVER hijacks the current song's vibe!)
                 if let aAff = taste.artistScores[e.primaryArtistKey] {
-                    score += min(1.5, max(-2.0, aAff * 0.25))
+                    score += min(1.5, max(-2.2, aAff * 0.25))
                 }
             } else if useGlobalTaste {
-                // Global Home feed: capped taste + discovery balance (no SOOBIN monopoly!)
+                // Global Home feed: capped taste + discovery balance (no single-artist monopoly!)
                 if let aAff = taste.artistScores[e.primaryArtistKey] {
                     score += min(3.2, max(-3.0, aAff * 0.55))
                 }
@@ -1811,6 +2065,7 @@ final class MusicPlayerService: NSObject {
                     score += min(2.0, w * 0.35)
                 }
                 if recentArtSet.contains(e.primaryArtistKey) { score -= 2.2 }
+                if (s.year ?? 0) >= 2022 { score += 0.45 }
             }
 
             if isFavorite(s.video_id) { score += isSeedRadio ? 0.9 : 1.4 }
@@ -1861,11 +2116,17 @@ final class MusicPlayerService: NSObject {
                 updated_at: nil
             )
         }
-        // Radio mode uses seedSong language + vibe + strict 60-track cooldown!
-        // Respect explicit Mood Station only when mood != .auto
         let moodForNext: MoodPreset = activeStationName != nil ? currentMood : .auto
-        let picks = recommendedSongs(limit: 10, forMood: moodForNext, useGlobalTaste: seed == nil, seedSong: seed)
-        return picks.shuffled().first ?? playableSongs().first
+        let picks = recommendedSongs(limit: 12, forMood: moodForNext, useGlobalTaste: seed == nil, seedSong: seed)
+        // Smart non-repeating shuffle bag: prefer picks not in recentSongBag
+        let fresh = picks.filter { !recentSongBag.contains($0.video_id) }
+        let chosen = (fresh.isEmpty ? picks : fresh).prefix(5).shuffled().first ?? playableSongs().first
+        if let c = chosen {
+            recentSongBag.removeAll { $0 == c.video_id }
+            recentSongBag.append(c.video_id)
+            if recentSongBag.count > 24 { recentSongBag.removeFirst() }
+        }
+        return chosen
     }
 
     func activeLyricText() -> String? {

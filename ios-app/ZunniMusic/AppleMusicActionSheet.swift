@@ -112,7 +112,17 @@ final class AppleMusicActionSheetViewController: UIViewController {
         ))
         cardStack.addArrangedSubview(makeDivider(palette: p))
 
-        // 3. Split Love | Dislike row
+        if svc.findArtist(named: song.displayArtist) != nil {
+            cardStack.addArrangedSubview(makeActionRow(
+                title: "Xem nghệ sĩ",
+                icon: TabIcons.artist(),
+                palette: p,
+                action: #selector(onOpenArtist)
+            ))
+            cardStack.addArrangedSubview(makeDivider(palette: p))
+        }
+
+        // 3. Split Favorite | Hide row (concise Spotify-style labels)
         cardStack.addArrangedSubview(buildLoveDislikeRow(palette: p))
 
         // 4. Detached Cancel button
@@ -285,9 +295,9 @@ final class AppleMusicActionSheetViewController: UIViewController {
         loveBtn.addTarget(self, action: #selector(onLove), for: .touchUpInside)
 
         let disBtn = UIButton(type: .system)
-        disBtn.setTitle(isDis ? "⊘  Đã bỏ qua" : "⊘  Không thích", for: .normal)
+        disBtn.setTitle(isDis ? "⊘  Đã ẩn" : "⊘  Không phát bài này", for: .normal)
         disBtn.setTitleColor(p.accent, for: .normal)
-        disBtn.titleLabel?.font = UIFont.systemFont(ofSize: 17, weight: isDis ? .semibold : .regular)
+        disBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15.5, weight: isDis ? .semibold : .regular)
         disBtn.backgroundColor = isDis ? p.accent.withAlphaComponent(0.10) : .clear
         disBtn.addTarget(self, action: #selector(onDislike), for: .touchUpInside)
 
@@ -344,6 +354,22 @@ final class AppleMusicActionSheetViewController: UIViewController {
     @objc private func onAddQueue() {
         svc.addToQueue(song, playNext: false)
         closeSheet()
+    }
+
+    @objc private func onOpenArtist() {
+        let host = hostPresenter
+        let artName = song.displayArtist
+        closeSheet {
+            guard let host = host,
+                  let artist = MusicPlayerService.shared.findArtist(named: artName),
+                  let nav = host.navigationController ?? ((host as? MainTabBarController)?.selectedViewController as? UINavigationController) else { return }
+            let vc = MediaDetailViewController(kind: .artist, title: artist.name, subtitle: "\(artist.songs.count) bài hát", representativeId: artist.representativeId, songs: artist.songs)
+            vc.onOpenNowPlaying = {
+                (UIApplication.shared.keyWindow?.rootViewController as? MainTabBarController)?.presentNowPlaying()
+            }
+            nav.setNavigationBarHidden(false, animated: false)
+            nav.pushViewController(vc, animated: true)
+        }
     }
 
     @objc private func onLove() {

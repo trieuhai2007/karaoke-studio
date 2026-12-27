@@ -94,6 +94,11 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     private let svc = MusicPlayerService.shared
     private let theme = ThemeManager.shared
     private let tableView = UITableView(frame: .zero, style: .plain)
+    private let emptyBox = UIStackView()
+    private let emptyTitleLbl = UILabel()
+    private let emptySubLbl = UILabel()
+    private let requestBtn = UIButton(type: .system)
+    private var isSendingRequest = false
     private let romanBtn = UIButton(type: .system)
     private var displayLink: CADisplayLink?
     private var isVisible = false
@@ -127,6 +132,35 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
 
+        // Interactive empty state (matching Karaoke Web "Yêu cầu lời đồng bộ")
+        emptyBox.axis = .vertical
+        emptyBox.alignment = .center
+        emptyBox.spacing = 12
+        emptyBox.translatesAutoresizingMaskIntoConstraints = false
+        emptyBox.isHidden = true
+
+        emptyTitleLbl.text = "Chưa có lời đồng bộ"
+        emptyTitleLbl.font = UIFont.systemFont(ofSize: 20, weight: .bold)
+        emptyTitleLbl.textAlignment = .center
+
+        emptySubLbl.text = "Gửi yêu cầu để hệ thống tự căn lời từng chữ giống web Karaoke Studio."
+        emptySubLbl.font = UIFont.systemFont(ofSize: 14)
+        emptySubLbl.textAlignment = .center
+        emptySubLbl.numberOfLines = 0
+
+        requestBtn.setTitle("Yêu cầu lời đồng bộ", for: .normal)
+        requestBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        requestBtn.layer.cornerRadius = 21
+        requestBtn.contentEdgeInsets = UIEdgeInsets(top: 11, left: 22, bottom: 11, right: 22)
+        requestBtn.addTarget(self, action: #selector(onTapRequestLyrics), for: .touchUpInside)
+        requestBtn.enableSpringTap()
+
+        emptyBox.addArrangedSubview(emptyTitleLbl)
+        emptyBox.addArrangedSubview(emptySubLbl)
+        emptyBox.addArrangedSubview(requestBtn)
+        emptyBox.setCustomSpacing(18, after: emptySubLbl)
+        view.addSubview(emptyBox)
+
         // Small floating circular Romanization toggle button (BitChord style)
         romanBtn.setTitle("Aa", for: .normal)
         romanBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
@@ -146,7 +180,11 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
             romanBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
             romanBtn.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
             romanBtn.widthAnchor.constraint(equalToConstant: 36),
-            romanBtn.heightAnchor.constraint(equalToConstant: 36)
+            romanBtn.heightAnchor.constraint(equalToConstant: 36),
+
+            emptyBox.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -12),
+            emptyBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            emptyBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32)
         ])
 
         let nc = NotificationCenter.default
@@ -237,15 +275,63 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         if isVisible { onDisplayTick() }
     }
 
+    private func syncEmptyState() {
+        let p = activePalette
+        let isEmpty = svc.lyrics.isEmpty
+        emptyBox.isHidden = !isEmpty
+        tableView.isHidden = isEmpty
+        guard isEmpty else { return }
+        emptyTitleLbl.textColor = p.text
+        emptySubLbl.textColor = p.subText
+        guard let song = svc.currentSong, !song.video_id.hasPrefix("local:") else {
+            requestBtn.isHidden = true
+            return
+        }
+        requestBtn.isHidden = false
+        let alreadySent = svc.hasRequestedLyrics(song.video_id)
+        if isSendingRequest {
+            requestBtn.setTitle("Đang gửi yêu cầu...", for: .normal)
+            requestBtn.isEnabled = false
+            requestBtn.backgroundColor = UIColor(white: 1.0, alpha: 0.16)
+            requestBtn.setTitleColor(p.text, for: .normal)
+        } else if alreadySent {
+            requestBtn.setTitle("✓ Đã gửi yêu cầu lời", for: .normal)
+            requestBtn.isEnabled = false
+            requestBtn.backgroundColor = UIColor(red: 0.12, green: 0.72, blue: 0.36, alpha: 0.25)
+            requestBtn.setTitleColor(UIColor(red: 0.55, green: 0.96, blue: 0.70, alpha: 1.0), for: .normal)
+        } else {
+            requestBtn.setTitle("Yêu cầu lời đồng bộ", for: .normal)
+            requestBtn.isEnabled = true
+            requestBtn.backgroundColor = p.accent
+            requestBtn.setTitleColor(.white, for: .normal)
+        }
+    }
+
+    @objc private func onTapRequestLyrics() {
+        guard let song = svc.currentSong, !isSendingRequest, !svc.hasRequestedLyrics(song.video_id) else { return }
+        isSendingRequest = true
+        syncEmptyState()
+        svc.requestLyricsAlignment(for: song) { [weak self] ok, msg in
+            guard let self = self else { return }
+            self.isSendingRequest = false
+            self.syncEmptyState()
+            let a = UIAlertController(title: ok ? "Đã gửi yêu cầu" : "Không gửi được", message: msg, preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "OK", style: .default))
+            self.present(a, animated: true)
+        }
+    }
+
     @objc private func applyTheme() {
         view.backgroundColor = embeddedMode ? .clear : activePalette.bg
         syncRomanBtn()
+        syncEmptyState()
         tableView.reloadData()
     }
 
     @objc private func reloadSong() {
         lastLineCount = svc.lyrics.count
         syncRomanBtn()
+        syncEmptyState()
         tableView.reloadData()
         updateDisplayLinkState()
         scrollToActive(animated: false)
@@ -270,6 +356,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
             }, completion: nil)
         }
         syncRomanBtn()
+        syncEmptyState()
         updateDisplayLinkState()
         scrollToActive(animated: true)
     }
@@ -282,7 +369,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return max(1, svc.lyrics.count)
+        return svc.lyrics.count
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
