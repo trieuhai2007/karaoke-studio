@@ -35,7 +35,12 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         NotificationCenter.default.addObserver(self, selector: #selector(reloadTable), name: .zmLibraryUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(reloadTable), name: .zmPlaybackStateChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(reloadTable), name: .zmServerStatusChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onCacheChanged), name: .zmCacheUpdated, object: nil)
         applyTheme()
+    }
+
+    @objc private func onCacheChanged() {
+        refreshStats()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -61,6 +66,11 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         view.backgroundColor = p.bg
         tableView.backgroundColor = p.bg
         tableView.separatorColor = p.border
+        navigationController?.navigationBar.barStyle = p.isDark ? .black : .default
+        navigationController?.navigationBar.isTranslucent = false
+        navigationController?.navigationBar.barTintColor = p.tabBg
+        navigationController?.navigationBar.tintColor = p.accent
+        navigationController?.navigationBar.titleTextAttributes = [.foregroundColor: p.text]
         setNeedsStatusBarAppearanceUpdate()
         tableView.reloadData()
     }
@@ -81,6 +91,13 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         case 1: return "PHÁT NHẠC"
         case 2: return "BỘ NHỚ ĐỆM OFFLINE (MP3)"
         default: return "THƯ VIỆN & ỨNG DỤNG"
+        }
+    }
+
+    func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
+        if let hf = view as? UITableViewHeaderFooterView {
+            hf.textLabel?.textColor = theme.palette.subText
+            hf.contentView.backgroundColor = theme.palette.bg
         }
     }
 
@@ -105,7 +122,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         switch indexPath.section {
         case 0:
             if indexPath.row == 0 {
-                cell.textLabel?.text = "Giao diện tối (Dark Mode)"
+                cell.textLabel?.text = "Giao diện tối (tab duyệt)"
                 let sw = UISwitch()
                 sw.isOn = theme.isDarkMode
                 sw.onTintColor = p.accent
@@ -173,7 +190,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.4.0"
+                cell.detailTextLabel?.text = "v0.4.3"
                 cell.selectionStyle = .none
             }
         }

@@ -20,6 +20,7 @@ extension Notification.Name {
     static let zmServerStatusChanged = Notification.Name("zmServerStatusChanged")
     static let zmQueueChanged = Notification.Name("zmQueueChanged")
     static let zmPlaylistsChanged = Notification.Name("zmPlaylistsChanged")
+    static let zmBufferingChanged = Notification.Name("zmBufferingChanged")
 }
 
 final class MusicPlayerService: NSObject {
@@ -44,6 +45,11 @@ final class MusicPlayerService: NSObject {
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
     private var itemStatusObs: NSKeyValueObservation?
+    private var timeControlObs: NSKeyValueObservation?
+    private var wasPlayingBeforeInterrupt = false
+    private var pendingResumeSeek: Double = 0
+    private var lastSavedPosAt: Date = .distantPast
+    private var isRestoredPlaceholder = false
     private var currentTask: URLSessionDataTask?
     private var detailRequestToken = UUID()
     private var artworkTask: URLSessionDataTask?
@@ -61,6 +67,7 @@ final class MusicPlayerService: NSObject {
     private(set) var lyrics: [LyricLine] = []
     private(set) var activeLyricIndex: Int = -1
     private(set) var isPlaying: Bool = false
+    private(set) var isBuffering: Bool = false
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
     private(set) var statusMessage: String = ""
@@ -144,9 +151,101 @@ final class MusicPlayerService: NSObject {
         crossfadeSeconds = UserDefaults.standard.object(forKey: "zm_crossfade_sec") == nil ? 3 : UserDefaults.standard.integer(forKey: "zm_crossfade_sec")
         super.init()
 
+        artworkCache.countLimit = 180
+        artworkCache.totalCostLimit = 24 * 1024 * 1024
         loadPersistedCatalog()
+        restoreLastPlayedSong()
         configureAudioSession()
+        configureAudioSessionObservers()
         configureRemoteCommands()
+    }
+
+    private func configureAudioSessionObservers() {
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handleAudioInterruption(_:)), name: AVAudioSession.interruptionNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleAudioRouteChange(_:)), name: AVAudioSession.routeChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(saveLastPlayedPositionNow), name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    @objc private func handleAudioInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        DispatchQueue.main.async {
+            if type == .began {
+                self.wasPlayingBeforeInterrupt = self.isPlaying
+                if self.isPlaying { self.pause() }
+            } else if type == .ended {
+                let optRaw = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+                let opts = AVAudioSession.InterruptionOptions(rawValue: optRaw)
+                if self.wasPlayingBeforeInterrupt && opts.contains(.shouldResume) {
+                    self.resume()
+                }
+                self.wasPlayingBeforeInterrupt = false
+            }
+        }
+    }
+
+    @objc private func handleAudioRouteChange(_ note: Notification) {
+        guard let info = note.userInfo,
+              let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+        if reason == .oldDeviceUnavailable {
+            // Auto-pause on headphone unplug / Bluetooth disconnect (no speaker blast!)
+            DispatchQueue.main.async {
+                if self.isPlaying { self.pause() }
+            }
+        }
+    }
+
+    private func persistLastPlayedMeta(song: SongDetail) {
+        guard !song.video_id.hasPrefix("local:") else { return }
+        let ud = UserDefaults.standard
+        ud.set(song.video_id, forKey: "zm_last_song_id")
+        ud.set(song.displayTitle, forKey: "zm_last_song_title")
+        ud.set(song.displayArtist, forKey: "zm_last_song_artist")
+        ud.set(song.displayAlbum, forKey: "zm_last_song_album")
+        ud.set(duration, forKey: "zm_last_song_duration")
+        ud.set(currentTime, forKey: "zm_last_position")
+    }
+
+    @objc private func saveLastPlayedPositionNow() {
+        guard let song = currentSong, !song.video_id.hasPrefix("local:") else { return }
+        UserDefaults.standard.set(currentTime, forKey: "zm_last_position")
+        UserDefaults.standard.set(duration, forKey: "zm_last_song_duration")
+    }
+
+    private func restoreLastPlayedSong() {
+        let ud = UserDefaults.standard
+        guard let vid = ud.string(forKey: "zm_last_song_id"), !vid.isEmpty else { return }
+        let t = ud.string(forKey: "zm_last_song_title") ?? vid
+        let a = ud.string(forKey: "zm_last_song_artist") ?? "Unknown Artist"
+        let alb = ud.string(forKey: "zm_last_song_album") ?? ""
+        let dur = ud.double(forKey: "zm_last_song_duration")
+        let pos = ud.double(forKey: "zm_last_position")
+
+        currentSong = SongDetail(
+            video_id: vid,
+            title: t,
+            artist: a,
+            album: alb,
+            duration: dur > 0 ? dur : nil,
+            offset_ms: 0,
+            thumbnail: nil,
+            music_url: nil,
+            music_mp3_url: nil,
+            original_url: nil,
+            ttml: nil,
+            lrc: nil,
+            category: nil
+        )
+        duration = dur
+        currentTime = max(0, dur > 0 ? min(dur - 2, pos) : pos)
+        pendingResumeSeek = currentTime
+        isRestoredPlaceholder = true
+        if let song = currentSong {
+            loadArtwork(for: song)
+        }
     }
 
     private func loadPersistedCatalog() {
@@ -505,6 +604,160 @@ final class MusicPlayerService: NSObject {
         return Array(allAlbums().prefix(limit))
     }
 
+    /// True "Recently Added" albums sorted by newest updated_at timestamp.
+    func recentlyAddedAlbums(limit: Int = 12) -> [(name: String, artist: String, representativeId: String, songs: [SongSummary])] {
+        var groups: [String: (songs: [SongSummary], maxUpdated: Double)] = [:]
+        for s in library where isAvailable(s.video_id) {
+            let alb = s.displayAlbum
+            guard !alb.isEmpty else { continue }
+            let ts = s.updated_at ?? 0
+            if var existing = groups[alb] {
+                existing.songs.append(s)
+                if ts > existing.maxUpdated { existing.maxUpdated = ts }
+                groups[alb] = existing
+            } else {
+                groups[alb] = (songs: [s], maxUpdated: ts)
+            }
+        }
+        return groups.map { (name, val) in
+            let rep = val.songs[0]
+            return (name: name, artist: rep.displayArtist, representativeId: rep.video_id, songs: val.songs, maxUpdated: val.maxUpdated)
+        }.sorted {
+            if $0.maxUpdated != $1.maxUpdated { return $0.maxUpdated > $1.maxUpdated }
+            return $0.songs.count > $1.songs.count
+        }.prefix(limit).map { (name: $0.name, artist: $0.artist, representativeId: $0.representativeId, songs: $0.songs) }
+    }
+
+    func downloadSongOffline(_ song: SongSummary, completion: ((Bool) -> Void)? = nil) {
+        if CacheManager.shared.isCached(videoId: song.video_id) {
+            completion?(true)
+            return
+        }
+        fetchSongDetail(videoId: song.video_id, token: nil, retriesLeft: 1) { result in
+            switch result {
+            case .failure:
+                completion?(false)
+            case .success(let (_, url, isLocal)):
+                if isLocal {
+                    completion?(true)
+                } else {
+                    CacheManager.shared.downloadNow(videoId: song.video_id, remoteURL: url, bypassLimit: true, completion: completion)
+                }
+            }
+        }
+    }
+
+    func downloadSongsOffline(_ songs: [SongSummary], progress: ((Int, Int) -> Void)? = nil, completion: ((Int, Int) -> Void)? = nil) {
+        let targets = songs.filter { !CacheManager.shared.isCached(videoId: $0.video_id) }
+        guard !targets.isEmpty else {
+            completion?(0, 0)
+            return
+        }
+        var ok = 0
+        var idx = 0
+        func next() {
+            if idx >= targets.count {
+                DispatchQueue.main.async { completion?(ok, targets.count) }
+                return
+            }
+            let s = targets[idx]
+            idx += 1
+            DispatchQueue.main.async { progress?(idx, targets.count) }
+            downloadSongOffline(s) { success in
+                if success { ok += 1 }
+                next()
+            }
+        }
+        next()
+    }
+
+    func playLocalTrack(_ track: LocalTrack) {
+        cancelCrossfade()
+        currentTask?.cancel()
+        detailRequestToken = UUID()
+        isRestoredPlaceholder = false
+        pendingResumeSeek = 0
+        crossfadeStartedForId = nil
+
+        let detail = SongDetail(
+            video_id: "local:\(track.persistentId)",
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            duration: track.duration,
+            offset_ms: 0,
+            thumbnail: nil,
+            music_url: nil,
+            music_mp3_url: nil,
+            original_url: nil,
+            ttml: nil,
+            lrc: nil,
+            category: nil
+        )
+        currentSong = detail
+        currentArtwork = track.artwork
+        lyrics = []
+        activeLyricIndex = -1
+        currentTime = 0
+        duration = track.duration
+        setStatus("Đang phát nhạc trên thiết bị")
+        setupMainPlayer(with: track.assetURL)
+        NotificationCenter.default.post(name: .zmSongChanged, object: nil)
+        NotificationCenter.default.post(name: .zmArtworkUpdated, object: nil)
+        NotificationCenter.default.post(name: .zmLyricChanged, object: nil)
+        pushNowPlayingInfo()
+    }
+
+    func allArtists() -> [(name: String, representativeId: String, songs: [SongSummary])] {
+        var groups: [String: [SongSummary]] = [:]
+        var displayName: [String: String] = [:]
+        for s in library where isAvailable(s.video_id) {
+            let raw = s.displayArtist
+            let primary = raw.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? raw
+            let clean = primary.isEmpty ? raw : primary
+            let key = clean.lowercased()
+            if displayName[key] == nil { displayName[key] = clean }
+            groups[key, default: []].append(s)
+        }
+        return groups.map { (key, items) in
+            let rep = items[0]
+            return (name: displayName[key] ?? rep.displayArtist, representativeId: rep.video_id, songs: items)
+        }.sorted {
+            if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
+            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    func topArtists(limit: Int = 14) -> [(name: String, representativeId: String, songs: [SongSummary])] {
+        return Array(allArtists().prefix(limit))
+    }
+
+    func favoriteSongs() -> [SongSummary] {
+        return library.filter { favIds.contains($0.video_id) && isAvailable($0.video_id) }
+    }
+
+    func playableSongs() -> [SongSummary] {
+        return availableIds.isEmpty ? library : library.filter { availableIds.contains($0.video_id) }
+    }
+
+    func cachedSongs() -> [SongSummary] {
+        let cache = CacheManager.shared
+        return library.filter { cache.isCached(videoId: $0.video_id) }
+    }
+
+    func cachedThumbnail(videoId: String) -> UIImage? {
+        return artworkCache.object(forKey: videoId as NSString)
+    }
+
+    static func formatTotalDuration(_ songs: [SongSummary]) -> String {
+        let totalSec = songs.reduce(0.0) { $0 + ($1.duration ?? 0) }
+        let mins = max(1, Int(round(totalSec / 60.0)))
+        if mins >= 60 {
+            return "\(mins / 60) giờ \(mins % 60) phút"
+        }
+        return "\(mins) phút"
+    }
+
     // MARK: - Playback & Crossfade
 
     func preciseCurrentTimeMs() -> Double {
@@ -530,6 +783,10 @@ final class MusicPlayerService: NSObject {
     func loadAndPlay(videoId: String, pushHistory: Bool = true) {
         cancelCrossfade()
         currentTask?.cancel()
+        if pushHistory {
+            pendingResumeSeek = 0
+        }
+        isRestoredPlaceholder = false
         let token = UUID()
         detailRequestToken = token
         crossfadeStartedForId = nil
@@ -660,13 +917,15 @@ final class MusicPlayerService: NSObject {
         UserDefaults.standard.set(recentIds, forKey: "zm_recent_ids")
 
         currentSong = detail
+        isRestoredPlaceholder = false
         currentArtwork = nil
         lyrics = LyricsParser.parse(ttml: detail.ttml, lrc: detail.lrc)
         activeLyricIndex = -1
-        currentTime = 0
+        currentTime = pendingResumeSeek
         duration = detail.duration ?? 0
         crossfadeStartedForId = nil
         setStatus(isLocalCache ? "Đang phát từ bộ nhớ máy (0 KB 4G)" : "")
+        persistLastPlayedMeta(song: detail)
 
         if !isLocalCache {
             CacheManager.shared.cacheInBackground(videoId: detail.video_id, remoteURL: streamURL)
@@ -676,6 +935,13 @@ final class MusicPlayerService: NSObject {
             startCrossfadeHandoff(to: streamURL)
         } else {
             setupMainPlayer(with: streamURL)
+            if pendingResumeSeek > 2 {
+                let targetSeek = pendingResumeSeek
+                pendingResumeSeek = 0
+                seek(to: targetSeek)
+            } else {
+                pendingResumeSeek = 0
+            }
         }
         loadArtwork(for: detail)
         NotificationCenter.default.post(name: .zmSongChanged, object: nil)
@@ -686,6 +952,9 @@ final class MusicPlayerService: NSObject {
     private func detachPlayerObservers() {
         itemStatusObs?.invalidate()
         itemStatusObs = nil
+        timeControlObs?.invalidate()
+        timeControlObs = nil
+        setBuffering(false)
         if let obs = timeObserver {
             player?.removeTimeObserver(obs)
             timeObserver = nil
@@ -700,7 +969,20 @@ final class MusicPlayerService: NSObject {
         }
     }
 
+    private func setBuffering(_ buffering: Bool) {
+        if isBuffering != buffering {
+            isBuffering = buffering
+            NotificationCenter.default.post(name: .zmBufferingChanged, object: nil)
+        }
+    }
+
     private func attachObservers(to target: AVPlayer, item: AVPlayerItem) {
+        timeControlObs = target.observe(\.timeControlStatus, options: [.new]) { [weak self] pl, _ in
+            DispatchQueue.main.async {
+                self?.setBuffering(pl.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+            }
+        }
+
         itemStatusObs = item.observe(\.status, options: [.new]) { [weak self] itm, _ in
             if itm.status == .failed {
                 DispatchQueue.main.async {
@@ -741,6 +1023,10 @@ final class MusicPlayerService: NSObject {
             }
             self.updateActiveLyric()
             self.maybeStartAutoCrossfade()
+            if Date().timeIntervalSince(self.lastSavedPosAt) > 5.0 {
+                self.lastSavedPosAt = Date()
+                self.saveLastPlayedPositionNow()
+            }
             NotificationCenter.default.post(name: .zmProgressUpdated, object: nil)
         }
     }
@@ -885,6 +1171,12 @@ final class MusicPlayerService: NSObject {
     }
 
     func resume() {
+        if isRestoredPlaceholder, let song = currentSong, !song.video_id.hasPrefix("local:") {
+            isRestoredPlaceholder = false
+            pendingResumeSeek = currentTime
+            loadAndPlay(videoId: song.video_id, pushHistory: false)
+            return
+        }
         configureAudioSession()
         player?.play()
         isPlaying = true
@@ -896,6 +1188,7 @@ final class MusicPlayerService: NSObject {
         cancelCrossfade()
         player?.pause()
         isPlaying = false
+        saveLastPlayedPositionNow()
         NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
         pushNowPlayingInfo()
     }

@@ -1,58 +1,62 @@
 import UIKit
 
-final class NowPlayingViewController: UIViewController {
+final class NowPlayingViewController: UIViewController, UIGestureRecognizerDelegate {
     private let svc = MusicPlayerService.shared
     private let theme = ThemeManager.shared
 
-    // Full-bleed artwork backdrop (BitChord-style upper fill + smooth fade gradient)
+    // 0 = Player (full-bleed), 1 = Lyrics (full-screen), 2 = Queue ∞ (full-screen)
+    private var mode: Int = 0
+
+    // Ambient full-screen backdrop + seamless masked artwork (zero horizontal cut seam!)
+    private let bgGrad = CAGradientLayer()
     private let artworkView = UIImageView()
-    private let fadeGrad = CAGradientLayer()
+    private let artAlphaMask = CAGradientLayer()
     private let topScrim = CAGradientLayer()
 
-    // Top overlay bar
-    private let dismissBtn = UIButton(type: .system)
-    private let sleepBtn = UIButton(type: .system)
-    private let sleepBadge = UILabel()
-    private let lockLyricBtn = UIButton(type: .system)
-    private let moreBtn = UIButton(type: .system)
+    // Tiny grabber pill at very top (BitChord style)
+    private let grabberBtn = UIButton(type: .custom)
+    private let grabberPill = UIView()
 
-    // Metadata + preview lyric + controls
-    private let bottomArea = UIView()
+    // Mode 1 & 2 compact mini-header (thumb + title/artist + heart + more)
+    private let miniHeader = UIView()
+    private let miniThumb = UIImageView()
+    private let miniTitle = UILabel()
+    private let miniSub = UILabel()
+    private let miniFavBtn = UIButton(type: .system)
+    private let miniMoreBtn = UIButton(type: .system)
+
+    // Mode 1 & 2 middle area (full-height borderless Lyrics or Queue — NO popup box!)
+    private let panelHost = UIView()
+    private let lyricsVC = LyricsViewController()
+    private let queueVC = QueueViewController()
+
+    // Mode 0 metadata + inline lyric teaser
+    private let playerMetaBlock = UIStackView()
     private let titleLabel = UILabel()
     private let artistAlbumLabel = UILabel()
-    private let favButton = UIButton(type: .system)
-
-    private let lyricCard = UIView()
+    private let favBtn = UIButton(type: .system)
+    private let moreBtn = UIButton(type: .system)
+    private let sleepStatusLbl = UILabel()
+    private let teaserRow = UIView()
     private let curLyricLabel = WordSweepLabel()
-    private let romanPreviewLabel = UILabel()
+    private let romanTeaserLbl = UILabel()
 
+    // Shared bottom controls pinned cleanly to the bottom (BitChord style!)
+    private let bottomControls = UIStackView()
     private let seekSlider = UISlider()
     private let curTimeLabel = UILabel()
-    private let durTimeLabel = UILabel()
-
-    private let shuffleBtn = UIButton(type: .system)
+    private let remTimeLabel = UILabel()
     private let prevBtn = UIButton(type: .system)
     private let playBtn = UIButton(type: .system)
     private let nextBtn = UIButton(type: .system)
-    private let repeatBtn = UIButton(type: .system)
-
     private let statusLabel = UILabel()
+    private let lyricsIconBtn = UIButton(type: .system)
+    private let queueIconBtn = UIButton(type: .system)
 
-    // Bottom pill switcher (Lyrics / Queue ∞)
-    private let lyricsPill = UIButton(type: .system)
-    private let queuePill = UIButton(type: .system)
-
-    // In-screen overlay sheet for Word-Level Lyrics & Queue ∞
-    private let overlayContainer = UIView()
-    private let overlayCloseBtn = UIButton(type: .system)
-    private let lyricsVC = LyricsViewController()
-    private let queueVC = QueueViewController()
-    private var activeOverlay: Int = 0 // 0=none, 1=lyrics, 2=queue
-
+    private var artHeightConstraint: NSLayoutConstraint?
     private var lyricDisplayLink: CADisplayLink?
     private var isVisible = false
     private var isDraggingSlider = false
-    private var artHeightConstraint: NSLayoutConstraint?
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return .lightContent
@@ -65,20 +69,24 @@ final class NowPlayingViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        setupFullBleedBackdrop()
-        setupControls()
-        setupOverlay()
+        setupBackdrop()
+        setupTopGrabber()
+        setupMiniHeader()
+        setupPanelHost()
+        setupBottomArea()
         observePlayer()
         applyTheme()
         syncAllUI()
+        applyMode(0, animated: false)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let artH = view.bounds.height * 0.62
+        bgGrad.frame = view.bounds
+        let artH = view.bounds.height * 0.64
         artHeightConstraint?.constant = artH
-        fadeGrad.frame = view.bounds
-        topScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 110)
+        artAlphaMask.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: artH)
+        topScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 90)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -93,11 +101,16 @@ final class NowPlayingViewController: UIViewController {
         stopLyricDisplayLink()
     }
 
-    private func setupFullBleedBackdrop() {
+    // MARK: - Backdrop (seamless alpha-masked artwork over rich ambient gradient)
+
+    private func setupBackdrop() {
+        bgGrad.locations = [0.0, 0.45, 1.0]
+        view.layer.insertSublayer(bgGrad, at: 0)
+
         artworkView.translatesAutoresizingMaskIntoConstraints = false
         artworkView.contentMode = .scaleAspectFill
         artworkView.clipsToBounds = true
-        artworkView.backgroundColor = UIColor(red: 0.12, green: 0.12, blue: 0.16, alpha: 1.0)
+        artworkView.backgroundColor = .clear
         view.addSubview(artworkView)
 
         let hCons = artworkView.heightAnchor.constraint(equalToConstant: 420)
@@ -109,272 +122,385 @@ final class NowPlayingViewController: UIViewController {
             hCons
         ])
 
-        fadeGrad.locations = [0.0, 0.34, 0.56, 0.72, 1.0]
-        view.layer.addSublayer(fadeGrad)
+        // Mask the artwork image alpha directly from 1.0 -> 0.0 so NO hard horizontal seam can ever appear!
+        artAlphaMask.colors = [
+            UIColor(white: 1.0, alpha: 1.0).cgColor,
+            UIColor(white: 1.0, alpha: 0.96).cgColor,
+            UIColor(white: 1.0, alpha: 0.55).cgColor,
+            UIColor(white: 1.0, alpha: 0.14).cgColor,
+            UIColor(white: 1.0, alpha: 0.0).cgColor
+        ]
+        artAlphaMask.locations = [0.0, 0.48, 0.72, 0.89, 1.0]
+        artworkView.layer.mask = artAlphaMask
 
         topScrim.colors = [
-            UIColor(white: 0.0, alpha: 0.45).cgColor,
+            UIColor(white: 0.0, alpha: 0.36).cgColor,
             UIColor(white: 0.0, alpha: 0.0).cgColor
         ]
         topScrim.locations = [0.0, 1.0]
         view.layer.addSublayer(topScrim)
     }
 
-    private func updateBackdropGradient() {
-        let p = theme.palette
-        let base = svc.currentArtwork?.tintedBackdropColor(dark: p.isDark) ?? (p.isDark ? p.gradMid : p.bg)
-        fadeGrad.colors = [
-            base.withAlphaComponent(0.0).cgColor,
-            base.withAlphaComponent(0.18).cgColor,
-            base.withAlphaComponent(0.84).cgColor,
-            base.withAlphaComponent(0.98).cgColor,
-            (p.isDark ? UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1.0) : p.bg).cgColor
-        ]
+    private func updateAmbientGradient() {
+        let p = theme.nowPlayingPalette
+        let top = svc.currentArtwork?.tintedBackdropColor(dark: true) ?? UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 1.0)
+        let mid = top
+        let bot = UIColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 1.0)
+        bgGrad.colors = [top.cgColor, mid.cgColor, bot.cgColor]
+        _ = p
     }
 
-    private func setupControls() {
-        // Top overlay bar
-        dismissBtn.setImage(TabIcons.chevronDown(), for: .normal)
-        dismissBtn.tintColor = .white
-        dismissBtn.backgroundColor = UIColor(white: 0.0, alpha: 0.32)
-        dismissBtn.layer.cornerRadius = 18
-        dismissBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        dismissBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        dismissBtn.addTarget(self, action: #selector(onDismiss), for: .touchUpInside)
-        dismissBtn.enableSpringTap()
+    // MARK: - Top Grabber
 
-        sleepBadge.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
-        sleepBadge.textColor = UIColor(red: 1.0, green: 0.86, blue: 0.45, alpha: 1.0)
-        sleepBadge.isHidden = true
+    private func setupTopGrabber() {
+        grabberBtn.translatesAutoresizingMaskIntoConstraints = false
+        grabberBtn.addTarget(self, action: #selector(onDismiss), for: .touchUpInside)
+        view.addSubview(grabberBtn)
 
-        sleepBtn.setImage(TabIcons.moon(), for: .normal)
-        sleepBtn.tintColor = .white
-        sleepBtn.backgroundColor = UIColor(white: 0.0, alpha: 0.32)
-        sleepBtn.layer.cornerRadius = 17
-        sleepBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        sleepBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        sleepBtn.addTarget(self, action: #selector(onSleepTimer), for: .touchUpInside)
-        sleepBtn.enableSpringTap()
+        grabberPill.translatesAutoresizingMaskIntoConstraints = false
+        grabberPill.layer.cornerRadius = 2.5
+        grabberPill.isUserInteractionEnabled = false
+        grabberBtn.addSubview(grabberPill)
 
-        lockLyricBtn.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
-        lockLyricBtn.layer.cornerRadius = 15
-        lockLyricBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
-        lockLyricBtn.addTarget(self, action: #selector(onToggleLockLyrics), for: .touchUpInside)
-        lockLyricBtn.enableSpringTap()
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            grabberBtn.topAnchor.constraint(equalTo: guide.topAnchor, constant: 2),
+            grabberBtn.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            grabberBtn.widthAnchor.constraint(equalToConstant: 90),
+            grabberBtn.heightAnchor.constraint(equalToConstant: 24),
+
+            grabberPill.centerXAnchor.constraint(equalTo: grabberBtn.centerXAnchor),
+            grabberPill.centerYAnchor.constraint(equalTo: grabberBtn.centerYAnchor),
+            grabberPill.widthAnchor.constraint(equalToConstant: 38),
+            grabberPill.heightAnchor.constraint(equalToConstant: 5)
+        ])
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+        let vel = pan.velocity(in: view)
+        // Only start vertical downward drag
+        guard vel.y > 0 && abs(vel.y) > abs(vel.x) * 1.15 else { return false }
+        // In Lyrics / Queue modes, only allow pan-to-dismiss from upper header/grabber (don't fight table scroll)
+        if mode != 0 {
+            let loc = pan.location(in: view)
+            return loc.y < panelHost.frame.minY + 12
+        }
+        return true
+    }
+
+    @objc private func handleDismissPan(_ pan: UIPanGestureRecognizer) {
+        let dy = max(0, pan.translation(in: view).y)
+        let vy = pan.velocity(in: view).y
+        switch pan.state {
+        case .changed:
+            view.transform = CGAffineTransform(translationX: 0, y: dy)
+            view.layer.cornerRadius = min(14, dy / 10.0)
+            view.clipsToBounds = true
+        case .ended, .cancelled:
+            if dy > 130 || vy > 650 {
+                dismiss(animated: true)
+            } else {
+                UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.4, options: [.allowUserInteraction], animations: {
+                    self.view.transform = .identity
+                    self.view.layer.cornerRadius = 0
+                }, completion: nil)
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - Compact Mini Header (shown in Lyrics & Queue modes)
+
+    private func setupMiniHeader() {
+        miniHeader.translatesAutoresizingMaskIntoConstraints = false
+        miniHeader.isHidden = true
+        view.addSubview(miniHeader)
+
+        miniThumb.layer.cornerRadius = 7
+        miniThumb.clipsToBounds = true
+        miniThumb.contentMode = .scaleAspectFill
+        miniThumb.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        miniThumb.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        miniThumb.isUserInteractionEnabled = true
+        miniThumb.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onReturnToPlayer)))
+
+        miniTitle.font = UIFont.systemFont(ofSize: 15.5, weight: .bold)
+        miniTitle.numberOfLines = 1
+        miniSub.font = UIFont.systemFont(ofSize: 12.5)
+        miniSub.numberOfLines = 1
+        let textCol = UIStackView(arrangedSubviews: [miniTitle, miniSub])
+        textCol.axis = .vertical
+        textCol.spacing = 1
+        textCol.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onReturnToPlayer)))
+
+        miniFavBtn.setImage(TabIcons.heartOutline(), for: .normal)
+        miniFavBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        miniFavBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        miniFavBtn.addTarget(self, action: #selector(onToggleFav), for: .touchUpInside)
+
+        miniMoreBtn.setImage(TabIcons.more(), for: .normal)
+        miniMoreBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        miniMoreBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        miniMoreBtn.addTarget(self, action: #selector(onMore), for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [miniThumb, textCol, miniFavBtn, miniMoreBtn])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        miniHeader.addSubview(row)
+
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            miniHeader.topAnchor.constraint(equalTo: guide.topAnchor, constant: 26),
+            miniHeader.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            miniHeader.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            miniHeader.heightAnchor.constraint(equalToConstant: 50),
+
+            row.topAnchor.constraint(equalTo: miniHeader.topAnchor),
+            row.bottomAnchor.constraint(equalTo: miniHeader.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: miniHeader.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: miniHeader.trailingAnchor)
+        ])
+    }
+
+    // MARK: - Full-Height Seamless Panel Host (Lyrics / Queue)
+
+    private func setupPanelHost() {
+        panelHost.translatesAutoresizingMaskIntoConstraints = false
+        panelHost.backgroundColor = .clear
+        panelHost.isHidden = true
+        view.addSubview(panelHost)
+
+        lyricsVC.embeddedMode = true
+        addChild(lyricsVC)
+        addChild(queueVC)
+        lyricsVC.view.translatesAutoresizingMaskIntoConstraints = false
+        queueVC.view.translatesAutoresizingMaskIntoConstraints = false
+        panelHost.addSubview(lyricsVC.view)
+        panelHost.addSubview(queueVC.view)
+        lyricsVC.didMove(toParent: self)
+        queueVC.didMove(toParent: self)
+
+        NSLayoutConstraint.activate([
+            lyricsVC.view.topAnchor.constraint(equalTo: panelHost.topAnchor),
+            lyricsVC.view.leadingAnchor.constraint(equalTo: panelHost.leadingAnchor),
+            lyricsVC.view.trailingAnchor.constraint(equalTo: panelHost.trailingAnchor),
+            lyricsVC.view.bottomAnchor.constraint(equalTo: panelHost.bottomAnchor),
+
+            queueVC.view.topAnchor.constraint(equalTo: panelHost.topAnchor),
+            queueVC.view.leadingAnchor.constraint(equalTo: panelHost.leadingAnchor),
+            queueVC.view.trailingAnchor.constraint(equalTo: panelHost.trailingAnchor),
+            queueVC.view.bottomAnchor.constraint(equalTo: panelHost.bottomAnchor)
+        ])
+    }
+
+    // MARK: - Bottom Controls (BitChord clean layout pinned to bottom)
+
+    private func setupBottomArea() {
+        // Mode 0 metadata + inline word-level teaser
+        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .bold)
+        titleLabel.numberOfLines = 1
+        artistAlbumLabel.font = UIFont.systemFont(ofSize: 15, weight: .regular)
+        artistAlbumLabel.numberOfLines = 1
+
+        sleepStatusLbl.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        sleepStatusLbl.isHidden = true
+
+        let metaText = UIStackView(arrangedSubviews: [titleLabel, artistAlbumLabel, sleepStatusLbl])
+        metaText.axis = .vertical
+        metaText.spacing = 2
+
+        favBtn.setImage(TabIcons.heartOutline(), for: .normal)
+        favBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        favBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        favBtn.addTarget(self, action: #selector(onToggleFav), for: .touchUpInside)
+        favBtn.enableSpringTap()
 
         moreBtn.setImage(TabIcons.more(), for: .normal)
-        moreBtn.tintColor = .white
-        moreBtn.backgroundColor = UIColor(white: 0.0, alpha: 0.32)
-        moreBtn.layer.cornerRadius = 17
-        moreBtn.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        moreBtn.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        moreBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        moreBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
         moreBtn.addTarget(self, action: #selector(onMore), for: .touchUpInside)
         moreBtn.enableSpringTap()
 
-        let topBar = UIStackView(arrangedSubviews: [dismissBtn, sleepBadge, UIView(), sleepBtn, lockLyricBtn, moreBtn])
-        topBar.axis = .horizontal
-        topBar.alignment = .center
-        topBar.spacing = 8
-        topBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(topBar)
-
-        // Bottom controls area
-        bottomArea.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(bottomArea)
-
-        titleLabel.font = UIFont.systemFont(ofSize: 23, weight: .bold)
-        titleLabel.numberOfLines = 1
-        artistAlbumLabel.font = UIFont.systemFont(ofSize: 14, weight: .medium)
-        artistAlbumLabel.numberOfLines = 1
-
-        let metaStack = UIStackView(arrangedSubviews: [titleLabel, artistAlbumLabel])
-        metaStack.axis = .vertical
-        metaStack.spacing = 3
-
-        favButton.setTitle("♡", for: .normal)
-        favButton.titleLabel?.font = UIFont.systemFont(ofSize: 26)
-        favButton.widthAnchor.constraint(equalToConstant: 42).isActive = true
-        favButton.addTarget(self, action: #selector(onToggleFav), for: .touchUpInside)
-        favButton.enableSpringTap()
-
-        let metaRow = UIStackView(arrangedSubviews: [metaStack, favButton])
+        let metaRow = UIStackView(arrangedSubviews: [metaText, favBtn, moreBtn])
         metaRow.axis = .horizontal
         metaRow.alignment = .center
-        metaRow.spacing = 8
+        metaRow.spacing = 4
 
-        // Word-level preview card (tap opens full Lyrics sheet)
-        lyricCard.layer.cornerRadius = 12
-        lyricCard.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onOpenLyricsOverlay)))
+        // Minimal inline lyric teaser (NO heavy rounded box!)
+        teaserRow.backgroundColor = .clear
+        teaserRow.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onToggleLyrics)))
 
-        curLyricLabel.font = UIFont.systemFont(ofSize: 15.5, weight: .bold)
-        curLyricLabel.textAlignment = .center
+        curLyricLabel.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        curLyricLabel.textAlignment = .left
         curLyricLabel.numberOfLines = 1
-        curLyricLabel.setPlainText("—", highlighted: false)
+        curLyricLabel.setPlainText("", highlighted: false)
 
-        romanPreviewLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
-        romanPreviewLabel.textAlignment = .center
-        romanPreviewLabel.numberOfLines = 1
-        romanPreviewLabel.isHidden = true
+        romanTeaserLbl.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        romanTeaserLbl.numberOfLines = 1
+        romanTeaserLbl.isHidden = true
 
-        let lyrStack = UIStackView(arrangedSubviews: [curLyricLabel, romanPreviewLabel])
-        lyrStack.axis = .vertical
-        lyrStack.spacing = 2
-        lyrStack.translatesAutoresizingMaskIntoConstraints = false
-        lyricCard.addSubview(lyrStack)
-
+        let teaserStack = UIStackView(arrangedSubviews: [curLyricLabel, romanTeaserLbl])
+        teaserStack.axis = .vertical
+        teaserStack.spacing = 1
+        teaserStack.translatesAutoresizingMaskIntoConstraints = false
+        teaserRow.addSubview(teaserStack)
         NSLayoutConstraint.activate([
-            lyrStack.topAnchor.constraint(equalTo: lyricCard.topAnchor, constant: 9),
-            lyrStack.bottomAnchor.constraint(equalTo: lyricCard.bottomAnchor, constant: -9),
-            lyrStack.leadingAnchor.constraint(equalTo: lyricCard.leadingAnchor, constant: 12),
-            lyrStack.trailingAnchor.constraint(equalTo: lyricCard.trailingAnchor, constant: -12)
+            teaserStack.topAnchor.constraint(equalTo: teaserRow.topAnchor, constant: 2),
+            teaserStack.bottomAnchor.constraint(equalTo: teaserRow.bottomAnchor, constant: -2),
+            teaserStack.leadingAnchor.constraint(equalTo: teaserRow.leadingAnchor),
+            teaserStack.trailingAnchor.constraint(equalTo: teaserRow.trailingAnchor)
         ])
 
+        playerMetaBlock.axis = .vertical
+        playerMetaBlock.spacing = 10
+        playerMetaBlock.addArrangedSubview(metaRow)
+        playerMetaBlock.addArrangedSubview(teaserRow)
+
+        // Sleek seek bar + elapsed / -remaining
         seekSlider.addTarget(self, action: #selector(onSeekDown), for: .touchDown)
         seekSlider.addTarget(self, action: #selector(onSeekChanged), for: .valueChanged)
         seekSlider.addTarget(self, action: #selector(onSeekUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        if let thumb = makeSmallSliderThumb(diameter: 12) {
+            seekSlider.setThumbImage(thumb, for: .normal)
+        }
 
         curTimeLabel.text = "0:00"
-        curTimeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-        durTimeLabel.text = "0:00"
-        durTimeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        curTimeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        remTimeLabel.text = "-0:00"
+        remTimeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
 
-        let timeRow = UIStackView(arrangedSubviews: [curTimeLabel, durTimeLabel])
+        let timeRow = UIStackView(arrangedSubviews: [curTimeLabel, remTimeLabel])
         timeRow.axis = .horizontal
         timeRow.distribution = .equalSpacing
 
-        shuffleBtn.setImage(PlayerIcons.shuffle(), for: .normal)
-        shuffleBtn.addTarget(self, action: #selector(onToggleShuffle), for: .touchUpInside)
-        shuffleBtn.enableSpringTap()
-
+        // Clean minimal transport buttons (BitChord style — NO big red circle!)
         prevBtn.setImage(PlayerIcons.prev(), for: .normal)
+        prevBtn.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        prevBtn.heightAnchor.constraint(equalToConstant: 56).isActive = true
         prevBtn.addTarget(self, action: #selector(onPrev), for: .touchUpInside)
         prevBtn.enableSpringTap()
 
-        playBtn.setImage(PlayerIcons.play(), for: .normal)
-        playBtn.tintColor = .white
-        playBtn.layer.cornerRadius = 32
-        playBtn.layer.shadowColor = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1.0).cgColor
-        playBtn.layer.shadowOpacity = 0.42
-        playBtn.layer.shadowOffset = CGSize(width: 0, height: 6)
-        playBtn.layer.shadowRadius = 12
+        playBtn.setImage(PlayerIcons.playLarge(), for: .normal)
         playBtn.widthAnchor.constraint(equalToConstant: 64).isActive = true
         playBtn.heightAnchor.constraint(equalToConstant: 64).isActive = true
         playBtn.addTarget(self, action: #selector(onPlayPause), for: .touchUpInside)
         playBtn.enableSpringTap()
 
         nextBtn.setImage(PlayerIcons.next(), for: .normal)
+        nextBtn.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        nextBtn.heightAnchor.constraint(equalToConstant: 56).isActive = true
         nextBtn.addTarget(self, action: #selector(onNext), for: .touchUpInside)
         nextBtn.enableSpringTap()
 
-        repeatBtn.setImage(PlayerIcons.repeatIcon(), for: .normal)
-        repeatBtn.addTarget(self, action: #selector(onCycleRepeat), for: .touchUpInside)
-        repeatBtn.enableSpringTap()
+        let transportRow = UIStackView(arrangedSubviews: [prevBtn, playBtn, nextBtn])
+        transportRow.axis = .horizontal
+        transportRow.alignment = .center
+        transportRow.distribution = .equalSpacing
+        transportRow.layoutMargins = UIEdgeInsets(top: 0, left: 26, bottom: 0, right: 26)
+        transportRow.isLayoutMarginsRelativeArrangement = true
 
-        let controlsRow = UIStackView(arrangedSubviews: [shuffleBtn, prevBtn, playBtn, nextBtn, repeatBtn])
-        controlsRow.axis = .horizontal
-        controlsRow.alignment = .center
-        controlsRow.distribution = .equalSpacing
-
-        statusLabel.font = UIFont.systemFont(ofSize: 11.5)
+        statusLabel.font = UIFont.systemFont(ofSize: 11)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 1
 
-        // Minimalist bottom pill actions: Lời hát | Hàng chờ ∞
-        stylePill(lyricsPill, title: "  Lời hát", image: TabIcons.lyrics(), action: #selector(onOpenLyricsOverlay))
-        stylePill(queuePill, title: "  Hàng chờ ∞", image: TabIcons.queue(), action: #selector(onOpenQueueOverlay))
+        // Compact icon-only bottom bar (Lyrics left, Queue ∞ right)
+        lyricsIconBtn.setImage(TabIcons.lyricsBubble(), for: .normal)
+        lyricsIconBtn.layer.cornerRadius = 10
+        lyricsIconBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        lyricsIconBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        lyricsIconBtn.addTarget(self, action: #selector(onToggleLyrics), for: .touchUpInside)
+        lyricsIconBtn.enableSpringTap()
 
-        let pillRow = UIStackView(arrangedSubviews: [lyricsPill, queuePill])
-        pillRow.axis = .horizontal
-        pillRow.spacing = 10
-        pillRow.distribution = .fillEqually
+        queueIconBtn.setImage(TabIcons.queueInfinity(), for: .normal)
+        queueIconBtn.layer.cornerRadius = 10
+        queueIconBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        queueIconBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        queueIconBtn.addTarget(self, action: #selector(onToggleQueue), for: .touchUpInside)
+        queueIconBtn.enableSpringTap()
 
-        let stack = UIStackView(arrangedSubviews: [metaRow, lyricCard, seekSlider, timeRow, controlsRow, statusLabel, pillRow])
-        stack.axis = .vertical
-        stack.spacing = 12
-        stack.setCustomSpacing(2, after: seekSlider)
-        stack.setCustomSpacing(6, after: statusLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        bottomArea.addSubview(stack)
+        let footerRow = UIStackView(arrangedSubviews: [lyricsIconBtn, UIView(), queueIconBtn])
+        footerRow.axis = .horizontal
+        footerRow.alignment = .center
 
-        let guide = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            topBar.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
-            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-
-            bottomArea.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            bottomArea.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            bottomArea.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -14),
-
-            stack.topAnchor.constraint(equalTo: bottomArea.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: bottomArea.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: bottomArea.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomArea.bottomAnchor)
-        ])
-
-        // Swipe down on artwork to dismiss smoothly
-        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(onDismiss))
-        swipe.direction = .down
-        view.addGestureRecognizer(swipe)
-    }
-
-    private func stylePill(_ btn: UIButton, title: String, image: UIImage, action: Selector) {
-        btn.setImage(image, for: .normal)
-        btn.setTitle(title, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-        btn.layer.cornerRadius = 18
-        btn.layer.borderWidth = 1
-        btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        btn.addTarget(self, action: action, for: .touchUpInside)
-        btn.enableSpringTap()
-    }
-
-    private func setupOverlay() {
-        overlayContainer.translatesAutoresizingMaskIntoConstraints = false
-        overlayContainer.layer.cornerRadius = 18
-        overlayContainer.clipsToBounds = true
-        overlayContainer.isHidden = true
-        view.addSubview(overlayContainer)
-
-        lyricsVC.embeddedMode = true
-        queueVC.embeddedMode = true
-        addChild(lyricsVC)
-        addChild(queueVC)
-        lyricsVC.view.translatesAutoresizingMaskIntoConstraints = false
-        queueVC.view.translatesAutoresizingMaskIntoConstraints = false
-        overlayContainer.addSubview(lyricsVC.view)
-        overlayContainer.addSubview(queueVC.view)
-        lyricsVC.didMove(toParent: self)
-        queueVC.didMove(toParent: self)
-
-        overlayCloseBtn.setImage(TabIcons.chevronDown(), for: .normal)
-        overlayCloseBtn.translatesAutoresizingMaskIntoConstraints = false
-        overlayCloseBtn.addTarget(self, action: #selector(onCloseOverlay), for: .touchUpInside)
-        overlayContainer.addSubview(overlayCloseBtn)
+        bottomControls.axis = .vertical
+        bottomControls.spacing = 10
+        bottomControls.setCustomSpacing(16, after: playerMetaBlock)
+        bottomControls.setCustomSpacing(2, after: seekSlider)
+        bottomControls.setCustomSpacing(10, after: timeRow)
+        bottomControls.setCustomSpacing(2, after: statusLabel)
+        bottomControls.addArrangedSubview(playerMetaBlock)
+        bottomControls.addArrangedSubview(seekSlider)
+        bottomControls.addArrangedSubview(timeRow)
+        bottomControls.addArrangedSubview(transportRow)
+        bottomControls.addArrangedSubview(statusLabel)
+        bottomControls.addArrangedSubview(footerRow)
+        bottomControls.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bottomControls)
 
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            overlayContainer.topAnchor.constraint(equalTo: guide.topAnchor, constant: 52),
-            overlayContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            overlayContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            overlayContainer.bottomAnchor.constraint(equalTo: bottomArea.topAnchor, constant: -12),
+            panelHost.topAnchor.constraint(equalTo: miniHeader.bottomAnchor, constant: 10),
+            panelHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            panelHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            panelHost.bottomAnchor.constraint(equalTo: bottomControls.topAnchor, constant: -10),
 
-            overlayCloseBtn.topAnchor.constraint(equalTo: overlayContainer.topAnchor, constant: 8),
-            overlayCloseBtn.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor, constant: -10),
-            overlayCloseBtn.widthAnchor.constraint(equalToConstant: 32),
-            overlayCloseBtn.heightAnchor.constraint(equalToConstant: 32),
-
-            lyricsVC.view.topAnchor.constraint(equalTo: overlayContainer.topAnchor, constant: 30),
-            lyricsVC.view.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor),
-            lyricsVC.view.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor),
-            lyricsVC.view.bottomAnchor.constraint(equalTo: overlayContainer.bottomAnchor),
-
-            queueVC.view.topAnchor.constraint(equalTo: overlayContainer.topAnchor, constant: 30),
-            queueVC.view.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor),
-            queueVC.view.trailingAnchor.constraint(equalTo: overlayContainer.trailingAnchor),
-            queueVC.view.bottomAnchor.constraint(equalTo: overlayContainer.bottomAnchor)
+            bottomControls.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 22),
+            bottomControls.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -22),
+            bottomControls.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -10)
         ])
     }
+
+    private func makeSmallSliderThumb(diameter: CGFloat) -> UIImage? {
+        let sz = CGSize(width: diameter, height: diameter)
+        UIGraphicsBeginImageContextWithOptions(sz, false, 0)
+        UIColor.white.setFill()
+        UIBezierPath(ovalIn: CGRect(origin: .zero, size: sz)).fill()
+        let img = UIGraphicsGetImageFromCurrentImageContext()
+        UIGraphicsEndImageContext()
+        return img
+    }
+
+    // MARK: - Mode Switching (seamless full-screen!)
+
+    private func applyMode(_ newMode: Int, animated: Bool) {
+        mode = newMode
+        let isPlayer = (mode == 0)
+        let isLyrics = (mode == 1)
+        let isQueue = (mode == 2)
+
+        lyricsVC.setActive(isLyrics)
+        let changes = {
+            self.artworkView.alpha = isPlayer ? 1.0 : 0.0
+            self.topScrim.opacity = isPlayer ? 1.0 : 0.0
+            self.playerMetaBlock.isHidden = !isPlayer
+            self.miniHeader.isHidden = isPlayer
+            self.panelHost.isHidden = isPlayer
+            self.lyricsVC.view.isHidden = !isLyrics
+            self.queueVC.view.isHidden = !isQueue
+            self.statusLabel.isHidden = !isPlayer || self.svc.statusMessage.isEmpty
+            self.syncBottomIcons()
+        }
+        if animated {
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction], animations: changes, completion: nil)
+        } else {
+            changes()
+        }
+        updateLyricDisplayLinkState()
+    }
+
+    @objc private func onReturnToPlayer() { applyMode(0, animated: true) }
+    @objc private func onToggleLyrics() { applyMode(mode == 1 ? 0 : 1, animated: true) }
+    @objc private func onToggleQueue() { applyMode(mode == 2 ? 0 : 2, animated: true) }
+
+    // MARK: - Player Observers
 
     private func observePlayer() {
         let nc = NotificationCenter.default
@@ -384,40 +510,52 @@ final class NowPlayingViewController: UIViewController {
         nc.addObserver(self, selector: #selector(syncLyrics), name: .zmLyricChanged, object: nil)
         nc.addObserver(self, selector: #selector(syncProgress), name: .zmProgressUpdated, object: nil)
         nc.addObserver(self, selector: #selector(syncStatus), name: .zmStatusMessage, object: nil)
+        nc.addObserver(self, selector: #selector(syncStatus), name: .zmBufferingChanged, object: nil)
         nc.addObserver(self, selector: #selector(syncFav), name: .zmLibraryUpdated, object: nil)
-        nc.addObserver(self, selector: #selector(syncQueueBadge), name: .zmQueueChanged, object: nil)
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
         nc.addObserver(self, selector: #selector(onAppDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(onAppDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     @objc private func applyTheme() {
-        let p = theme.palette
+        let p = theme.nowPlayingPalette
         view.backgroundColor = p.bg
+        grabberPill.backgroundColor = UIColor(white: 1.0, alpha: 0.42)
         titleLabel.textColor = p.text
         artistAlbumLabel.textColor = p.subText
-        lyricCard.backgroundColor = p.card
+        sleepStatusLbl.textColor = p.lyricHighlight
+        miniTitle.textColor = p.text
+        miniSub.textColor = p.subText
+        miniMoreBtn.tintColor = p.text
+        moreBtn.tintColor = p.text
         curLyricLabel.baseColor = p.subText
-        curLyricLabel.highlightColor = p.lyricHighlight
-        romanPreviewLabel.textColor = p.subText
-        seekSlider.minimumTrackTintColor = p.accent
-        seekSlider.maximumTrackTintColor = p.isDark ? UIColor(white: 1.0, alpha: 0.22) : UIColor(white: 0.0, alpha: 0.16)
+        curLyricLabel.highlightColor = p.text
+        romanTeaserLbl.textColor = p.subText
+        seekSlider.minimumTrackTintColor = UIColor(white: 1.0, alpha: 0.88)
+        seekSlider.maximumTrackTintColor = UIColor(white: 1.0, alpha: 0.22)
         curTimeLabel.textColor = p.subText
-        durTimeLabel.textColor = p.subText
+        remTimeLabel.textColor = p.subText
         prevBtn.tintColor = p.text
+        playBtn.tintColor = p.text
         nextBtn.tintColor = p.text
-        playBtn.backgroundColor = p.accent
         statusLabel.textColor = p.subText
-        overlayContainer.backgroundColor = p.isDark ? UIColor(red: 0.08, green: 0.08, blue: 0.11, alpha: 0.96) : UIColor(white: 0.97, alpha: 0.96)
-        overlayCloseBtn.tintColor = p.subText
-        updateBackdropGradient()
-        syncModeButtons()
+        updateAmbientGradient()
         syncFav()
-        updateLyricDisplayLinkState()
+        syncBottomIcons()
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
+    private func syncBottomIcons() {
+        let p = theme.nowPlayingPalette
+        let activeBg = UIColor(white: 1.0, alpha: 0.20)
+        lyricsIconBtn.backgroundColor = mode == 1 ? activeBg : .clear
+        lyricsIconBtn.tintColor = mode == 1 ? p.text : p.subText
+        queueIconBtn.backgroundColor = mode == 2 ? activeBg : .clear
+        queueIconBtn.tintColor = mode == 2 ? p.text : p.subText
     }
 
     private func updateLyricDisplayLinkState() {
-        let shouldRun = isVisible && svc.isPlaying && !svc.lyrics.isEmpty && activeOverlay == 0 && UIApplication.shared.applicationState == .active
+        let shouldRun = isVisible && mode == 0 && svc.isPlaying && !svc.lyrics.isEmpty && UIApplication.shared.applicationState == .active
         if shouldRun {
             if lyricDisplayLink == nil {
                 let dl = CADisplayLink(target: self, selector: #selector(onLyricDisplayTick))
@@ -443,39 +581,37 @@ final class NowPlayingViewController: UIViewController {
     @objc private func onAppDidEnterBackground() { stopLyricDisplayLink() }
     @objc private func onAppDidBecomeActive() {
         updateLyricDisplayLinkState()
-        if isVisible { onLyricDisplayTick() }
+        if isVisible && mode == 0 { onLyricDisplayTick() }
     }
 
     @objc private func syncAllUI() {
-        if let song = svc.currentSong {
-            titleLabel.text = song.displayTitle
-            artistAlbumLabel.text = svc.currentArtistAlbumText()
-        } else {
-            titleLabel.text = "Chưa chọn bài"
-            artistAlbumLabel.text = "Chọn nhạc từ Khám phá hoặc Thư viện"
-        }
-        playBtn.setImage(svc.isPlaying ? PlayerIcons.pause() : PlayerIcons.play(), for: .normal)
-        syncSleepBadge()
+        let t = svc.currentSong?.displayTitle ?? "Chưa chọn bài"
+        let sub = svc.currentSong == nil ? "Chọn nhạc từ Khám phá hoặc Thư viện" : svc.currentArtistAlbumText()
+        titleLabel.text = t
+        artistAlbumLabel.text = sub
+        miniTitle.text = t
+        miniSub.text = sub
+        playBtn.setImage(svc.isPlaying ? PlayerIcons.pauseLarge() : PlayerIcons.playLarge(), for: .normal)
+        syncSleepStatus()
         syncArtwork()
         syncLyrics()
         syncProgress()
         syncFav()
         syncStatus()
-        syncQueueBadge()
-        syncModeButtons()
     }
 
-    private func syncSleepBadge() {
-        let sleep = svc.sleepTimerLabel()
-        sleepBadge.isHidden = (sleep == "Tắt")
-        sleepBadge.text = sleep == "Tắt" ? nil : "☾ \(sleep)"
+    private func syncSleepStatus() {
+        let s = svc.sleepTimerLabel()
+        sleepStatusLbl.isHidden = (s == "Tắt")
+        sleepStatusLbl.text = s == "Tắt" ? nil : "☾ Hẹn giờ tắt: \(s)"
     }
 
     @objc private func syncArtwork() {
         UIView.transition(with: artworkView, duration: 0.35, options: .transitionCrossDissolve, animations: {
             self.artworkView.image = self.svc.currentArtwork
         }, completion: nil)
-        updateBackdropGradient()
+        miniThumb.image = svc.currentArtwork
+        updateAmbientGradient()
     }
 
     @objc private func syncLyrics() {
@@ -484,18 +620,17 @@ final class NowPlayingViewController: UIViewController {
             let line = svc.lyrics[idx]
             curLyricLabel.configure(line: line, isActive: true, curMs: svc.preciseCurrentTimeMs())
             if svc.romanizationEnabled, let r = line.romanization, !r.isEmpty {
-                romanPreviewLabel.text = r
-                romanPreviewLabel.isHidden = false
+                romanTeaserLbl.text = r
+                romanTeaserLbl.isHidden = false
             } else {
-                romanPreviewLabel.isHidden = true
+                romanTeaserLbl.isHidden = true
             }
         } else if let first = svc.lyrics.first {
             curLyricLabel.configure(line: first, isActive: false, curMs: 0)
-            romanPreviewLabel.isHidden = true
+            romanTeaserLbl.isHidden = true
         } else {
-            let fallback = svc.currentSong == nil ? "—" : "Bài này chưa có lời đồng bộ"
-            curLyricLabel.setPlainText(fallback, highlighted: false)
-            romanPreviewLabel.isHidden = true
+            curLyricLabel.setPlainText(svc.currentSong == nil ? "" : "Chưa có lời đồng bộ", highlighted: false)
+            romanTeaserLbl.isHidden = true
         }
         updateLyricDisplayLinkState()
     }
@@ -505,98 +640,81 @@ final class NowPlayingViewController: UIViewController {
         if svc.duration > 0 {
             seekSlider.maximumValue = Float(svc.duration)
             seekSlider.value = Float(svc.currentTime)
-            durTimeLabel.text = MusicPlayerService.formatTime(svc.duration)
+            let rem = max(0, svc.duration - svc.currentTime)
+            remTimeLabel.text = "-\(MusicPlayerService.formatTime(rem))"
         } else {
             seekSlider.maximumValue = 1
             seekSlider.value = 0
-            durTimeLabel.text = "0:00"
+            remTimeLabel.text = "-0:00"
         }
         curTimeLabel.text = MusicPlayerService.formatTime(svc.currentTime)
-        syncSleepBadge()
+        syncSleepStatus()
     }
 
     @objc private func syncFav() {
-        let p = theme.palette
+        let p = theme.nowPlayingPalette
         let fav = svc.currentSong.map { svc.isFavorite($0.video_id) } ?? false
-        favButton.setTitle(fav ? "♥" : "♡", for: .normal)
-        favButton.setTitleColor(fav ? p.accent : p.text, for: .normal)
+        let img = fav ? TabIcons.heartFill() : TabIcons.heartOutline()
+        let tint = fav ? p.accent : p.text
+        favBtn.setImage(img, for: .normal)
+        favBtn.tintColor = tint
+        miniFavBtn.setImage(img, for: .normal)
+        miniFavBtn.tintColor = tint
     }
 
     @objc private func syncStatus() {
-        statusLabel.text = svc.statusMessage
-    }
-
-    @objc private func syncQueueBadge() {
-        let label = svc.queue.isEmpty ? "  Hàng chờ ∞" : "  Hàng chờ (\(svc.queue.count))"
-        queuePill.setTitle(label, for: .normal)
-    }
-
-    private func syncModeButtons() {
-        let p = theme.palette
-        lockLyricBtn.setTitle(svc.lockLyricsEnabled ? "Lời khóa" : "Khóa: TẮT", for: .normal)
-        lockLyricBtn.backgroundColor = svc.lockLyricsEnabled ? p.accent : UIColor(white: 0.0, alpha: 0.34)
-        lockLyricBtn.setTitleColor(.white, for: .normal)
-
-        shuffleBtn.tintColor = svc.shuffleEnabled ? p.accent : p.subText
-        repeatBtn.tintColor = svc.repeatMode == .off ? p.subText : p.accent
-        repeatBtn.layer.borderWidth = svc.repeatMode == .one ? 1.0 : 0.0
-        repeatBtn.layer.borderColor = p.accent.cgColor
-        repeatBtn.layer.cornerRadius = 11
-
-        let lyrOn = (activeOverlay == 1)
-        lyricsPill.backgroundColor = lyrOn ? p.accent : p.chipBg
-        lyricsPill.layer.borderColor = (lyrOn ? p.accent : p.border).cgColor
-        lyricsPill.tintColor = lyrOn ? .white : p.text
-        lyricsPill.setTitleColor(lyrOn ? .white : p.text, for: .normal)
-
-        let qOn = (activeOverlay == 2)
-        queuePill.backgroundColor = qOn ? p.accent : p.chipBg
-        queuePill.layer.borderColor = (qOn ? p.accent : p.border).cgColor
-        queuePill.tintColor = qOn ? .white : p.text
-        queuePill.setTitleColor(qOn ? .white : p.text, for: .normal)
-    }
-
-    // MARK: - Overlay
-
-    @objc private func onOpenLyricsOverlay() {
-        setOverlay(activeOverlay == 1 ? 0 : 1)
-    }
-
-    @objc private func onOpenQueueOverlay() {
-        setOverlay(activeOverlay == 2 ? 0 : 2)
-    }
-
-    @objc private func onCloseOverlay() {
-        setOverlay(0)
-    }
-
-    private func setOverlay(_ mode: Int) {
-        activeOverlay = mode
-        let show = (mode != 0)
-        lyricsVC.view.isHidden = (mode != 1)
-        queueVC.view.isHidden = (mode != 2)
-        overlayContainer.isHidden = !show
-        syncModeButtons()
-        updateLyricDisplayLinkState()
-        if mode == 1 {
-            lyricsVC.viewDidAppear(false)
-        } else {
-            lyricsVC.viewWillDisappear(false)
-        }
+        let text = svc.isBuffering && svc.statusMessage.isEmpty ? "Đang tải nhạc..." : svc.statusMessage
+        statusLabel.text = text
+        statusLabel.isHidden = (mode != 0 || text.isEmpty)
     }
 
     // MARK: - Actions
 
-    @objc private func onDismiss() {
-        dismiss(animated: true)
+    @objc private func onDismiss() { dismiss(animated: true) }
+    @objc private func onToggleFav() {
+        guard let vid = svc.currentSong?.video_id else { return }
+        svc.toggleFavorite(vid)
+    }
+    @objc private func onPlayPause() { svc.togglePlayPause() }
+    @objc private func onPrev() { svc.playPrevious() }
+    @objc private func onNext() { svc.playNext() }
+
+    @objc private func onMore() {
+        guard let song = svc.currentSong else { return }
+        let sheet = UIAlertController(title: song.displayTitle, message: svc.currentArtistAlbumText(), preferredStyle: .actionSheet)
+        let lockTitle = svc.lockLyricsEnabled ? "Tắt lời màn khóa" : "Bật lời màn khóa"
+        sheet.addAction(UIAlertAction(title: lockTitle, style: .default) { [weak self] _ in
+            self?.svc.lockLyricsEnabled.toggle()
+        })
+        let sleepLabel = svc.sleepTimerLabel()
+        sheet.addAction(UIAlertAction(title: sleepLabel == "Tắt" ? "Hẹn giờ tắt nhạc..." : "Hẹn giờ tắt (\(sleepLabel))...", style: .default) { [weak self] _ in
+            self?.showSleepTimerPicker()
+        })
+        sheet.addAction(UIAlertAction(title: "Thêm vào Playlist...", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            presentPlaylistPicker(from: self, videoId: song.video_id)
+        })
+        let rTitle = svc.romanizationEnabled ? "Tắt phiên âm (KR/JP/CN)" : "Bật phiên âm (KR/JP/CN)"
+        sheet.addAction(UIAlertAction(title: rTitle, style: .default) { [weak self] _ in
+            self?.svc.romanizationEnabled.toggle()
+            self?.syncLyrics()
+        })
+        sheet.addAction(UIAlertAction(title: "Cài đặt", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            let p = self.theme.palette
+            let nav = UINavigationController(rootViewController: SettingsViewController())
+            nav.navigationBar.barStyle = p.isDark ? .black : .default
+            nav.navigationBar.isTranslucent = false
+            nav.navigationBar.barTintColor = p.tabBg
+            nav.navigationBar.tintColor = p.accent
+            nav.navigationBar.titleTextAttributes = [.foregroundColor: p.text]
+            self.present(nav, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        present(sheet, animated: true)
     }
 
-    @objc private func onToggleLockLyrics() {
-        svc.lockLyricsEnabled.toggle()
-        syncModeButtons()
-    }
-
-    @objc private func onSleepTimer() {
+    private func showSleepTimerPicker() {
         let sheet = UIAlertController(title: "Hẹn giờ tắt nhạc", message: nil, preferredStyle: .actionSheet)
         let options: [(String, Int)] = [
             ("Tắt hẹn giờ", 0),
@@ -609,56 +727,20 @@ final class NowPlayingViewController: UIViewController {
         for (title, mins) in options {
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 self?.svc.setSleepTimer(minutes: mins)
-                self?.syncSleepBadge()
+                self?.syncSleepStatus()
             })
         }
         sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
         present(sheet, animated: true)
     }
 
-    @objc private func onMore() {
-        guard let song = svc.currentSong else { return }
-        let sheet = UIAlertController(title: song.displayTitle, message: svc.currentArtistAlbumText(), preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "Thêm vào Playlist...", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            presentPlaylistPicker(from: self, videoId: song.video_id)
-        })
-        let rTitle = svc.romanizationEnabled ? "Tắt phiên âm (CJK/KR)" : "Bật phiên âm (CJK/KR)"
-        sheet.addAction(UIAlertAction(title: rTitle, style: .default) { [weak self] _ in
-            self?.svc.romanizationEnabled.toggle()
-            self?.syncLyrics()
-        })
-        sheet.addAction(UIAlertAction(title: "Cài đặt", style: .default) { [weak self] _ in
-            let nav = UINavigationController(rootViewController: SettingsViewController())
-            self?.present(nav, animated: true)
-        })
-        sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
-        present(sheet, animated: true)
-    }
-
-    @objc private func onToggleFav() {
-        guard let vid = svc.currentSong?.video_id else { return }
-        svc.toggleFavorite(vid)
-    }
-
-    @objc private func onPlayPause() { svc.togglePlayPause() }
-    @objc private func onPrev() { svc.playPrevious() }
-    @objc private func onNext() { svc.playNext() }
-
-    @objc private func onToggleShuffle() {
-        svc.shuffleEnabled.toggle()
-        syncModeButtons()
-    }
-
-    @objc private func onCycleRepeat() {
-        let nextRaw = (svc.repeatMode.rawValue + 1) % 3
-        svc.repeatMode = RepeatMode(rawValue: nextRaw) ?? .all
-        syncModeButtons()
-    }
-
     @objc private func onSeekDown() { isDraggingSlider = true }
     @objc private func onSeekChanged() {
-        curTimeLabel.text = MusicPlayerService.formatTime(Double(seekSlider.value))
+        let cur = Double(seekSlider.value)
+        curTimeLabel.text = MusicPlayerService.formatTime(cur)
+        if svc.duration > 0 {
+            remTimeLabel.text = "-\(MusicPlayerService.formatTime(max(0, svc.duration - cur)))"
+        }
     }
     @objc private func onSeekUp() {
         isDraggingSlider = false

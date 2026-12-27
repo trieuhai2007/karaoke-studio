@@ -1,5 +1,9 @@
 import Foundation
 
+extension Notification.Name {
+    static let zmCacheUpdated = Notification.Name("zmCacheUpdated")
+}
+
 final class CacheManager {
     static let shared = CacheManager()
 
@@ -81,18 +85,34 @@ final class CacheManager {
 
     func cacheInBackground(videoId: String, remoteURL: URL) {
         guard maxCacheMB > 0 else { return }
+        downloadNow(videoId: videoId, remoteURL: remoteURL, bypassLimit: false, completion: nil)
+    }
+
+    func downloadNow(videoId: String, remoteURL: URL, bypassLimit: Bool = true, completion: ((Bool) -> Void)? = nil) {
         queue.async { [weak self] in
-            guard let self = self else { return }
-            if self.isCached(videoId: videoId) { return }
-            if self.inFlight.contains(videoId) { return }
+            guard let self = self else {
+                DispatchQueue.main.async { completion?(false) }
+                return
+            }
+            if self.isCached(videoId: videoId) {
+                DispatchQueue.main.async { completion?(true) }
+                return
+            }
+            if self.inFlight.contains(videoId) {
+                DispatchQueue.main.async { completion?(false) }
+                return
+            }
             self.inFlight.insert(videoId)
 
             let tmp = self.cacheDir.appendingPathComponent("\(self.safeBaseName(videoId)).part")
             var req = URLRequest(url: remoteURL)
-            req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("ZunniMusic-iOS12/0.4.3", forHTTPHeaderField: "User-Agent")
 
             let task = URLSession.shared.downloadTask(with: req) { [weak self] loc, resp, err in
-                guard let self = self else { return }
+                guard let self = self else {
+                    DispatchQueue.main.async { completion?(false) }
+                    return
+                }
                 defer {
                     self.queue.async {
                         self.inFlight.remove(videoId)
@@ -102,6 +122,7 @@ final class CacheManager {
                       let loc = loc,
                       let http = resp as? HTTPURLResponse,
                       (200...299).contains(http.statusCode) else {
+                    DispatchQueue.main.async { completion?(false) }
                     return
                 }
                 let ct = (http.allHeaderFields["Content-Type"] as? String) ?? (http.allHeaderFields["content-type"] as? String)
@@ -116,18 +137,41 @@ final class CacheManager {
                     let size = (attrs[.size] as? Int64) ?? 0
                     guard size > 8192 else {
                         try? self.fm.removeItem(at: tmp)
+                        DispatchQueue.main.async { completion?(false) }
                         return
                     }
                     if self.fm.fileExists(atPath: target.path) {
                         try? self.fm.removeItem(at: target)
                     }
                     try self.fm.moveItem(at: tmp, to: target)
-                    self.pruneLocked()
+                    if !bypassLimit {
+                        self.pruneLocked()
+                    }
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .zmCacheUpdated, object: nil)
+                        completion?(true)
+                    }
                 } catch {
                     try? self.fm.removeItem(at: tmp)
+                    DispatchQueue.main.async { completion?(false) }
                 }
             }
             task.resume()
+        }
+    }
+
+    func removeCached(videoId: String) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            for ext in self.supportedExts {
+                let target = self.fileURL(for: videoId, ext: ext)
+                if self.fm.fileExists(atPath: target.path) {
+                    try? self.fm.removeItem(at: target)
+                }
+            }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .zmCacheUpdated, object: nil)
+            }
         }
     }
 
@@ -159,6 +203,7 @@ final class CacheManager {
                 }
             }
             DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .zmCacheUpdated, object: nil)
                 completion?()
             }
         }

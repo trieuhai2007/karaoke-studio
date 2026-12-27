@@ -3,7 +3,6 @@ import UIKit
 private final class LyricRowCell: UITableViewCell {
     let sweepLabel = WordSweepLabel()
     private let romanLabel = UILabel()
-    private let bgCard = UIView()
     private let stack = UIStackView()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -12,35 +11,26 @@ private final class LyricRowCell: UITableViewCell {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
 
-        bgCard.layer.cornerRadius = 12
-        bgCard.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(bgCard)
-
         sweepLabel.numberOfLines = 0
         sweepLabel.textAlignment = .left
 
         romanLabel.numberOfLines = 0
         romanLabel.textAlignment = .left
-        romanLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        romanLabel.font = UIFont.systemFont(ofSize: 13, weight: .medium)
         romanLabel.isHidden = true
 
         stack.axis = .vertical
-        stack.spacing = 2
+        stack.spacing = 3
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(sweepLabel)
         stack.addArrangedSubview(romanLabel)
-        bgCard.addSubview(stack)
+        contentView.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            bgCard.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 3),
-            bgCard.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -3),
-            bgCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
-            bgCard.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
-
-            stack.topAnchor.constraint(equalTo: bgCard.topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: bgCard.bottomAnchor, constant: -8),
-            stack.leadingAnchor.constraint(equalTo: bgCard.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: bgCard.trailingAnchor, constant: -12)
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24)
         ])
     }
 
@@ -51,20 +41,20 @@ private final class LyricRowCell: UITableViewCell {
     func apply(line: LyricLine, row: Int, activeIndex: Int, palette: ThemePalette, curMs: Double, showRoman: Bool) {
         let isActive = (row == activeIndex)
         let dist = activeIndex >= 0 ? abs(row - activeIndex) : 2
-        let targetFontSize: CGFloat = line.isBackground ? 16 : 21
-        let targetWeight: UIFont.Weight = line.isBackground ? .semibold : .bold
+        let targetFontSize: CGFloat = line.isBackground ? 17 : 23
+        let targetWeight: UIFont.Weight = .bold
         let targetFont = UIFont.systemFont(ofSize: targetFontSize, weight: targetWeight)
         if sweepLabel.font != targetFont {
             sweepLabel.font = targetFont
         }
-        sweepLabel.baseColor = isActive ? palette.subText.withAlphaComponent(0.45) : palette.subText
+        sweepLabel.baseColor = isActive ? palette.text.withAlphaComponent(0.36) : palette.text.withAlphaComponent(0.82)
         sweepLabel.highlightColor = palette.text
         sweepLabel.configure(line: line, isActive: isActive, curMs: curMs)
 
         if showRoman, let roman = line.romanization, !roman.isEmpty {
             romanLabel.isHidden = false
             romanLabel.text = roman
-            romanLabel.textColor = isActive ? palette.lyricHighlight.withAlphaComponent(0.92) : palette.subText.withAlphaComponent(0.75)
+            romanLabel.textColor = isActive ? palette.lyricHighlight : palette.text.withAlphaComponent(0.55)
         } else {
             romanLabel.isHidden = true
             romanLabel.text = nil
@@ -72,48 +62,47 @@ private final class LyricRowCell: UITableViewCell {
 
         let targetAlpha: CGFloat
         if isActive {
-            targetAlpha = line.isBackground ? 0.85 : 1.0
+            targetAlpha = line.isBackground ? 0.88 : 1.0
         } else if dist == 1 {
-            targetAlpha = line.isBackground ? 0.42 : 0.56
+            targetAlpha = line.isBackground ? 0.34 : 0.44
         } else if dist == 2 {
-            targetAlpha = line.isBackground ? 0.26 : 0.36
+            targetAlpha = line.isBackground ? 0.22 : 0.28
         } else {
-            targetAlpha = 0.22
+            targetAlpha = 0.16
         }
 
-        let targetScale: CGFloat = isActive ? 1.0 : 0.93
-        bgCard.alpha = targetAlpha
-        bgCard.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
-        bgCard.backgroundColor = isActive ? palette.lyricActiveBg : .clear
+        let targetScale: CGFloat = isActive ? 1.0 : 0.94
+        stack.alpha = targetAlpha
+        stack.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
     }
 
     func applyEmpty(text: String, palette: ThemePalette) {
-        sweepLabel.font = UIFont.systemFont(ofSize: 15, weight: .regular)
+        sweepLabel.font = UIFont.systemFont(ofSize: 16, weight: .medium)
         sweepLabel.baseColor = palette.subText
         sweepLabel.highlightColor = palette.text
         sweepLabel.setPlainText(text, highlighted: false)
         romanLabel.isHidden = true
-        bgCard.alpha = 1.0
-        bgCard.transform = .identity
-        bgCard.backgroundColor = .clear
+        stack.alpha = 1.0
+        stack.transform = .identity
     }
 }
 
 final class LyricsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private let svc = MusicPlayerService.shared
     private let theme = ThemeManager.shared
-    private let titleLabel = UILabel()
-    private let subLabel = UILabel()
-    private let modeBadge = UILabel()
-    private let romanBtn = UIButton(type: .system)
     private let tableView = UITableView(frame: .zero, style: .plain)
+    private let romanBtn = UIButton(type: .system)
     private var displayLink: CADisplayLink?
     private var isVisible = false
     private var lastLineCount = 0
-    var embeddedMode = false
+    var embeddedMode = true
+
+    private var activePalette: ThemePalette {
+        return embeddedMode ? theme.nowPlayingPalette : theme.palette
+    }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        return theme.palette.isDark ? .lightContent : .default
+        return activePalette.isDark ? .lightContent : .default
     }
 
     deinit {
@@ -124,61 +113,37 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        titleLabel.text = "Lời bài hát"
-        titleLabel.font = UIFont.systemFont(ofSize: embeddedMode ? 16 : 20, weight: .bold)
-        titleLabel.numberOfLines = 1
-
-        subLabel.text = "Chưa chọn bài"
-        subLabel.font = UIFont.systemFont(ofSize: 12.5)
-        subLabel.numberOfLines = 1
-
-        modeBadge.font = UIFont.systemFont(ofSize: 10, weight: .bold)
-        modeBadge.layer.cornerRadius = 7
-        modeBadge.clipsToBounds = true
-        modeBadge.textAlignment = .center
-        modeBadge.isHidden = true
-        modeBadge.setContentHuggingPriority(.required, for: .horizontal)
-
-        romanBtn.setTitle("Aa", for: .normal)
-        romanBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .bold)
-        romanBtn.layer.cornerRadius = 12
-        romanBtn.layer.borderWidth = 1
-        romanBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-        romanBtn.addTarget(self, action: #selector(onToggleRoman), for: .touchUpInside)
-        romanBtn.setContentHuggingPriority(.required, for: .horizontal)
-
-        let titleRow = UIStackView(arrangedSubviews: [titleLabel, modeBadge, UIView(), romanBtn])
-        titleRow.axis = .horizontal
-        titleRow.spacing = 8
-        titleRow.alignment = .center
-
-        let head = UIStackView(arrangedSubviews: [titleRow, subLabel])
-        head.axis = .vertical
-        head.spacing = 2
-        head.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(head)
-
         tableView.backgroundColor = .clear
         tableView.separatorStyle = .none
         tableView.showsVerticalScrollIndicator = false
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 52
+        tableView.estimatedRowHeight = 58
         tableView.dataSource = self
         tableView.delegate = self
         tableView.register(LyricRowCell.self, forCellReuseIdentifier: "LyricRowCell")
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
 
-        let guide = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            head.topAnchor.constraint(equalTo: embeddedMode ? view.topAnchor : guide.topAnchor, constant: 10),
-            head.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            head.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+        // Small floating circular Romanization toggle button (BitChord style)
+        romanBtn.setTitle("Aa", for: .normal)
+        romanBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        romanBtn.layer.cornerRadius = 18
+        romanBtn.layer.borderWidth = 1
+        romanBtn.translatesAutoresizingMaskIntoConstraints = false
+        romanBtn.addTarget(self, action: #selector(onToggleRoman), for: .touchUpInside)
+        romanBtn.enableSpringTap()
+        view.addSubview(romanBtn)
 
-            tableView.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 6),
+        NSLayoutConstraint.activate([
+            tableView.topAnchor.constraint(equalTo: view.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: embeddedMode ? view.bottomAnchor : guide.bottomAnchor)
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            romanBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
+            romanBtn.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
+            romanBtn.widthAnchor.constraint(equalToConstant: 36),
+            romanBtn.heightAnchor.constraint(equalToConstant: 36)
         ])
 
         let nc = NotificationCenter.default
@@ -195,23 +160,28 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let pad = max(20, tableView.bounds.height * 0.22)
+        let pad = max(24, tableView.bounds.height * 0.24)
         if abs(tableView.contentInset.top - pad) > 4 {
-            tableView.contentInset = UIEdgeInsets(top: pad, left: 0, bottom: pad, right: 0)
+            tableView.contentInset = UIEdgeInsets(top: pad, left: 0, bottom: pad + 18, right: 0)
+        }
+    }
+
+    func setActive(_ active: Bool) {
+        isVisible = active
+        updateDisplayLinkState()
+        if active {
+            scrollToActive(animated: false)
         }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        isVisible = true
-        updateDisplayLinkState()
-        scrollToActive(animated: false)
+        if !embeddedMode { setActive(true) }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        isVisible = false
-        stopDisplayLink()
+        if !embeddedMode { setActive(false) }
     }
 
     @objc private func onToggleRoman() {
@@ -221,12 +191,12 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     private func syncRomanBtn() {
-        let p = theme.palette
+        let p = activePalette
         let hasRoman = svc.lyrics.contains(where: { $0.romanization != nil })
         romanBtn.isHidden = !hasRoman
         let on = svc.romanizationEnabled
-        romanBtn.backgroundColor = on ? p.accent : p.chipBg
-        romanBtn.layer.borderColor = (on ? p.accent : p.border).cgColor
+        romanBtn.backgroundColor = on ? p.accent : UIColor(white: 1.0, alpha: 0.14)
+        romanBtn.layer.borderColor = (on ? p.accent : UIColor(white: 1.0, alpha: 0.24)).cgColor
         romanBtn.setTitleColor(on ? .white : p.text, for: .normal)
     }
 
@@ -257,41 +227,20 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         }
     }
 
-    @objc private func onPlaybackChanged() {
-        updateDisplayLinkState()
-    }
-
-    @objc private func onAppDidEnterBackground() {
-        stopDisplayLink()
-    }
-
+    @objc private func onPlaybackChanged() { updateDisplayLinkState() }
+    @objc private func onAppDidEnterBackground() { stopDisplayLink() }
     @objc private func onAppDidBecomeActive() {
         updateDisplayLinkState()
         if isVisible { onDisplayTick() }
     }
 
     @objc private func applyTheme() {
-        let p = theme.palette
-        view.backgroundColor = embeddedMode ? .clear : p.bg
-        titleLabel.textColor = p.text
-        subLabel.textColor = p.subText
-        modeBadge.backgroundColor = p.accent.withAlphaComponent(p.isDark ? 0.22 : 0.14)
-        modeBadge.textColor = p.accent
+        view.backgroundColor = embeddedMode ? .clear : activePalette.bg
         syncRomanBtn()
-        setNeedsStatusBarAppearanceUpdate()
         tableView.reloadData()
     }
 
     @objc private func reloadSong() {
-        titleLabel.text = svc.currentSong?.displayTitle ?? "Lời bài hát"
-        subLabel.text = svc.currentSong == nil ? "Chưa chọn bài" : svc.currentArtistAlbumText()
-        let hasWord = svc.lyrics.contains(where: { $0.isWordLevel })
-        if svc.lyrics.isEmpty {
-            modeBadge.isHidden = true
-        } else {
-            modeBadge.isHidden = false
-            modeBadge.text = hasWord ? "  WORD  " : "  LINE  "
-        }
         lastLineCount = svc.lyrics.count
         syncRomanBtn()
         tableView.reloadData()
@@ -304,7 +253,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
             lastLineCount = svc.lyrics.count
             tableView.reloadData()
         } else if !svc.lyrics.isEmpty {
-            let p = theme.palette
+            let p = activePalette
             let activeIdx = svc.activeLyricIndex
             let curMs = svc.preciseCurrentTimeMs()
             let showRoman = svc.romanizationEnabled
@@ -334,7 +283,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let p = theme.palette
+        let p = activePalette
         guard let cell = tableView.dequeueReusableCell(withIdentifier: "LyricRowCell", for: indexPath) as? LyricRowCell else {
             return UITableViewCell()
         }

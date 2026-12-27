@@ -1,5 +1,8 @@
 import UIKit
 
+/// Apple Music (iOS 12) editorial discovery tab ("Khám phá" — inspired by Radio/For You):
+/// Large Title, hairline dividers, uppercase red micro-headers, Minimalist Find Your Mood,
+/// and square-artwork carousels.
 final class HomeViewController: UIViewController {
     private let svc = MusicPlayerService.shared
     private let theme = ThemeManager.shared
@@ -7,30 +10,26 @@ final class HomeViewController: UIViewController {
 
     private let scrollView = UIScrollView()
     private let contentStack = UIStackView()
-    private let brandLabel = UILabel()
-    private let countBadge = UILabel()
-    private let searchBtn = UIButton(type: .system)
     private let settingsBtn = UIButton(type: .system)
+    private let brandLabel = UILabel()
 
-    private let moodTitle = UILabel()
     private let moodStack = UIStackView()
     private var moodCards: [MoodPreset: UIButton] = [:]
 
-    private let recentTitle = UILabel()
+    private let recentSection = UIStackView()
     private let recentScroll = UIScrollView()
     private let recentStack = UIStackView()
 
-    private let recTitle = UILabel()
+    private let recSection = UIStackView()
     private let recScroll = UIScrollView()
     private let recStack = UIStackView()
 
-    private let albumTitle = UILabel()
+    private let albumSection = UIStackView()
     private let albumScroll = UIScrollView()
     private let albumStack = UIStackView()
 
     private let refreshControl = UIRefreshControl()
     var onOpenNowPlaying: (() -> Void)?
-    var onOpenSearch: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onOpenAlbum: ((String, [SongSummary]) -> Void)?
 
@@ -41,9 +40,7 @@ final class HomeViewController: UIViewController {
         return theme.palette.isDark ? .lightContent : .default
     }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
+    deinit { NotificationCenter.default.removeObserver(self) }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -58,6 +55,16 @@ final class HomeViewController: UIViewController {
         refreshAll(force: true)
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(true, animated: animated)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
+    }
+
     private func setupUI() {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.alwaysBounceVertical = true
@@ -66,7 +73,7 @@ final class HomeViewController: UIViewController {
         view.addSubview(scrollView)
 
         contentStack.axis = .vertical
-        contentStack.spacing = 18
+        contentStack.spacing = 14
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(contentStack)
 
@@ -77,47 +84,34 @@ final class HomeViewController: UIViewController {
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 10),
-            contentStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: 16),
-            contentStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor, constant: -16),
-            contentStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -84),
-            contentStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -32)
+            contentStack.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 6),
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: 20),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor, constant: -20),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -90),
+            contentStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -40)
         ])
 
-        // Top Header (Brand + Search + Settings top-right)
-        brandLabel.text = "Zunni Music"
-        brandLabel.font = UIFont.systemFont(ofSize: 26, weight: .bold)
-
-        countBadge.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
-        countBadge.text = ""
-
-        let titleCol = UIStackView(arrangedSubviews: [brandLabel, countBadge])
-        titleCol.axis = .vertical
-        titleCol.spacing = 1
-
-        searchBtn.setImage(TabIcons.search(), for: .normal)
-        searchBtn.layer.cornerRadius = 18
-        searchBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        searchBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        searchBtn.addTarget(self, action: #selector(onTapSearch), for: .touchUpInside)
-        searchBtn.enableSpringTap()
-
-        settingsBtn.setImage(TabIcons.settings(), for: .normal)
-        settingsBtn.layer.cornerRadius = 18
-        settingsBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        settingsBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        // Apple Music iOS 12 Large Title header
+        settingsBtn.setTitle("Cài đặt", for: .normal)
+        settingsBtn.titleLabel?.font = UIFont.systemFont(ofSize: 17, weight: .regular)
         settingsBtn.addTarget(self, action: #selector(onTapSettings), for: .touchUpInside)
-        settingsBtn.enableSpringTap()
+        let topActionRow = UIStackView(arrangedSubviews: [UIView(), settingsBtn])
+        topActionRow.axis = .horizontal
+        contentStack.addArrangedSubview(topActionRow)
+        contentStack.setCustomSpacing(2, after: topActionRow)
 
-        let header = UIStackView(arrangedSubviews: [titleCol, UIView(), searchBtn, settingsBtn])
-        header.axis = .horizontal
-        header.alignment = .center
-        header.spacing = 10
-        contentStack.addArrangedSubview(header)
+        brandLabel.text = "Khám phá"
+        brandLabel.font = UIFont.systemFont(ofSize: 34, weight: .bold)
+        contentStack.addArrangedSubview(brandLabel)
+        contentStack.setCustomSpacing(10, after: brandLabel)
 
-        // Minimalist "Find Your Mood"
+        contentStack.addArrangedSubview(makeDivider())
+
+        // Editorial Find Your Mood (Minimalist)
+        let moodTitle = UILabel()
         moodTitle.text = "Find Your Mood"
-        moodTitle.font = UIFont.systemFont(ofSize: 17, weight: .bold)
+        moodTitle.font = UIFont.systemFont(ofSize: 21, weight: .bold)
+        moodTitle.tag = 401
         contentStack.addArrangedSubview(moodTitle)
         contentStack.setCustomSpacing(10, after: moodTitle)
 
@@ -129,9 +123,8 @@ final class HomeViewController: UIViewController {
         moodStack.translatesAutoresizingMaskIntoConstraints = false
         moodScroll.addSubview(moodStack)
         contentStack.addArrangedSubview(moodScroll)
-
         NSLayoutConstraint.activate([
-            moodScroll.heightAnchor.constraint(equalToConstant: 88),
+            moodScroll.heightAnchor.constraint(equalToConstant: 84),
             moodStack.topAnchor.constraint(equalTo: moodScroll.topAnchor),
             moodStack.bottomAnchor.constraint(equalTo: moodScroll.bottomAnchor),
             moodStack.leadingAnchor.constraint(equalTo: moodScroll.leadingAnchor),
@@ -141,11 +134,11 @@ final class HomeViewController: UIViewController {
         for (idx, mood) in MoodPreset.allCases.enumerated() {
             let card = UIButton(type: .custom)
             card.translatesAutoresizingMaskIntoConstraints = false
-            card.layer.cornerRadius = 14
-            card.layer.borderWidth = 1
+            card.layer.cornerRadius = 8
+            card.layer.borderWidth = 0.5
             card.tag = idx
-            card.widthAnchor.constraint(equalToConstant: 122).isActive = true
-            card.heightAnchor.constraint(equalToConstant: 86).isActive = true
+            card.widthAnchor.constraint(equalToConstant: 120).isActive = true
+            card.heightAnchor.constraint(equalToConstant: 82).isActive = true
             card.addTarget(self, action: #selector(onTapMood(_:)), for: .touchUpInside)
             card.enableSpringTap()
 
@@ -175,83 +168,80 @@ final class HomeViewController: UIViewController {
             card.addSubview(subLbl)
 
             NSLayoutConstraint.activate([
-                iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-                iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                iconView.widthAnchor.constraint(equalToConstant: 22),
-                iconView.heightAnchor.constraint(equalToConstant: 22),
+                iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
+                iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
+                iconView.widthAnchor.constraint(equalToConstant: 20),
+                iconView.heightAnchor.constraint(equalToConstant: 20),
 
                 nameLbl.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 10),
-                nameLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+                nameLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
                 nameLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
 
-                subLbl.topAnchor.constraint(equalTo: nameLbl.bottomAnchor, constant: 2),
-                subLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+                subLbl.topAnchor.constraint(equalTo: nameLbl.bottomAnchor, constant: 1),
+                subLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
                 subLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10)
             ])
-
             moodCards[mood] = card
             moodStack.addArrangedSubview(card)
         }
 
-        // Recent section
-        recentTitle.text = "Nghe gần đây"
-        recentTitle.font = UIFont.systemFont(ofSize: 17, weight: .bold)
-        contentStack.addArrangedSubview(recentTitle)
-        contentStack.setCustomSpacing(10, after: recentTitle)
-        setupCarousel(scroll: recentScroll, stack: recentStack, height: 172)
-
-        // Recommended section
-        recTitle.text = "Gợi ý cho bạn"
-        recTitle.font = UIFont.systemFont(ofSize: 17, weight: .bold)
-        contentStack.addArrangedSubview(recTitle)
-        contentStack.setCustomSpacing(10, after: recTitle)
-        setupCarousel(scroll: recScroll, stack: recStack, height: 172)
-
-        // Albums section
-        albumTitle.text = "Album nổi bật"
-        albumTitle.font = UIFont.systemFont(ofSize: 17, weight: .bold)
-        contentStack.addArrangedSubview(albumTitle)
-        contentStack.setCustomSpacing(10, after: albumTitle)
-        setupCarousel(scroll: albumScroll, stack: albumStack, height: 172)
+        // Apple Music editorial sections with red uppercase micro-labels (like Radio screenshot)
+        buildEditorialSection(container: recentSection, kicker: "NGHE GẦN ĐÂY", title: "Tiếp tục nghe", scroll: recentScroll, stack: recentStack)
+        buildEditorialSection(container: recSection, kicker: "GỢI Ý CHO BẠN", title: "Tuyển chọn theo tâm trạng", scroll: recScroll, stack: recStack)
+        buildEditorialSection(container: albumSection, kicker: "ALBUM NỔI BẬT", title: "Mới cập nhật", scroll: albumScroll, stack: albumStack)
     }
 
-    private func setupCarousel(scroll: UIScrollView, stack: UIStackView, height: CGFloat) {
+    private func makeDivider() -> UIView {
+        let v = UIView()
+        v.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        v.tag = 999
+        return v
+    }
+
+    private func buildEditorialSection(container: UIStackView, kicker: String, title: String, scroll: UIScrollView, stack: UIStackView) {
+        container.axis = .vertical
+        container.spacing = 6
+        container.addArrangedSubview(makeDivider())
+        container.setCustomSpacing(12, after: container.arrangedSubviews.last!)
+
+        let kLbl = UILabel()
+        kLbl.text = kicker
+        kLbl.font = UIFont.systemFont(ofSize: 11, weight: .bold)
+        kLbl.tag = 501
+        container.addArrangedSubview(kLbl)
+        container.setCustomSpacing(1, after: kLbl)
+
+        let tLbl = UILabel()
+        tLbl.text = title
+        tLbl.font = UIFont.systemFont(ofSize: 21, weight: .bold)
+        tLbl.tag = 401
+        container.addArrangedSubview(tLbl)
+        container.setCustomSpacing(10, after: tLbl)
+
         scroll.showsHorizontalScrollIndicator = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
-        contentStack.addArrangedSubview(scroll)
+        container.addArrangedSubview(scroll)
         NSLayoutConstraint.activate([
-            scroll.heightAnchor.constraint(equalToConstant: height),
+            scroll.heightAnchor.constraint(equalToConstant: 176),
             stack.topAnchor.constraint(equalTo: scroll.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor)
         ])
+        contentStack.addArrangedSubview(container)
     }
 
-    @objc private func onPullRefresh() {
-        svc.refreshCatalog()
-    }
-
+    @objc private func onPullRefresh() { svc.refreshCatalog() }
     @objc private func onCatalogUpdated() {
         refreshControl.endRefreshing()
         refreshAll(force: true)
     }
-
-    @objc private func onSongChanged() {
-        refreshRecent()
-    }
-
-    @objc private func onTapSearch() {
-        onOpenSearch?()
-    }
-
-    @objc private func onTapSettings() {
-        onOpenSettings?()
-    }
+    @objc private func onSongChanged() { refreshRecent() }
+    @objc private func onTapSettings() { onOpenSettings?() }
 
     @objc private func onTapMood(_ sender: UIButton) {
         let all = MoodPreset.allCases
@@ -264,17 +254,18 @@ final class HomeViewController: UIViewController {
     @objc private func applyTheme() {
         let p = theme.palette
         view.backgroundColor = p.bg
+        settingsBtn.setTitleColor(p.accent, for: .normal)
         brandLabel.textColor = p.text
-        countBadge.textColor = p.subText
-        searchBtn.backgroundColor = p.chipBg
-        searchBtn.tintColor = p.text
-        settingsBtn.backgroundColor = p.chipBg
-        settingsBtn.tintColor = p.text
-        moodTitle.textColor = p.text
-        recentTitle.textColor = p.text
-        recTitle.textColor = p.text
-        albumTitle.textColor = p.text
-        refreshControl.tintColor = p.text
+        refreshControl.tintColor = p.subText
+
+        func applyRecursive(_ v: UIView) {
+            if v.tag == 999 { v.backgroundColor = p.border }
+            if v.tag == 401, let l = v as? UILabel { l.textColor = p.text }
+            if v.tag == 501, let l = v as? UILabel { l.textColor = p.accent }
+            for sub in v.subviews { applyRecursive(sub) }
+        }
+        applyRecursive(contentStack)
+
         styleMoodCards()
         refreshAll(force: true)
         setNeedsStatusBarAppearanceUpdate()
@@ -293,21 +284,19 @@ final class HomeViewController: UIViewController {
     }
 
     private func refreshAll(force: Bool) {
-        let readyCount = svc.availableIds.isEmpty ? svc.library.count : svc.availableIds.count
-        countBadge.text = readyCount > 0 ? "\(readyCount) bài hát sẵn sàng" : "Đang đồng bộ thư viện..."
         refreshRecent()
-
+        let readyCount = svc.availableIds.isEmpty ? svc.library.count : svc.availableIds.count
         let key = "\(svc.currentMood.rawValue)|\(readyCount)|\(svc.library.count)|\(theme.isDarkMode)"
         if !force && key == lastRecKey { return }
         lastRecKey = key
 
-        populateSongCarousel(stack: recStack, songs: svc.recommendedSongs(limit: 14), showHeader: recTitle, scroll: recScroll)
+        populateSongCarousel(stack: recStack, songs: svc.recommendedSongs(limit: 14), section: recSection)
         albumGroups = svc.topAlbums(limit: 14)
         populateAlbumCarousel()
     }
 
     private func refreshRecent() {
-        populateSongCarousel(stack: recentStack, songs: svc.recentSongs(limit: 12), showHeader: recentTitle, scroll: recentScroll)
+        populateSongCarousel(stack: recentStack, songs: svc.recentSongs(limit: 12), section: recentSection)
     }
 
     private func clearStack(_ stack: UIStackView) {
@@ -317,11 +306,9 @@ final class HomeViewController: UIViewController {
         }
     }
 
-    private func populateSongCarousel(stack: UIStackView, songs: [SongSummary], showHeader: UILabel, scroll: UIScrollView) {
+    private func populateSongCarousel(stack: UIStackView, songs: [SongSummary], section: UIStackView) {
         clearStack(stack)
-        let hide = songs.isEmpty
-        showHeader.isHidden = hide
-        scroll.isHidden = hide
+        section.isHidden = songs.isEmpty
         let p = theme.palette
         for song in songs {
             let card = makeArtworkCard(
@@ -338,14 +325,12 @@ final class HomeViewController: UIViewController {
 
     private func populateAlbumCarousel() {
         clearStack(albumStack)
-        let hide = albumGroups.isEmpty
-        albumTitle.isHidden = hide
-        albumScroll.isHidden = hide
+        albumSection.isHidden = albumGroups.isEmpty
         let p = theme.palette
         for (idx, alb) in albumGroups.enumerated() {
             let card = makeArtworkCard(
                 title: alb.name,
-                subtitle: "\(alb.artist) · \(alb.songs.count) bài",
+                subtitle: alb.artist,
                 videoId: alb.representativeId,
                 palette: p
             )
@@ -358,27 +343,24 @@ final class HomeViewController: UIViewController {
     private func makeArtworkCard(title: String, subtitle: String, videoId: String, palette p: ThemePalette) -> UIButton {
         let card = UIButton(type: .custom)
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.backgroundColor = p.surface
-        card.layer.cornerRadius = 12
-        card.layer.borderWidth = 1
-        card.layer.borderColor = p.border.cgColor
-        card.clipsToBounds = true
-        card.widthAnchor.constraint(equalToConstant: 126).isActive = true
-        card.heightAnchor.constraint(equalToConstant: 168).isActive = true
+        card.widthAnchor.constraint(equalToConstant: 132).isActive = true
         card.enableSpringTap()
 
         let imgView = UIImageView()
         imgView.translatesAutoresizingMaskIntoConstraints = false
-        imgView.backgroundColor = p.isDark ? UIColor(white: 0.14, alpha: 1.0) : UIColor(white: 0.88, alpha: 1.0)
+        imgView.backgroundColor = p.surface
         imgView.contentMode = .scaleAspectFill
         imgView.clipsToBounds = true
+        imgView.layer.cornerRadius = 6
+        imgView.layer.borderWidth = 0.5
+        imgView.layer.borderColor = UIColor(white: p.isDark ? 1.0 : 0.0, alpha: 0.08).cgColor
         imgView.isUserInteractionEnabled = false
 
         let tLbl = UILabel()
         tLbl.translatesAutoresizingMaskIntoConstraints = false
         tLbl.text = title
         tLbl.textColor = p.text
-        tLbl.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        tLbl.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
         tLbl.numberOfLines = 1
         tLbl.isUserInteractionEnabled = false
 
@@ -386,7 +368,7 @@ final class HomeViewController: UIViewController {
         aLbl.translatesAutoresizingMaskIntoConstraints = false
         aLbl.text = subtitle
         aLbl.textColor = p.subText
-        aLbl.font = UIFont.systemFont(ofSize: 11)
+        aLbl.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
         aLbl.numberOfLines = 1
         aLbl.isUserInteractionEnabled = false
 
@@ -398,19 +380,21 @@ final class HomeViewController: UIViewController {
             imgView.topAnchor.constraint(equalTo: card.topAnchor),
             imgView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             imgView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            imgView.heightAnchor.constraint(equalToConstant: 122),
+            imgView.heightAnchor.constraint(equalToConstant: 132),
 
             tLbl.topAnchor.constraint(equalTo: imgView.bottomAnchor, constant: 6),
-            tLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            tLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            tLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            tLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor),
 
-            aLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 2),
-            aLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            aLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8)
+            aLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 1),
+            aLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            aLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor)
         ])
 
-        svc.fetchThumbnail(videoId: videoId) { img in
-            imgView.image = img
+        if let cached = svc.cachedThumbnail(videoId: videoId) {
+            imgView.image = cached
+        } else {
+            svc.fetchThumbnail(videoId: videoId) { img in imgView.image = img }
         }
         return card
     }

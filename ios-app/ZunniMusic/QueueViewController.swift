@@ -4,12 +4,14 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
     private let svc = MusicPlayerService.shared
     private let theme = ThemeManager.shared
     private let cache = CacheManager.shared
+
+    // BitChord 4-pill mode bar: Shuffle | Repeat | ∞ Autoplay | Crossfade
+    private let shufflePill = UIButton(type: .system)
+    private let repeatPill = UIButton(type: .system)
+    private let autoplayPill = UIButton(type: .system)
+    private let crossfadePill = UIButton(type: .system)
     private let tableView = UITableView(frame: .zero, style: .plain)
-    private let headerTitle = UILabel()
-    private let clearBtn = UIButton(type: .system)
-    private let autoplayBtn = UIButton(type: .system)
     private var autoplayPreview: [SongSummary] = []
-    var embeddedMode = false
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -18,42 +20,38 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        headerTitle.text = "Hàng chờ"
-        headerTitle.font = UIFont.systemFont(ofSize: 16, weight: .bold)
+        styleModePill(shufflePill, image: PlayerIcons.shuffle(), action: #selector(onToggleShuffle))
+        styleModePill(repeatPill, image: PlayerIcons.repeatIcon(), action: #selector(onCycleRepeat))
+        styleModePill(autoplayPill, image: TabIcons.infinity(), action: #selector(onToggleAutoplay))
+        styleModePill(crossfadePill, image: TabIcons.crossfade(), action: #selector(onToggleCrossfade))
 
-        clearBtn.setTitle("Xóa", for: .normal)
-        clearBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-        clearBtn.addTarget(self, action: #selector(onClear), for: .touchUpInside)
-
-        autoplayBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .bold)
-        autoplayBtn.layer.cornerRadius = 12
-        autoplayBtn.layer.borderWidth = 1
-        autoplayBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-        autoplayBtn.addTarget(self, action: #selector(onToggleAutoplay), for: .touchUpInside)
-
-        let head = UIStackView(arrangedSubviews: [headerTitle, UIView(), clearBtn, autoplayBtn])
-        head.axis = .horizontal
-        head.spacing = 8
-        head.alignment = .center
-        head.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(head)
+        let pillRow = UIStackView(arrangedSubviews: [shufflePill, repeatPill, autoplayPill, crossfadePill])
+        pillRow.axis = .horizontal
+        pillRow.spacing = 8
+        pillRow.distribution = .fillEqually
+        pillRow.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pillRow)
 
         tableView.backgroundColor = .clear
+        tableView.separatorStyle = .none
+        tableView.rowHeight = 56
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.register(ArtworkSongCell.self, forCellReuseIdentifier: ArtworkSongCell.reuseId)
+        tableView.tableFooterView = UIView()
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
 
-        let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            head.topAnchor.constraint(equalTo: embeddedMode ? view.topAnchor : guide.topAnchor, constant: 10),
-            head.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            head.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            pillRow.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
+            pillRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            pillRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            pillRow.heightAnchor.constraint(equalToConstant: 36),
 
-            tableView.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 8),
+            tableView.topAnchor.constraint(equalTo: pillRow.bottomAnchor, constant: 10),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: embeddedMode ? view.bottomAnchor : guide.bottomAnchor)
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
         let nc = NotificationCenter.default
@@ -67,87 +65,169 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         reloadAll()
     }
 
+    private func styleModePill(_ btn: UIButton, image: UIImage, action: Selector) {
+        btn.setImage(image, for: .normal)
+        btn.layer.cornerRadius = 18
+        btn.addTarget(self, action: action, for: .touchUpInside)
+        btn.enableSpringTap()
+    }
+
     @objc private func applyTheme() {
-        let p = theme.palette
-        view.backgroundColor = embeddedMode ? .clear : p.bg
-        headerTitle.textColor = p.text
-        clearBtn.setTitleColor(p.subText, for: .normal)
-        tableView.separatorColor = p.border
-        syncButtons()
+        view.backgroundColor = .clear
+        syncPills()
         tableView.reloadData()
     }
 
-    private func syncButtons() {
-        let p = theme.palette
-        clearBtn.isHidden = svc.queue.isEmpty
-        autoplayBtn.setTitle(svc.autoplayEnabled ? "∞ Autoplay: BẬT" : "∞ Autoplay: TẮT", for: .normal)
-        autoplayBtn.backgroundColor = svc.autoplayEnabled ? p.accent : p.chipBg
-        autoplayBtn.layer.borderColor = (svc.autoplayEnabled ? p.accent : p.border).cgColor
-        autoplayBtn.setTitleColor(svc.autoplayEnabled ? .white : p.text, for: .normal)
+    private var activePalette: ThemePalette {
+        return theme.nowPlayingPalette
+    }
+
+    private func syncPills() {
+        let p = activePalette
+        let activeBg = UIColor(white: 1.0, alpha: 0.88)
+        let activeFg = UIColor(white: 0.08, alpha: 1.0)
+        let idleBg = UIColor(white: 1.0, alpha: 0.14)
+        let idleFg = p.text
+
+        func apply(_ b: UIButton, on: Bool) {
+            b.backgroundColor = on ? activeBg : idleBg
+            b.tintColor = on ? activeFg : idleFg
+        }
+
+        apply(shufflePill, on: svc.shuffleEnabled)
+        apply(repeatPill, on: svc.repeatMode != .off)
+        apply(autoplayPill, on: svc.autoplayEnabled)
+        apply(crossfadePill, on: svc.crossfadeSeconds > 0)
     }
 
     @objc private func reloadAll() {
         let queuedIds = Set(svc.queue.map { $0.video_id })
-        autoplayPreview = svc.recommendedSongs(limit: 16).filter { !queuedIds.contains($0.video_id) }
-        syncButtons()
+        autoplayPreview = svc.recommendedSongs(limit: 18).filter { !queuedIds.contains($0.video_id) }
+        syncPills()
         tableView.reloadData()
     }
 
-    @objc private func onClear() {
-        svc.clearQueue()
+    @objc private func onToggleShuffle() {
+        svc.shuffleEnabled.toggle()
+        syncPills()
+    }
+
+    @objc private func onCycleRepeat() {
+        let nextRaw = (svc.repeatMode.rawValue + 1) % 3
+        svc.repeatMode = RepeatMode(rawValue: nextRaw) ?? .all
+        syncPills()
     }
 
     @objc private func onToggleAutoplay() {
         svc.autoplayEnabled.toggle()
-        syncButtons()
+        syncPills()
         tableView.reloadData()
+    }
+
+    @objc private func onToggleCrossfade() {
+        svc.crossfadeSeconds = svc.crossfadeSeconds > 0 ? 0 : 3
+        syncPills()
+    }
+
+    @objc private func onClearQueue() {
+        svc.clearQueue()
+        tableView.setEditing(false, animated: true)
+    }
+
+    @objc private func onToggleReorder() {
+        tableView.setEditing(!tableView.isEditing, animated: true)
+        tableView.reloadSections(IndexSet(integer: 0), with: .none)
     }
 
     func numberOfSections(in tableView: UITableView) -> Int {
         return svc.autoplayEnabled ? 2 : 1
     }
 
-    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        if section == 0 && svc.queue.isEmpty { return 0 }
+        return 34
+    }
+
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        if section == 0 && svc.queue.isEmpty { return nil }
+        let p = activePalette
+        let container = UIView()
+        container.backgroundColor = .clear
+
+        let titleLbl = UILabel()
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        titleLbl.textColor = p.text
+        titleLbl.font = UIFont.systemFont(ofSize: 14, weight: .bold)
+        titleLbl.text = section == 0 ? "Tiếp theo trong hàng chờ (\(svc.queue.count))" : "Tiếp tục phát · \(svc.currentMood.label)"
+        container.addSubview(titleLbl)
+
+        NSLayoutConstraint.activate([
+            titleLbl.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
+            titleLbl.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+
         if section == 0 {
-            return svc.queue.isEmpty ? "Hàng chờ trống" : "Tiếp theo (\(svc.queue.count))"
+            let clearBtn = UIButton(type: .system)
+            clearBtn.translatesAutoresizingMaskIntoConstraints = false
+            clearBtn.setTitle("Xóa", for: .normal)
+            clearBtn.setTitleColor(p.subText, for: .normal)
+            clearBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            clearBtn.addTarget(self, action: #selector(onClearQueue), for: .touchUpInside)
+
+            let editBtn = UIButton(type: .system)
+            editBtn.translatesAutoresizingMaskIntoConstraints = false
+            editBtn.setTitle(tableView.isEditing ? "Xong" : "Sắp xếp", for: .normal)
+            editBtn.setTitleColor(p.accent, for: .normal)
+            editBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            editBtn.addTarget(self, action: #selector(onToggleReorder), for: .touchUpInside)
+
+            let actions = UIStackView(arrangedSubviews: [editBtn, clearBtn])
+            actions.translatesAutoresizingMaskIntoConstraints = false
+            actions.axis = .horizontal
+            actions.spacing = 12
+            container.addSubview(actions)
+            NSLayoutConstraint.activate([
+                actions.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
+                actions.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+            ])
         }
-        return "∞ Tự động phát · \(svc.currentMood.label)"
+        return container
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        if section == 0 { return svc.queue.count }
-        return autoplayPreview.count
+        return section == 0 ? svc.queue.count : autoplayPreview.count
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let p = theme.palette
-        let cell = tableView.dequeueReusableCell(withIdentifier: "QCell") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "QCell")
-        cell.backgroundColor = .clear
+        guard let cell = tableView.dequeueReusableCell(withIdentifier: ArtworkSongCell.reuseId, for: indexPath) as? ArtworkSongCell else {
+            return UITableViewCell()
+        }
         let s = indexPath.section == 0 ? svc.queue[indexPath.row] : autoplayPreview[indexPath.row]
-        let cached = cache.isCached(videoId: s.video_id)
-        cell.textLabel?.text = (cached ? "● " : "") + s.displayTitle
-        cell.textLabel?.textColor = p.text
-        cell.textLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
-        cell.detailTextLabel?.text = s.artistAlbumSubtitle
-        cell.detailTextLabel?.textColor = p.subText
-        cell.detailTextLabel?.font = UIFont.systemFont(ofSize: 12)
+        cell.configure(
+            song: s,
+            palette: activePalette,
+            isCurrent: false,
+            isCached: cache.isCached(videoId: s.video_id),
+            showArtwork: true
+        )
         if indexPath.section == 1 {
-            let add = UIButton(type: .system)
-            add.setImage(TabIcons.plus(), for: .normal)
-            add.tintColor = p.subText
-            add.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
-            add.tag = indexPath.row
-            add.addTarget(self, action: #selector(onAddAutoplay(_:)), for: .touchUpInside)
-            cell.accessoryView = add
+            cell.moreBtn.setImage(TabIcons.plus(), for: .normal)
+            cell.onTapMore = { [weak self] in
+                self?.svc.addToQueue(s)
+            }
         } else {
-            cell.accessoryView = nil
+            cell.moreBtn.setImage(TabIcons.more(), for: .normal)
+            cell.onTapMore = { [weak self] in
+                guard let self = self else { return }
+                let sheet = UIAlertController(title: s.displayTitle, message: nil, preferredStyle: .actionSheet)
+                sheet.addAction(UIAlertAction(title: "Bỏ khỏi hàng chờ", style: .destructive) { _ in
+                    self.svc.removeFromQueue(at: indexPath.row)
+                })
+                sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+                self.present(sheet, animated: true)
+            }
         }
         return cell
-    }
-
-    @objc private func onAddAutoplay(_ sender: UIButton) {
-        guard sender.tag >= 0 && sender.tag < autoplayPreview.count else { return }
-        svc.addToQueue(autoplayPreview[sender.tag])
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -156,6 +236,23 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
             svc.playQueueItem(at: indexPath.row)
         } else {
             svc.loadAndPlay(videoId: autoplayPreview[indexPath.row].video_id)
+        }
+    }
+
+    func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        return indexPath.section == 0 && svc.queue.count > 1
+    }
+
+    func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
+        if proposedDestinationIndexPath.section != 0 {
+            return IndexPath(row: max(0, svc.queue.count - 1), section: 0)
+        }
+        return proposedDestinationIndexPath
+    }
+
+    func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        if sourceIndexPath.section == 0 && destinationIndexPath.section == 0 {
+            svc.moveQueueItem(from: sourceIndexPath.row, to: destinationIndexPath.row)
         }
     }
 
