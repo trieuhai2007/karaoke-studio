@@ -21,6 +21,7 @@ final class HomeViewController: UIViewController {
     private let recentStack = UIStackView()
 
     private let recSection = UIStackView()
+    private let recReasonLbl = UILabel()
     private let recScroll = UIScrollView()
     private let recStack = UIStackView()
 
@@ -186,9 +187,9 @@ final class HomeViewController: UIViewController {
         }
 
         // Apple Music editorial sections with red uppercase micro-labels (like Radio screenshot)
-        buildEditorialSection(container: recentSection, kicker: "NGHE GẦN ĐÂY", title: "Tiếp tục nghe", scroll: recentScroll, stack: recentStack)
-        buildEditorialSection(container: recSection, kicker: "GỢI Ý CHO BẠN", title: "Tuyển chọn theo tâm trạng", scroll: recScroll, stack: recStack)
-        buildEditorialSection(container: albumSection, kicker: "ALBUM NỔI BẬT", title: "Mới cập nhật", scroll: albumScroll, stack: albumStack)
+        buildEditorialSection(container: recentSection, kicker: "NGHE GẦN ĐÂY", title: "Tiếp tục nghe", subtitleLabel: nil, scroll: recentScroll, stack: recentStack)
+        buildEditorialSection(container: recSection, kicker: "DÀNH CHO BẠN", title: "Gợi ý theo xu hướng", subtitleLabel: recReasonLbl, scroll: recScroll, stack: recStack)
+        buildEditorialSection(container: albumSection, kicker: "ALBUM NỔI BẬT", title: "Mới cập nhật", subtitleLabel: nil, scroll: albumScroll, stack: albumStack)
     }
 
     private func makeDivider() -> UIView {
@@ -198,7 +199,7 @@ final class HomeViewController: UIViewController {
         return v
     }
 
-    private func buildEditorialSection(container: UIStackView, kicker: String, title: String, scroll: UIScrollView, stack: UIStackView) {
+    private func buildEditorialSection(container: UIStackView, kicker: String, title: String, subtitleLabel: UILabel?, scroll: UIScrollView, stack: UIStackView) {
         container.axis = .vertical
         container.spacing = 6
         container.addArrangedSubview(makeDivider())
@@ -216,7 +217,16 @@ final class HomeViewController: UIViewController {
         tLbl.font = UIFont.systemFont(ofSize: 21, weight: .bold)
         tLbl.tag = 401
         container.addArrangedSubview(tLbl)
-        container.setCustomSpacing(10, after: tLbl)
+        if let sub = subtitleLabel {
+            sub.font = UIFont.systemFont(ofSize: 13, weight: .regular)
+            sub.numberOfLines = 1
+            sub.tag = 402
+            container.setCustomSpacing(2, after: tLbl)
+            container.addArrangedSubview(sub)
+            container.setCustomSpacing(10, after: sub)
+        } else {
+            container.setCustomSpacing(10, after: tLbl)
+        }
 
         scroll.showsHorizontalScrollIndicator = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -235,20 +245,25 @@ final class HomeViewController: UIViewController {
         contentStack.addArrangedSubview(container)
     }
 
-    @objc private func onPullRefresh() { svc.refreshCatalog() }
+    @objc private func onPullRefresh() { svc.refreshCatalog(force: true) }
     @objc private func onCatalogUpdated() {
         refreshControl.endRefreshing()
         refreshAll(force: true)
     }
-    @objc private func onSongChanged() { refreshRecent() }
+    @objc private func onSongChanged() {
+        refreshRecent()
+        recReasonLbl.text = svc.recommendationReasonText()
+    }
     @objc private func onTapSettings() { onOpenSettings?() }
 
     @objc private func onTapMood(_ sender: UIButton) {
         let all = MoodPreset.allCases
         guard sender.tag >= 0 && sender.tag < all.count else { return }
-        svc.currentMood = all[sender.tag]
+        let mood = all[sender.tag]
+        // Launch live Mood Station & open Now Playing immediately!
+        svc.startMoodStation(mood)
         styleMoodCards()
-        refreshAll(force: true)
+        onOpenNowPlaying?()
     }
 
     @objc private func applyTheme() {
@@ -261,6 +276,7 @@ final class HomeViewController: UIViewController {
         func applyRecursive(_ v: UIView) {
             if v.tag == 999 { v.backgroundColor = p.border }
             if v.tag == 401, let l = v as? UILabel { l.textColor = p.text }
+            if v.tag == 402, let l = v as? UILabel { l.textColor = p.subText }
             if v.tag == 501, let l = v as? UILabel { l.textColor = p.accent }
             for sub in v.subviews { applyRecursive(sub) }
         }
@@ -285,12 +301,13 @@ final class HomeViewController: UIViewController {
 
     private func refreshAll(force: Bool) {
         refreshRecent()
+        recReasonLbl.text = svc.recommendationReasonText()
         let readyCount = svc.availableIds.isEmpty ? svc.library.count : svc.availableIds.count
         let key = "\(svc.currentMood.rawValue)|\(readyCount)|\(svc.library.count)|\(theme.isDarkMode)"
         if !force && key == lastRecKey { return }
         lastRecKey = key
 
-        populateSongCarousel(stack: recStack, songs: svc.recommendedSongs(limit: 14), section: recSection)
+        populateSongCarousel(stack: recStack, songs: svc.recommendedSongs(limit: 14, forMood: .auto, useGlobalTaste: true), section: recSection)
         albumGroups = svc.topAlbums(limit: 14)
         populateAlbumCarousel()
     }

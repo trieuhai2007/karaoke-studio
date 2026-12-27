@@ -21,6 +21,7 @@ extension Notification.Name {
     static let zmQueueChanged = Notification.Name("zmQueueChanged")
     static let zmPlaylistsChanged = Notification.Name("zmPlaylistsChanged")
     static let zmBufferingChanged = Notification.Name("zmBufferingChanged")
+    static let zmStationChanged = Notification.Name("zmStationChanged")
 }
 
 final class MusicPlayerService: NSObject {
@@ -74,6 +75,11 @@ final class MusicPlayerService: NSObject {
     private(set) var queue: [SongSummary] = []
     private(set) var playlists: [UserPlaylist] = []
     private(set) var recentIds: [String] = []
+    private(set) var activeStationName: String? = nil
+    private var taste = TasteProfile()
+    private var currentSongPlayedSec: Double = 0
+    private var currentSongCompletedRecorded = false
+    private let thumbDiskQueue = DispatchQueue(label: "org.karaokestudio.zunnimusic.thumbs", qos: .utility)
 
     private(set) var serverConnected: Bool = false
     private(set) var serverLatencyMs: Int = 0
@@ -117,23 +123,34 @@ final class MusicPlayerService: NSObject {
         }
     }
 
-    private let catalogCacheURL: URL = {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    private static let storeDir: URL = {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        return base.appendingPathComponent("zm_catalog_cache.json")
+        var dir = base.appendingPathComponent("ZunniMusicStore", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: nil)
+        var rv = URLResourceValues()
+        rv.isExcludedFromBackup = true
+        try? dir.setResourceValues(rv)
+        return dir
     }()
 
-    private let availCacheURL: URL = {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        return base.appendingPathComponent("zm_available_cache.json")
+    private static let thumbDiskDir: URL = {
+        let dir = storeDir.appendingPathComponent("Thumbs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: nil)
+        return dir
     }()
 
-    private let availFormatsCacheURL: URL = {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        return base.appendingPathComponent("zm_available_formats_cache.json")
-    }()
+    private let catalogCacheURL = storeDir.appendingPathComponent("zm_catalog_cache.json")
+    private let availCacheURL = storeDir.appendingPathComponent("zm_available_cache.json")
+    private let availFormatsCacheURL = storeDir.appendingPathComponent("zm_available_formats_cache.json")
+    private let tasteProfileURL = storeDir.appendingPathComponent("zm_taste_profile.json")
+
+    private func thumbFileURL(_ videoId: String) -> URL {
+        let safe = videoId.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+        return Self.thumbDiskDir.appendingPathComponent("\(safe).jpg")
+    }
 
     private override init() {
         let savedFavs = UserDefaults.standard.stringArray(forKey: "zm_favs") ?? []
@@ -249,30 +266,60 @@ final class MusicPlayerService: NSObject {
     }
 
     private func loadPersistedCatalog() {
-        if let raw = try? Data(contentsOf: catalogCacheURL),
+        let legacyDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        func readData(primary: URL, legacyName: String) -> Data? {
+            if let d = try? Data(contentsOf: primary) { return d }
+            if let ld = legacyDir, let d = try? Data(contentsOf: ld.appendingPathComponent(legacyName)) {
+                try? d.write(to: primary, options: .atomic)
+                return d
+            }
+            return nil
+        }
+        if let raw = readData(primary: catalogCacheURL, legacyName: "zm_catalog_cache.json"),
            let decoded = try? JSONDecoder().decode([SongSummary].self, from: raw) {
             library = decoded
         }
-        if let raw = try? Data(contentsOf: availCacheURL),
+        if let raw = readData(primary: availCacheURL, legacyName: "zm_available_cache.json"),
            let decoded = try? JSONDecoder().decode([String].self, from: raw) {
             availableIds = Set(decoded)
         }
-        if let raw = try? Data(contentsOf: availFormatsCacheURL),
+        if let raw = readData(primary: availFormatsCacheURL, legacyName: "zm_available_formats_cache.json"),
            let decoded = try? JSONDecoder().decode([String: String].self, from: raw) {
             availableFormats = decoded
+        }
+        if let raw = try? Data(contentsOf: tasteProfileURL),
+           let decoded = try? JSONDecoder().decode(TasteProfile.self, from: raw) {
+            taste = decoded
+        }
+    }
+
+    private func persistTaste() {
+        let snapshot = taste
+        let url = tasteProfileURL
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
     private func persistCatalog() {
-        DispatchQueue.global(qos: .utility).async { [library, availableIds, availableFormats, catalogCacheURL, availCacheURL, availFormatsCacheURL] in
-            if let data = try? JSONEncoder().encode(library) {
-                try? data.write(to: catalogCacheURL, options: .atomic)
+        let libSnap = library
+        let availSnap = Array(availableIds)
+        let fmtSnap = availableFormats
+        let cURL = catalogCacheURL
+        let aURL = availCacheURL
+        let fURL = availFormatsCacheURL
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "zm_last_catalog_sync_at")
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(libSnap) {
+                try? data.write(to: cURL, options: .atomic)
             }
-            if let data = try? JSONEncoder().encode(Array(availableIds)) {
-                try? data.write(to: availCacheURL, options: .atomic)
+            if let data = try? JSONEncoder().encode(availSnap) {
+                try? data.write(to: aURL, options: .atomic)
             }
-            if let data = try? JSONEncoder().encode(availableFormats) {
-                try? data.write(to: availFormatsCacheURL, options: .atomic)
+            if let data = try? JSONEncoder().encode(fmtSnap) {
+                try? data.write(to: fURL, options: .atomic)
             }
         }
     }
@@ -311,7 +358,7 @@ final class MusicPlayerService: NSObject {
 
     private func getWithRetry(url: URL, retriesLeft: Int = 2, completion: @escaping (Data?, Error?) -> Void) {
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
         session.dataTask(with: req) { [weak self] data, resp, err in
             if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), let data = data {
                 completion(data, nil)
@@ -383,7 +430,14 @@ final class MusicPlayerService: NSObject {
 
     // MARK: - Data loading
 
-    func refreshCatalog(checkHealth: Bool = true) {
+    func refreshCatalog(checkHealth: Bool = true, force: Bool = false) {
+        let lastSync = UserDefaults.standard.double(forKey: "zm_last_catalog_sync_at")
+        let age = Date().timeIntervalSince1970 - lastSync
+        // Stale-while-revalidate: skip heavy re-download when cache is fresh (< 30 min) and non-empty
+        if !force && !library.isEmpty && !availableIds.isEmpty && lastSync > 0 && age < 1800 {
+            if checkHealth { checkServerHealth() }
+            return
+        }
         if checkHealth {
             checkServerHealth()
         }
@@ -425,6 +479,9 @@ final class MusicPlayerService: NSObject {
 
         group.notify(queue: .main) { [weak self] in
             guard let self = self else { return }
+            let oldLibCount = self.library.count
+            let oldAvailCount = self.availableIds.count
+            let oldMaxUpd = self.library.reduce(0.0) { max($0, $1.updated_at ?? 0) }
             if let avail = fetchedAvail {
                 self.availableIds = avail
             }
@@ -441,7 +498,11 @@ final class MusicPlayerService: NSObject {
             } else if hadError {
                 self.setStatus("Đang dùng danh sách đã lưu (mất kết nối mạng).")
             }
-            NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
+            let newMaxUpd = self.library.reduce(0.0) { max($0, $1.updated_at ?? 0) }
+            let changed = force || oldLibCount != self.library.count || oldAvailCount != self.availableIds.count || oldMaxUpd != newMaxUpd
+            if changed {
+                NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
+            }
         }
     }
 
@@ -454,14 +515,119 @@ final class MusicPlayerService: NSObject {
         return favIds.contains(vid)
     }
 
+    func isDisliked(_ vid: String) -> Bool {
+        return taste.dislikedIds.contains(vid)
+    }
+
+    func toggleDislike(_ vid: String) {
+        if taste.dislikedIds.contains(vid) {
+            taste.dislikedIds.remove(vid)
+        } else {
+            taste.dislikedIds.insert(vid)
+            favIds.remove(vid)
+            UserDefaults.standard.set(Array(favIds), forKey: "zm_favs")
+            if let s = library.first(where: { $0.video_id == vid }) {
+                applyTasteDelta(for: s, weight: -2.0)
+            }
+        }
+        persistTaste()
+        NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
+    }
+
     func toggleFavorite(_ vid: String) {
         if favIds.contains(vid) {
             favIds.remove(vid)
+            if let s = library.first(where: { $0.video_id == vid }) {
+                applyTasteDelta(for: s, weight: -1.5)
+            }
         } else {
             favIds.insert(vid)
+            taste.dislikedIds.remove(vid)
+            if let s = library.first(where: { $0.video_id == vid }) {
+                applyTasteDelta(for: s, weight: 3.0)
+            }
         }
+        persistTaste()
         UserDefaults.standard.set(Array(favIds), forKey: "zm_favs")
         NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
+    }
+
+    private func applyTasteDelta(for song: SongSummary, weight: Double) {
+        let aKey = song.primaryArtistKey
+        if !aKey.isEmpty {
+            taste.artistScores[aKey] = max(-5.0, min(30.0, (taste.artistScores[aKey] ?? 0) + weight))
+        }
+        let lKey = song.langCode
+        taste.langScores[lKey] = max(-5.0, min(30.0, (taste.langScores[lKey] ?? 0) + weight * 0.7))
+        let hay = song.normalizedSearch
+        for mood in MoodPreset.allCases {
+            for kw in mood.keywords where hay.contains(kw) {
+                taste.keywordScores[kw] = max(-3.0, min(20.0, (taste.keywordScores[kw] ?? 0) + weight * 0.45))
+            }
+        }
+    }
+
+    private func recordTasteSkipIfQuick() {
+        guard let cur = currentSong, !cur.video_id.hasPrefix("local:") else { return }
+        if !currentSongCompletedRecorded && currentSongPlayedSec > 2 && currentSongPlayedSec < 20 {
+            if let s = library.first(where: { $0.video_id == cur.video_id }) {
+                applyTasteDelta(for: s, weight: -1.2)
+                persistTaste()
+            }
+        }
+    }
+
+    /// Launches a live Mood Station: sets mood, turns on Autoplay, queues curated tracks, and starts playing!
+    func startMoodStation(_ mood: MoodPreset) {
+        currentMood = mood
+        autoplayEnabled = true
+        activeStationName = "Đài · \(mood.label)"
+        NotificationCenter.default.post(name: .zmStationChanged, object: nil)
+
+        let tracks = recommendedSongs(limit: 25, forMood: mood, useGlobalTaste: false)
+        guard let first = tracks.first else {
+            setStatus("Chưa có bài hát phù hợp cho đài \(mood.label).")
+            return
+        }
+        clearQueue()
+        for s in tracks.dropFirst() {
+            addToQueue(s)
+        }
+        loadAndPlay(videoId: first.video_id)
+    }
+
+    func recommendationReasonText() -> String {
+        let topArtists = taste.artistScores
+            .filter { $0.value > 0.8 }
+            .sorted { $0.value > $1.value }
+            .prefix(2)
+            .map { $0.key }
+        let topLang = taste.langScores
+            .filter { $0.value > 0.5 }
+            .sorted { $0.value > $1.value }
+            .first?.key
+        let langLabel: String
+        switch topLang {
+        case "vi": langLabel = "V-Pop"
+        case "en": langLabel = "US-UK"
+        case "kr": langLabel = "K-Pop"
+        case "jp": langLabel = "J-Pop"
+        case "cn": langLabel = "C-Pop"
+        default: langLabel = ""
+        }
+        if !topArtists.isEmpty {
+            let names = topArtists.compactMap { key in
+                library.first(where: { $0.primaryArtistKey == key })?.displayArtist.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            }
+            if !names.isEmpty {
+                let suffix = langLabel.isEmpty ? "" : " · \(langLabel)"
+                return "Vì bạn nghe nhiều \(names.joined(separator: ", "))\(suffix)"
+            }
+        }
+        if !langLabel.isEmpty {
+            return "Tổng hợp theo gu \(langLabel) gần đây của bạn"
+        }
+        return "Tuyển chọn thông minh theo xu hướng nghe"
     }
 
     func currentAlbumName() -> String {
@@ -835,7 +1001,7 @@ final class MusicPlayerService: NSObject {
             return
         }
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
         let task = session.dataTask(with: req) { [weak self] data, resp, err in
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -907,6 +1073,9 @@ final class MusicPlayerService: NSObject {
     }
 
     private func activateSong(detail: SongDetail, streamURL: URL, isLocalCache: Bool, useFadeIn: Bool, pushHistory: Bool) {
+        recordTasteSkipIfQuick()
+        currentSongPlayedSec = 0
+        currentSongCompletedRecorded = false
         if pushHistory, currentSong?.video_id != detail.video_id {
             historyIds.append(detail.video_id)
             if historyIds.count > 40 { historyIds.removeFirst() }
@@ -915,6 +1084,11 @@ final class MusicPlayerService: NSObject {
         recentIds.insert(detail.video_id, at: 0)
         if recentIds.count > 30 { recentIds = Array(recentIds.prefix(30)) }
         UserDefaults.standard.set(recentIds, forKey: "zm_recent_ids")
+        if let summary = library.first(where: { $0.video_id == detail.video_id }) {
+            taste.totalPlays += 1
+            applyTasteDelta(for: summary, weight: 1.0)
+            persistTaste()
+        }
 
         currentSong = detail
         isRestoredPlaceholder = false
@@ -1014,11 +1188,19 @@ final class MusicPlayerService: NSObject {
             let sec = CMTimeGetSeconds(time)
             if sec.isFinite && sec >= 0 {
                 self.currentTime = sec
+                self.currentSongPlayedSec = sec
             }
             if let itemDur = target.currentItem?.duration {
                 let d = CMTimeGetSeconds(itemDur)
                 if d.isFinite && d > 0 {
                     self.duration = d
+                    if !self.currentSongCompletedRecorded && self.currentTime >= d * 0.60,
+                       let vid = self.currentSong?.video_id,
+                       let s = self.library.first(where: { $0.video_id == vid }) {
+                        self.currentSongCompletedRecorded = true
+                        self.applyTasteDelta(for: s, weight: 1.5)
+                        self.persistTaste()
+                    }
                 }
             }
             self.updateActiveLyric()
@@ -1114,10 +1296,24 @@ final class MusicPlayerService: NSObject {
         }
     }
 
+    private func saveThumbToDisk(_ data: Data, videoId: String) {
+        let url = thumbFileURL(videoId)
+        thumbDiskQueue.async {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func loadThumbFromDisk(videoId: String) -> UIImage? {
+        let url = thumbFileURL(videoId)
+        guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else { return nil }
+        artworkCache.setObject(img, forKey: videoId as NSString, cost: data.count)
+        return img
+    }
+
     private func loadArtwork(for song: SongDetail) {
         artworkTask?.cancel()
         let key = song.video_id as NSString
-        if let cached = artworkCache.object(forKey: key) {
+        if let cached = artworkCache.object(forKey: key) ?? loadThumbFromDisk(videoId: song.video_id) {
             currentArtwork = cached
             NotificationCenter.default.post(name: .zmArtworkUpdated, object: nil)
             pushNowPlayingInfo()
@@ -1126,12 +1322,13 @@ final class MusicPlayerService: NSObject {
         let raw = song.thumbnail ?? (baseURL + "/api/thumb/" + song.video_id)
         guard let url = URL(string: raw) else { return }
         var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
         artworkTask = session.dataTask(with: req) { [weak self] data, _, _ in
             guard let self = self, let data = data, let img = UIImage(data: data) else { return }
+            self.saveThumbToDisk(data, videoId: song.video_id)
             DispatchQueue.main.async {
                 guard self.currentSong?.video_id == song.video_id else { return }
-                self.artworkCache.setObject(img, forKey: key)
+                self.artworkCache.setObject(img, forKey: key, cost: data.count)
                 self.currentArtwork = img
                 NotificationCenter.default.post(name: .zmArtworkUpdated, object: nil)
                 self.pushNowPlayingInfo()
@@ -1260,101 +1457,93 @@ final class MusicPlayerService: NSObject {
             completion(cached)
             return
         }
-        guard let url = URL(string: baseURL + "/api/thumb/" + videoId) else {
-            completion(nil)
-            return
-        }
-        var req = URLRequest(url: url)
-        req.setValue("ZunniMusic-iOS12/0.4.0", forHTTPHeaderField: "User-Agent")
-        session.dataTask(with: req) { [weak self] data, _, _ in
-            guard let data = data, let img = UIImage(data: data) else {
+        thumbDiskQueue.async { [weak self] in
+            if let diskImg = self?.loadThumbFromDisk(videoId: videoId) {
+                DispatchQueue.main.async { completion(diskImg) }
+                return
+            }
+            guard let self = self, let url = URL(string: self.baseURL + "/api/thumb/" + videoId) else {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
-            self?.artworkCache.setObject(img, forKey: key)
-            DispatchQueue.main.async { completion(img) }
-        }.resume()
+            var req = URLRequest(url: url)
+            req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
+            self.session.dataTask(with: req) { [weak self] data, _, _ in
+                guard let data = data, let img = UIImage(data: data) else {
+                    DispatchQueue.main.async { completion(nil) }
+                    return
+                }
+                self?.saveThumbToDisk(data, videoId: videoId)
+                self?.artworkCache.setObject(img, forKey: key, cost: data.count)
+                DispatchQueue.main.async { completion(img) }
+            }.resume()
+        }
     }
 
-    func recommendedSongs(limit: Int = 12) -> [SongSummary] {
-        let playablePool = availableIds.isEmpty ? library : library.filter { availableIds.contains($0.video_id) }
+    /// Spotify-style on-device recommendation engine:
+    /// Combines TasteProfile (artists, languages, keywords, favorites, dislikes, quick skips),
+    /// recency cooldown, diversity cap (max 2 tracks/artist), and discovery slots.
+    func recommendedSongs(limit: Int = 12, forMood moodOverride: MoodPreset? = nil, useGlobalTaste: Bool = true) -> [SongSummary] {
+        let playablePool = playableSongs().filter { !taste.dislikedIds.contains($0.video_id) }
         guard !playablePool.isEmpty else { return [] }
 
+        let mood = moodOverride ?? currentMood
         let curId = currentSong?.video_id
-        var candidates = playablePool.filter { $0.video_id != curId }
-        if candidates.isEmpty { candidates = playablePool }
-
-        let curArtist = TextNorm.normalize(currentSong?.displayArtist ?? "")
-        let curLang = currentSong?.category?.lowercased() ?? ""
+        let recentTop = Set(recentIds.prefix(6))
+        let candidates = playablePool.filter { $0.video_id != curId }
+        let pool = candidates.isEmpty ? playablePool : candidates
         let cache = CacheManager.shared
 
-        let scored = candidates.map { s -> (SongSummary, Double) in
-            var score = Double.random(in: 0...2.2)
-            if !curArtist.isEmpty && TextNorm.normalize(s.displayArtist) == curArtist { score += 4.5 }
-            if isFavorite(s.video_id) { score += 1.6 }
-            if cache.isCached(videoId: s.video_id) { score += 1.0 }
-            if historyIds.contains(s.video_id) { score -= 2.5 }
-
-            switch currentMood {
-            case .auto:
-                if !curLang.isEmpty && s.langCode == curLang { score += 2.2 }
-            case .vi:
-                score += (s.langCode == "vi") ? 7.5 : -2.0
-            case .intl:
-                score += (s.langCode != "vi") ? 7.5 : -2.0
-            default:
+        let scored = pool.map { s -> (SongSummary, Double) in
+            var score = Double.random(in: 0...1.6)
+            let aKey = s.primaryArtistKey
+            if useGlobalTaste {
+                if let aAff = taste.artistScores[aKey] { score += min(6.5, aAff * 0.85) }
+                if let lAff = taste.langScores[s.langCode] { score += min(4.2, lAff * 0.65) }
                 let hay = s.normalizedSearch
-                for kw in currentMood.keywords {
-                    if hay.contains(kw) { score += 4.0 }
+                for (kw, w) in taste.keywordScores where w > 0.3 && hay.contains(kw) {
+                    score += min(3.5, w * 0.5)
                 }
-                if !curLang.isEmpty && s.langCode == curLang { score += 1.0 }
+            }
+            if isFavorite(s.video_id) { score += 1.8 }
+            if cache.isCached(videoId: s.video_id) { score += 0.6 }
+            if recentTop.contains(s.video_id) { score -= 4.0 }
+            else if historyIds.contains(s.video_id) { score -= 1.8 }
+
+            if mood != .auto {
+                switch mood {
+                case .vi:
+                    score += (s.langCode == "vi") ? 9.0 : -4.0
+                case .intl:
+                    score += (s.langCode != "vi") ? 9.0 : -4.0
+                default:
+                    let hay = s.normalizedSearch
+                    var kwHit = false
+                    for kw in mood.keywords where hay.contains(kw) {
+                        score += 5.5
+                        kwHit = true
+                    }
+                    if !kwHit { score -= 1.2 }
+                }
             }
             return (s, score)
-        }
+        }.sorted { $0.1 > $1.1 }
 
-        return scored.sorted { $0.1 > $1.1 }.prefix(limit).map { $0.0 }
+        // Diversity cap: max 2 tracks per artist so Home/Station always feels like Spotify Daily Mix
+        var result: [SongSummary] = []
+        var artistCounts: [String: Int] = [:]
+        for (song, _) in scored {
+            let k = song.primaryArtistKey
+            if (artistCounts[k] ?? 0) >= 2 { continue }
+            artistCounts[k] = (artistCounts[k] ?? 0) + 1
+            result.append(song)
+            if result.count >= limit { break }
+        }
+        return result
     }
 
     private func pickNextSong() -> SongSummary? {
-        let playablePool = availableIds.isEmpty ? library : library.filter { availableIds.contains($0.video_id) }
-        guard !playablePool.isEmpty else { return nil }
-
-        let curId = currentSong?.video_id
-        var candidates = playablePool.filter { $0.video_id != curId && !historyIds.contains($0.video_id) }
-        if candidates.isEmpty { candidates = playablePool.filter { $0.video_id != curId } }
-        if candidates.isEmpty { candidates = playablePool }
-
-        let curArtist = TextNorm.normalize(currentSong?.displayArtist ?? "")
-        let curLang = currentSong?.category?.lowercased() ?? ""
-
-        var best: SongSummary = candidates[0]
-        var bestScore: Double = -999
-        let sample = candidates.count > 160 ? Array(candidates.shuffled().prefix(160)) : candidates
-
-        for s in sample {
-            var score = Double.random(in: 0...2.5)
-            if !curArtist.isEmpty && TextNorm.normalize(s.displayArtist) == curArtist { score += 1.5 }
-            switch currentMood {
-            case .auto:
-                if !curLang.isEmpty && s.langCode == curLang { score += 2.2 }
-                if isFavorite(s.video_id) { score += 1.0 }
-            case .vi:
-                score += (s.langCode == "vi") ? 8.0 : -2.0
-            case .intl:
-                score += (s.langCode != "vi") ? 8.0 : -2.0
-            default:
-                let hay = s.normalizedSearch
-                for kw in currentMood.keywords {
-                    if hay.contains(kw) { score += 4.0 }
-                }
-                if !curLang.isEmpty && s.langCode == curLang { score += 1.2 }
-            }
-            if score > bestScore {
-                bestScore = score
-                best = s
-            }
-        }
-        return best
+        return recommendedSongs(limit: 8).shuffled().first ?? playableSongs().first
     }
 
     func activeLyricText() -> String? {

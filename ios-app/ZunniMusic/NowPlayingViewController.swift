@@ -13,9 +13,10 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let artAlphaMask = CAGradientLayer()
     private let topScrim = CAGradientLayer()
 
-    // Tiny grabber pill at very top (BitChord style)
+    // Tiny grabber pill + station kicker at very top (BitChord style)
     private let grabberBtn = UIButton(type: .custom)
     private let grabberPill = UIView()
+    private let stationLabel = UILabel()
 
     // Mode 1 & 2 compact mini-header (thumb + title/artist + heart + more)
     private let miniHeader = UIView()
@@ -173,6 +174,17 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             grabberPill.centerYAnchor.constraint(equalTo: grabberBtn.centerYAnchor),
             grabberPill.widthAnchor.constraint(equalToConstant: 38),
             grabberPill.heightAnchor.constraint(equalToConstant: 5)
+        ])
+
+        stationLabel.translatesAutoresizingMaskIntoConstraints = false
+        stationLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        stationLabel.textColor = UIColor(white: 1.0, alpha: 0.85)
+        stationLabel.textAlignment = .center
+        stationLabel.isHidden = true
+        view.addSubview(stationLabel)
+        NSLayoutConstraint.activate([
+            stationLabel.topAnchor.constraint(equalTo: grabberBtn.bottomAnchor, constant: 0),
+            stationLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor)
         ])
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
@@ -477,21 +489,41 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         let isQueue = (mode == 2)
 
         lyricsVC.setActive(isLyrics)
-        let changes = {
-            self.artworkView.alpha = isPlayer ? 1.0 : 0.0
-            self.topScrim.opacity = isPlayer ? 1.0 : 0.0
-            self.playerMetaBlock.isHidden = !isPlayer
-            self.miniHeader.isHidden = isPlayer
-            self.panelHost.isHidden = isPlayer
-            self.lyricsVC.view.isHidden = !isLyrics
-            self.queueVC.view.isHidden = !isQueue
-            self.statusLabel.isHidden = !isPlayer || self.svc.statusMessage.isEmpty
-            self.syncBottomIcons()
-        }
-        if animated {
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction], animations: changes, completion: nil)
+        // Clean non-overlapping crossfade (fixes f_06 duplicate title/artwork flash!)
+        artworkView.layer.removeAllAnimations()
+        panelHost.layer.removeAllAnimations()
+        self.playerMetaBlock.isHidden = !isPlayer
+        self.miniHeader.isHidden = isPlayer
+        self.lyricsVC.view.isHidden = !isLyrics
+        self.queueVC.view.isHidden = !isQueue
+        self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
+        self.statusLabel.isHidden = !isPlayer || self.svc.statusMessage.isEmpty && !self.svc.isBuffering
+        self.syncBottomIcons()
+
+        if isPlayer {
+            self.panelHost.isHidden = true
+            self.artworkView.isHidden = false
+            self.topScrim.opacity = 1.0
+            if animated {
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                    self.artworkView.alpha = 1.0
+                }, completion: nil)
+            } else {
+                self.artworkView.alpha = 1.0
+            }
         } else {
-            changes()
+            self.artworkView.alpha = 0.0
+            self.artworkView.isHidden = true
+            self.topScrim.opacity = 0.0
+            self.panelHost.isHidden = false
+            if animated {
+                self.panelHost.alpha = 0.0
+                UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                    self.panelHost.alpha = 1.0
+                }, completion: nil)
+            } else {
+                self.panelHost.alpha = 1.0
+            }
         }
         updateLyricDisplayLinkState()
     }
@@ -511,6 +543,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         nc.addObserver(self, selector: #selector(syncProgress), name: .zmProgressUpdated, object: nil)
         nc.addObserver(self, selector: #selector(syncStatus), name: .zmStatusMessage, object: nil)
         nc.addObserver(self, selector: #selector(syncStatus), name: .zmBufferingChanged, object: nil)
+        nc.addObserver(self, selector: #selector(syncStation), name: .zmStationChanged, object: nil)
         nc.addObserver(self, selector: #selector(syncFav), name: .zmLibraryUpdated, object: nil)
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
         nc.addObserver(self, selector: #selector(onAppDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -593,6 +626,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         miniSub.text = sub
         playBtn.setImage(svc.isPlaying ? PlayerIcons.pauseLarge() : PlayerIcons.playLarge(), for: .normal)
         syncSleepStatus()
+        syncStation()
         syncArtwork()
         syncLyrics()
         syncProgress()
@@ -604,6 +638,15 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         let s = svc.sleepTimerLabel()
         sleepStatusLbl.isHidden = (s == "Tắt")
         sleepStatusLbl.text = s == "Tắt" ? nil : "☾ Hẹn giờ tắt: \(s)"
+    }
+
+    @objc private func syncStation() {
+        if let st = svc.activeStationName, !st.isEmpty {
+            stationLabel.text = "Đang phát \(st)"
+            stationLabel.isHidden = (mode != 0)
+        } else {
+            stationLabel.isHidden = true
+        }
     }
 
     @objc private func syncArtwork() {
@@ -682,6 +725,14 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     @objc private func onMore() {
         guard let song = svc.currentSong else { return }
         let sheet = UIAlertController(title: song.displayTitle, message: svc.currentArtistAlbumText(), preferredStyle: .actionSheet)
+        let favTitle = svc.isFavorite(song.video_id) ? "Bỏ yêu thích" : "Thích bài này (Gợi ý nhiều hơn)"
+        sheet.addAction(UIAlertAction(title: favTitle, style: .default) { [weak self] _ in
+            self?.svc.toggleFavorite(song.video_id)
+        })
+        let disTitle = svc.isDisliked(song.video_id) ? "Bỏ đánh dấu không thích" : "Không thích (Ít gợi ý hơn)"
+        sheet.addAction(UIAlertAction(title: disTitle, style: .destructive) { [weak self] _ in
+            self?.svc.toggleDislike(song.video_id)
+        })
         let lockTitle = svc.lockLyricsEnabled ? "Tắt lời màn khóa" : "Bật lời màn khóa"
         sheet.addAction(UIAlertAction(title: lockTitle, style: .default) { [weak self] _ in
             self?.svc.lockLyricsEnabled.toggle()

@@ -220,7 +220,7 @@ final class LibraryViewController: UIViewController {
         setNeedsStatusBarAppearanceUpdate()
     }
 
-    @objc private func onPullRefresh() { svc.refreshCatalog() }
+    @objc private func onPullRefresh() { svc.refreshCatalog(force: true) }
     @objc private func onDataUpdated() {
         refresher.endRefreshing()
         refreshContent()

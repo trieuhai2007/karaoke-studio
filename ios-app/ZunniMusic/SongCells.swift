@@ -867,25 +867,23 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
 
         let playBtn = UIButton(type: .system)
         playBtn.setTitle("  ▶  Phát", for: .normal)
-        playBtn.setTitleColor(.white, for: .normal)
-        playBtn.backgroundColor = p.accent
-        playBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .bold)
-        playBtn.layer.cornerRadius = 21
-        playBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        playBtn.setTitleColor(p.accent, for: .normal)
+        playBtn.backgroundColor = p.surface
+        playBtn.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
+        playBtn.layer.cornerRadius = 9
+        playBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         playBtn.addTarget(self, action: #selector(onPlayAll), for: .touchUpInside)
         playBtn.enableSpringTap()
 
         let shufBtn = UIButton(type: .system)
         shufBtn.setTitle("  Trộn bài", for: .normal)
         shufBtn.setImage(PlayerIcons.shuffle(), for: .normal)
-        shufBtn.tintColor = p.text
-        shufBtn.setTitleColor(p.text, for: .normal)
+        shufBtn.tintColor = p.accent
+        shufBtn.setTitleColor(p.accent, for: .normal)
         shufBtn.backgroundColor = p.surface
-        shufBtn.layer.borderWidth = 1
-        shufBtn.layer.borderColor = p.border.cgColor
-        shufBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        shufBtn.layer.cornerRadius = 21
-        shufBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        shufBtn.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
+        shufBtn.layer.cornerRadius = 9
+        shufBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         shufBtn.addTarget(self, action: #selector(onShufflePlay), for: .touchUpInside)
         shufBtn.enableSpringTap()
 

@@ -190,7 +190,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.4.3"
+                cell.detailTextLabel?.text = "v0.5.0"
                 cell.selectionStyle = .none
             }
         }
@@ -216,9 +216,9 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                     : "Không kết nối được server. App vẫn phát được các bài đã cache trên máy."
                 self?.showAlert(title: ok ? "Server hoạt động" : "Mất kết nối", message: msg)
             }
-            svc.refreshCatalog(checkHealth: false)
+            svc.refreshCatalog(checkHealth: false, force: true)
         case (3, 1):
-            svc.refreshCatalog()
+            svc.refreshCatalog(force: true)
             showAlert(title: "Đang làm mới", message: "Đang tải lại danh sách bài hát mới nhất từ Cloud...")
         default:
             break

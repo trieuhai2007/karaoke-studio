@@ -106,7 +106,7 @@ final class CacheManager {
 
             let tmp = self.cacheDir.appendingPathComponent("\(self.safeBaseName(videoId)).part")
             var req = URLRequest(url: remoteURL)
-            req.setValue("ZunniMusic-iOS12/0.4.3", forHTTPHeaderField: "User-Agent")
+            req.setValue("ZunniMusic-iOS12/0.5.0", forHTTPHeaderField: "User-Agent")
 
             let task = URLSession.shared.downloadTask(with: req) { [weak self] loc, resp, err in
                 guard let self = self else {

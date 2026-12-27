@@ -10,11 +10,33 @@ struct AvailableResponse: Decodable {
     let total: Int?
 }
 
+struct TasteProfile: Codable {
+    var artistScores: [String: Double] = [:]
+    var langScores: [String: Double] = [:]
+    var keywordScores: [String: Double] = [:]
+    var dislikedIds: Set<String> = []
+    var totalPlays: Int = 0
+}
+
+private func zmHasRange(_ s: String, _ range: ClosedRange<UInt32>) -> Bool {
+    for sc in s.unicodeScalars where range.contains(sc.value) {
+        return true
+    }
+    return false
+}
 struct UserPlaylist: Codable, Equatable {
     let id: String
     var name: String
     var songIds: [String]
     let createdAt: Double
+}
+
+extension SongSummary {
+    var primaryArtistKey: String {
+        let raw = displayArtist
+        let primary = raw.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? raw
+        return TextNorm.normalize(primary.isEmpty ? raw : primary)
+    }
 }
 
 struct SongSummary: Codable {
@@ -54,10 +76,11 @@ struct SongSummary: Codable {
             return c
         }
         let hay = displayTitle + " " + displayArtist
-        if hay.range(of: "[\\u{AC00}-\\u{D7AF}]", options: .regularExpression) != nil { return "kr" }
-        if hay.range(of: "[\\u{3040}-\\u{30FF}]", options: .regularExpression) != nil { return "jp" }
-        if hay.range(of: "[\\u{4E00}-\\u{9FFF}]", options: .regularExpression) != nil { return "cn" }
-        if hay.range(of: "[àáảãạăắằẳẵặâấầẩẫậèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵđ]", options: [.regularExpression, .caseInsensitive]) != nil {
+        if zmHasRange(hay, 0xAC00...0xD7AF) { return "kr" }
+        if zmHasRange(hay, 0x3040...0x30FF) { return "jp" }
+        if zmHasRange(hay, 0x4E00...0x9FFF) { return "cn" }
+        let viChars = CharacterSet(charactersIn: "àáảãạăắằẳẵặâấầẩẫậèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵđÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴĐ")
+        if hay.rangeOfCharacter(from: viChars) != nil {
             return "vi"
         }
         return "en"
@@ -145,24 +168,64 @@ enum TextNorm {
 
 enum Romanizer {
     /// Returns true if text contains Hangul, Hiragana, Katakana, or CJK Unified Ideographs.
+    /// Uses pure Unicode scalar checks (100% safe across all iOS 12+ ICU versions).
     static func needsRomanization(_ text: String) -> Bool {
-        return text.range(of: "[\\u{AC00}-\\u{D7AF}\\u{3040}-\\u{30FF}\\u{4E00}-\\u{9FFF}]", options: .regularExpression) != nil
+        return zmHasRange(text, 0xAC00...0xD7AF)
+            || zmHasRange(text, 0x3040...0x30FF)
+            || zmHasRange(text, 0x4E00...0x9FFF)
     }
 
-    /// Lightweight on-device iOS 12+ CoreFoundation transliteration for KR / JP / CN lyrics.
+    private static func japaneseRomaji(_ text: String) -> String {
+        let cfStr = text as CFString
+        let tok = CFStringTokenizerCreate(
+            kCFAllocatorDefault,
+            cfStr,
+            CFRangeMake(0, CFStringGetLength(cfStr)),
+            kCFStringTokenizerUnitWord,
+            Locale(identifier: "ja") as CFLocale
+        )
+        var parts: [String] = []
+        var type = CFStringTokenizerAdvanceToNextToken(tok)
+        let ns = text as NSString
+        while type != [] {
+            let r = CFStringTokenizerGetCurrentTokenRange(tok)
+            if let lat = CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription) as? String, !lat.isEmpty {
+                let cleaned = lat
+                    .replacingOccurrences(of: "~tsu", with: "t")
+                    .replacingOccurrences(of: "~", with: "")
+                parts.append(cleaned)
+            } else if r.location >= 0 && r.location + r.length <= ns.length {
+                parts.append(ns.substring(with: NSRange(location: r.location, length: r.length)))
+            }
+            type = CFStringTokenizerAdvanceToNextToken(tok)
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// Lightweight on-device iOS 12+ transliteration:
+    /// - Japanese (Kana/Kanji) -> CFStringTokenizer Romaji
+    /// - Korean (Hangul) -> CFStringTransform Latin
+    /// - Chinese (Hanzi) -> CFStringTransform Mandarin Latin (Pinyin)
     static func romanize(_ text: String) -> String? {
         guard needsRomanization(text) else { return nil }
-        let mutable = NSMutableString(string: text)
-        // Prefer Mandarin Latin for pure CJK (without Kana/Hangul) so Pinyin reads naturally
-        let hasKana = text.range(of: "[\\u{3040}-\\u{30FF}]", options: .regularExpression) != nil
-        let hasHangul = text.range(of: "[\\u{AC00}-\\u{D7AF}]", options: .regularExpression) != nil
-        if !hasKana && !hasHangul {
+        let hasKana = zmHasRange(text, 0x3040...0x30FF)
+        let hasHangul = zmHasRange(text, 0xAC00...0xD7AF)
+        let rawResult: String
+        if hasKana {
+            rawResult = japaneseRomaji(text)
+        } else if !hasHangul {
+            let mutable = NSMutableString(string: text)
             CFStringTransform(mutable, nil, kCFStringTransformMandarinLatin, false)
+            rawResult = mutable as String
         } else {
+            let mutable = NSMutableString(string: text)
             CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+            rawResult = mutable as String
         }
-        let result = (mutable as String)
+        let result = rawResult
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: " ,", with: ",")
+            .replacingOccurrences(of: " .", with: ".")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if result.isEmpty || result.lowercased() == text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             return nil
