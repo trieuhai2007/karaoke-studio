@@ -56,6 +56,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let queueIconBtn = UIButton(type: .system)
 
     private var artHeightConstraint: NSLayoutConstraint?
+    private var modeMorphView: UIImageView?
     private var lyricDisplayLink: CADisplayLink?
     private var isVisible = false
     private var isDraggingSlider = false
@@ -508,9 +509,10 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         return img
     }
 
-    // MARK: - Mode Switching (seamless full-screen!)
+    // MARK: - Mode Switching (Apple Music-style artwork morph into miniThumb!)
 
     private func applyMode(_ newMode: Int, animated: Bool) {
+        let prevMode = mode
         mode = newMode
         let isPlayer = (mode == 0)
         let isLyrics = (mode == 1)
@@ -531,38 +533,114 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             lyricsVC?.view.isHidden = true
             queueVC?.view.isHidden = true
         }
-        // Clean non-overlapping crossfade (fixes f_06 duplicate title/artwork flash!)
+
         artworkView.layer.removeAllAnimations()
         panelHost.layer.removeAllAnimations()
+        miniHeader.layer.removeAllAnimations()
+        modeMorphView?.removeFromSuperview()
+        modeMorphView = nil
+
         self.playerMetaBlock.isHidden = !isPlayer
-        self.miniHeader.isHidden = isPlayer
         self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
-        self.statusLabel.isHidden = !isPlayer || self.svc.statusMessage.isEmpty && !self.svc.isBuffering
+        self.statusLabel.isHidden = !isPlayer || (self.svc.statusMessage.isEmpty && !self.svc.isBuffering)
         self.syncBottomIcons()
 
-        if isPlayer {
-            self.panelHost.isHidden = true
-            self.artworkView.isHidden = false
-            self.topScrim.opacity = 1.0
-            if animated {
-                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
-                    self.artworkView.alpha = 1.0
-                }, completion: nil)
+        let shouldMorph = animated && prevMode != newMode && ((prevMode == 0 && !isPlayer) || (prevMode != 0 && isPlayer)) && svc.currentArtwork != nil
+        if shouldMorph, let img = svc.currentArtwork {
+            view.layoutIfNeeded()
+            let fullFrame = artworkView.frame.width > 10 ? artworkView.frame : CGRect(x: 0, y: 0, width: view.bounds.width, height: view.bounds.height * 0.64)
+            let thumbFrame = miniThumb.convert(miniThumb.bounds, to: view)
+            let targetMiniFrame = thumbFrame.width > 10 ? thumbFrame : CGRect(x: 20, y: view.safeAreaInsets.top + 29, width: 44, height: 44)
+
+            let morph = UIImageView(image: img)
+            morph.contentMode = .scaleAspectFill
+            morph.clipsToBounds = true
+            morph.frame = isPlayer ? targetMiniFrame : fullFrame
+            morph.layer.cornerRadius = isPlayer ? 7 : 0
+            view.addSubview(morph)
+            modeMorphView = morph
+
+            artworkView.isHidden = true
+            miniThumb.isHidden = true
+
+            if isPlayer {
+                self.miniHeader.isHidden = false
+                self.panelHost.isHidden = false
+                self.playerMetaBlock.alpha = 0.0
+                self.topScrim.opacity = 1.0
+                UIView.animate(
+                    withDuration: 0.40,
+                    delay: 0,
+                    usingSpringWithDamping: 0.86,
+                    initialSpringVelocity: 0.35,
+                    options: [.curveEaseOut, .allowUserInteraction],
+                    animations: {
+                        morph.frame = fullFrame
+                        morph.layer.cornerRadius = 0
+                        self.panelHost.alpha = 0.0
+                        self.panelHost.transform = CGAffineTransform(translationX: 0, y: 18)
+                        self.miniHeader.alpha = 0.0
+                        self.playerMetaBlock.alpha = 1.0
+                    },
+                    completion: { _ in
+                        self.miniHeader.isHidden = true
+                        self.miniHeader.alpha = 1.0
+                        self.panelHost.isHidden = true
+                        self.panelHost.transform = .identity
+                        self.panelHost.alpha = 1.0
+                        self.miniThumb.isHidden = false
+                        self.artworkView.alpha = 1.0
+                        self.artworkView.isHidden = (self.mode != 0)
+                        morph.removeFromSuperview()
+                        if self.modeMorphView === morph { self.modeMorphView = nil }
+                    }
+                )
             } else {
-                self.artworkView.alpha = 1.0
+                self.miniHeader.isHidden = false
+                self.miniHeader.alpha = 0.0
+                self.miniHeader.transform = CGAffineTransform(translationX: 0, y: 16)
+                self.panelHost.isHidden = false
+                self.panelHost.alpha = 0.0
+                self.panelHost.transform = CGAffineTransform(translationX: 0, y: 22)
+                self.topScrim.opacity = 0.0
+                UIView.animate(
+                    withDuration: 0.42,
+                    delay: 0,
+                    usingSpringWithDamping: 0.86,
+                    initialSpringVelocity: 0.35,
+                    options: [.curveEaseOut, .allowUserInteraction],
+                    animations: {
+                        morph.frame = targetMiniFrame
+                        morph.layer.cornerRadius = 7
+                        self.miniHeader.alpha = 1.0
+                        self.miniHeader.transform = .identity
+                        self.panelHost.alpha = 1.0
+                        self.panelHost.transform = .identity
+                    },
+                    completion: { _ in
+                        self.miniThumb.isHidden = false
+                        morph.removeFromSuperview()
+                        if self.modeMorphView === morph { self.modeMorphView = nil }
+                    }
+                )
             }
         } else {
-            self.artworkView.alpha = 0.0
-            self.artworkView.isHidden = true
-            self.topScrim.opacity = 0.0
-            self.panelHost.isHidden = false
-            if animated {
-                self.panelHost.alpha = 0.0
-                UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
-                    self.panelHost.alpha = 1.0
-                }, completion: nil)
+            self.miniHeader.isHidden = isPlayer
+            self.miniHeader.alpha = 1.0
+            self.miniHeader.transform = .identity
+            self.miniThumb.isHidden = false
+            self.panelHost.transform = .identity
+            self.panelHost.alpha = 1.0
+            if isPlayer {
+                self.panelHost.isHidden = true
+                self.artworkView.isHidden = false
+                self.artworkView.alpha = 1.0
+                self.topScrim.opacity = 1.0
             } else {
-                self.panelHost.alpha = 1.0
+                self.artworkView.alpha = 0.0
+                self.artworkView.isHidden = true
+                self.topScrim.opacity = 0.0
+                self.panelHost.isHidden = false
             }
         }
         updateLyricDisplayLinkState()
@@ -663,7 +741,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         titleLabel.text = t
         artistAlbumLabel.text = sub
         miniTitle.text = t
-        miniSub.text = sub
+        miniSub.text = svc.currentSong?.displayArtist ?? ""
         playBtn.setImage(svc.isPlaying ? PlayerIcons.pauseLarge() : PlayerIcons.playLarge(), for: .normal)
         syncSleepStatus()
         syncStation()

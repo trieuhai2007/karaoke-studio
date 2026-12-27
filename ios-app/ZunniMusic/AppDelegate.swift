@@ -10,6 +10,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
         let win = UIWindow(frame: UIScreen.main.bounds)
+        win.backgroundColor = .black
         let tabs = MainTabBarController()
         mainTabs = tabs
         win.rootViewController = tabs
@@ -396,6 +397,7 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         }
         let np = NowPlayingViewController()
         np.modalPresentationStyle = .overFullScreen
+        np.modalPresentationCapturesStatusBarAppearance = true
         np.transitioningDelegate = self
         np.onDismissPanProgress = { [weak self] openFrac in
             self?.applyBackdropProgress(openFrac)

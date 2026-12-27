@@ -175,7 +175,7 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
         titleLbl.textColor = p.text
         titleLbl.font = UIFont.systemFont(ofSize: 14, weight: .bold)
-        titleLbl.text = section == 0 ? "Tiếp theo trong hàng chờ (\(svc.queue.count))" : "Tiếp tục phát · \(svc.currentMood.label)"
+        titleLbl.text = section == 0 ? "Hàng chờ (\(svc.queue.count))" : "Tiếp tục phát"
         container.addSubview(titleLbl)
 
         NSLayoutConstraint.activate([
@@ -225,7 +225,8 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
             palette: activePalette,
             isCurrent: false,
             isCached: cache.isCached(videoId: s.video_id),
-            showArtwork: true
+            showArtwork: true,
+            showAlbum: false
         )
         if indexPath.section == 1 {
             cell.moreBtn.setImage(TabIcons.plus(), for: .normal)
@@ -273,9 +274,37 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         }
     }
 
-    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
-        if indexPath.section == 0 && editingStyle == .delete {
-            svc.removeFromQueue(at: indexPath.row)
+    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let s = indexPath.section == 0 ? svc.queue[indexPath.row] : autoplayPreview[indexPath.row]
+        let title = indexPath.section == 0 ? "Phát tiếp" : "Thêm chờ"
+        let act = UIContextualAction(style: .normal, title: title) { [weak self] _, _, done in
+            self?.svc.addToQueue(s, playNext: indexPath.section == 0)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            done(true)
         }
+        act.backgroundColor = activePalette.accent
+        let cfg = UISwipeActionsConfiguration(actions: [act])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
+    }
+
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let isQueue = (indexPath.section == 0)
+        let title = isQueue ? "Xóa" : "Ẩn"
+        let act = UIContextualAction(style: .destructive, title: title) { [weak self] _, _, done in
+            guard let self = self else { done(false); return }
+            if isQueue {
+                self.svc.removeFromQueue(at: indexPath.row)
+            } else {
+                let s = self.autoplayPreview[indexPath.row]
+                self.svc.toggleDislike(s.video_id)
+                self.reloadAll()
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            done(true)
+        }
+        let cfg = UISwipeActionsConfiguration(actions: [act])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
     }
 }

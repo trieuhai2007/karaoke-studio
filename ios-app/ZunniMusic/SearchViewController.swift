@@ -419,6 +419,40 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         if asTabRoot { onSelectSong?() }
         else { dismiss(animated: true) { [weak self] in self?.onSelectSong?() } }
     }
+
+    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard !showingSuggestions && indexPath.section == 2 else { return nil }
+        let s = songHits[indexPath.row]
+        let act = UIContextualAction(style: .normal, title: "Thêm chờ") { [weak self] _, _, done in
+            self?.svc.addToQueue(s, playNext: false)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            done(true)
+        }
+        act.backgroundColor = theme.palette.accent
+        let cfg = UISwipeActionsConfiguration(actions: [act])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
+    }
+
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard !showingSuggestions && indexPath.section == 2 else { return nil }
+        let s = songHits[indexPath.row]
+        let isCached = cache.isCached(videoId: s.video_id)
+        let act = UIContextualAction(style: .destructive, title: isCached ? "Xóa tải" : "Ẩn") { [weak self] _, _, done in
+            guard let self = self else { done(false); return }
+            if isCached {
+                self.cache.removeCached(videoId: s.video_id)
+                tableView.reloadRows(at: [indexPath], with: .fade)
+            } else {
+                self.svc.toggleDislike(s.video_id)
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            done(true)
+        }
+        let cfg = UISwipeActionsConfiguration(actions: [act])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
+    }
 }
 
 /// Shared Apple Music iOS 12 styled action sheet for any song (supports both `...` tap and long-press).

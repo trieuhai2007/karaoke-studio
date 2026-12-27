@@ -120,7 +120,8 @@ final class ArtworkSongCell: UITableViewCell {
         isCurrent: Bool,
         isCached: Bool,
         trackNumber: Int? = nil,
-        showArtwork: Bool = true
+        showArtwork: Bool = true,
+        showAlbum: Bool = true
     ) {
         if let n = trackNumber {
             trackNumLabel.isHidden = false
@@ -134,7 +135,7 @@ final class ArtworkSongCell: UITableViewCell {
         artView.backgroundColor = palette.isDark ? UIColor(white: 0.14, alpha: 1.0) : UIColor(white: 0.88, alpha: 1.0)
         titleLbl.text = (isCached ? "● " : "") + song.displayTitle
         titleLbl.textColor = isCurrent ? palette.accent : palette.text
-        subLbl.text = trackNumber != nil ? song.displayArtist : song.artistAlbumSubtitle
+        subLbl.text = (trackNumber != nil || !showAlbum) ? song.displayArtist : song.artistAlbumSubtitle
         subLbl.textColor = palette.subText
         durLbl.text = (song.duration ?? 0) > 0 ? MusicPlayerService.formatTime(song.duration ?? 0) : ""
         durLbl.textColor = palette.subText.withAlphaComponent(0.75)
@@ -1041,10 +1042,50 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         onOpenNowPlaying?()
     }
 
-    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
-        guard let pid = playlistId, editingStyle == .delete else { return }
-        let removed = songs.remove(at: indexPath.row)
-        svc.removeSong(removed.video_id, fromPlaylist: pid)
-        tableView.deleteRows(at: [indexPath], with: .automatic)
+    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let s = song(at: indexPath)
+        let addAct = UIContextualAction(style: .normal, title: "Thêm chờ") { [weak self] _, _, done in
+            self?.svc.addToQueue(s, playNext: false)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            done(true)
+        }
+        addAct.backgroundColor = theme.palette.accent
+        let cfg = UISwipeActionsConfiguration(actions: [addAct])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
+    }
+
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let s = song(at: indexPath)
+        let title: String
+        if playlistId != nil {
+            title = "Xóa"
+        } else if cache.isCached(videoId: s.video_id) {
+            title = "Xóa tải"
+        } else {
+            title = "Ẩn"
+        }
+        let delAct = UIContextualAction(style: .destructive, title: title) { [weak self] _, _, done in
+            guard let self = self else { done(false); return }
+            if let pid = self.playlistId {
+                self.svc.removeSong(s.video_id, fromPlaylist: pid)
+                if !self.useAZSections && indexPath.row < self.songs.count {
+                    self.songs.remove(at: indexPath.row)
+                    tableView.deleteRows(at: [indexPath], with: .automatic)
+                } else {
+                    tableView.reloadData()
+                }
+            } else if self.cache.isCached(videoId: s.video_id) {
+                self.cache.removeCached(videoId: s.video_id)
+                tableView.reloadRows(at: [indexPath], with: .fade)
+            } else {
+                self.svc.toggleDislike(s.video_id)
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            done(true)
+        }
+        let cfg = UISwipeActionsConfiguration(actions: [delAct])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
     }
 }
