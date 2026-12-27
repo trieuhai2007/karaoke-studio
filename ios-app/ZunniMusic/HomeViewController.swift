@@ -261,7 +261,8 @@ final class HomeViewController: UIViewController {
             stack.topAnchor.constraint(equalTo: scroll.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor)
+            stack.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.heightAnchor)
         ])
         contentStack.addArrangedSubview(container)
     }
@@ -402,6 +403,7 @@ final class HomeViewController: UIViewController {
         let card = UIButton(type: .custom)
         card.translatesAutoresizingMaskIntoConstraints = false
         card.widthAnchor.constraint(equalToConstant: 132).isActive = true
+        card.heightAnchor.constraint(equalToConstant: 176).isActive = true
         card.enableSpringTap()
 
         let imgView = UIImageView()
@@ -446,7 +448,8 @@ final class HomeViewController: UIViewController {
 
             aLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 1),
             aLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            aLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor)
+            aLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            aLbl.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor)
         ])
 
         if let cached = svc.cachedThumbnail(videoId: videoId) {

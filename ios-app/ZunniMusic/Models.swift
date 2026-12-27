@@ -47,6 +47,48 @@ struct SongSummary: Codable {
     let duration: Double?
     let category: String?
     let updated_at: Double?
+    let year: Int?
+    let genre: String?
+    let track_number: Int?
+    let disc_number: Int?
+
+    init(
+        video_id: String,
+        title: String?,
+        artist: String?,
+        album: String?,
+        duration: Double?,
+        category: String?,
+        updated_at: Double?,
+        year: Int? = nil,
+        genre: String? = nil,
+        track_number: Int? = nil,
+        disc_number: Int? = nil
+    ) {
+        self.video_id = video_id
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.duration = duration
+        self.category = category
+        self.updated_at = updated_at
+        self.year = year
+        self.genre = genre
+        self.track_number = track_number
+        self.disc_number = disc_number
+    }
+
+    static func sortAlbumTracks(_ list: [SongSummary]) -> [SongSummary] {
+        return list.sorted { a, b in
+            let da = (a.disc_number ?? 0) > 0 ? a.disc_number! : 999
+            let db = (b.disc_number ?? 0) > 0 ? b.disc_number! : 999
+            if da != db { return da < db }
+            let ta = (a.track_number ?? 0) > 0 ? a.track_number! : 999
+            let tb = (b.track_number ?? 0) > 0 ? b.track_number! : 999
+            if ta != tb { return ta < tb }
+            return a.displayTitle.localizedCaseInsensitiveCompare(b.displayTitle) == .orderedAscending
+        }
+    }
 
     var displayTitle: String {
         let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -136,6 +178,48 @@ struct SongDetail: Decodable {
     let ttml: String?
     let lrc: String?
     let category: String?
+    let year: Int?
+    let genre: String?
+    let track_number: Int?
+    let disc_number: Int?
+
+    init(
+        video_id: String,
+        title: String?,
+        artist: String?,
+        album: String?,
+        duration: Double?,
+        offset_ms: Double?,
+        thumbnail: String?,
+        music_url: String?,
+        music_mp3_url: String?,
+        original_url: String?,
+        ttml: String?,
+        lrc: String?,
+        category: String?,
+        year: Int? = nil,
+        genre: String? = nil,
+        track_number: Int? = nil,
+        disc_number: Int? = nil
+    ) {
+        self.video_id = video_id
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.duration = duration
+        self.offset_ms = offset_ms
+        self.thumbnail = thumbnail
+        self.music_url = music_url
+        self.music_mp3_url = music_mp3_url
+        self.original_url = original_url
+        self.ttml = ttml
+        self.lrc = lrc
+        self.category = category
+        self.year = year
+        self.genre = genre
+        self.track_number = track_number
+        self.disc_number = disc_number
+    }
 
     var displayTitle: String {
         let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

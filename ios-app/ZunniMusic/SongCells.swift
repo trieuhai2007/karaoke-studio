@@ -259,10 +259,15 @@ final class AlbumGridViewController: UIViewController, UICollectionViewDataSourc
         fatalError("init(coder:) has not been implemented")
     }
 
+    enum AlbumSortMode { case newestYear, titleAZ, trackCount }
+    private var albumSortMode: AlbumSortMode = .newestYear
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Album"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Sắp xếp", style: .plain, target: self, action: #selector(onTapSortAlbums))
         albums = svc.allAlbums()
+        applyAlbumSort()
 
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.dataSource = self
@@ -277,6 +282,46 @@ final class AlbumGridViewController: UIViewController, UICollectionViewDataSourc
         ])
         applyTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+    }
+
+    private func applyAlbumSort() {
+        switch albumSortMode {
+        case .newestYear:
+            albums.sort { a, b in
+                let ya = a.songs.reduce(0) { max($0, $1.year ?? 0) }
+                let yb = b.songs.reduce(0) { max($0, $1.year ?? 0) }
+                if ya != yb { return ya > yb }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+        case .titleAZ:
+            albums.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case .trackCount:
+            albums.sort {
+                if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        }
+    }
+
+    @objc private func onTapSortAlbums() {
+        let sheet = UIAlertController(title: "Sắp xếp Album", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Mới nhất (Năm phát hành)", style: .default) { [weak self] _ in
+            self?.albumSortMode = .newestYear
+            self?.applyAlbumSort()
+            self?.collectionView.reloadData()
+        })
+        sheet.addAction(UIAlertAction(title: "Tên Album (A–Z)", style: .default) { [weak self] _ in
+            self?.albumSortMode = .titleAZ
+            self?.applyAlbumSort()
+            self?.collectionView.reloadData()
+        })
+        sheet.addAction(UIAlertAction(title: "Nhiều bài nhất", style: .default) { [weak self] _ in
+            self?.albumSortMode = .trackCount
+            self?.applyAlbumSort()
+            self?.collectionView.reloadData()
+        })
+        sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        present(sheet, animated: true)
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
@@ -297,7 +342,9 @@ final class AlbumGridViewController: UIViewController, UICollectionViewDataSourc
             return UICollectionViewCell()
         }
         let alb = albums[indexPath.item]
-        cell.configure(title: alb.name, subtitle: "\(alb.artist) · \(alb.songs.count) bài", videoId: alb.representativeId, palette: theme.palette)
+        let yr = alb.songs.reduce(0) { max($0, $1.year ?? 0) }
+        let sub = yr > 0 ? "\(alb.artist) · \(yr)" : "\(alb.artist) · \(alb.songs.count) bài"
+        cell.configure(title: alb.name, subtitle: sub, videoId: alb.representativeId, palette: theme.palette)
         return cell
     }
 
@@ -734,9 +781,14 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         if kind == .songs {
             navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Sắp xếp", style: .plain, target: self, action: #selector(onTapSort))
             rebuildSections()
-        } else if !songs.isEmpty {
-            let dlBtn = UIBarButtonItem(image: TabIcons.offline(), style: .plain, target: self, action: #selector(onDownloadAll))
-            navigationItem.rightBarButtonItem = dlBtn
+        } else {
+            if kind == .album {
+                songs = SongSummary.sortAlbumTracks(songs)
+            }
+            if !songs.isEmpty {
+                let dlBtn = UIBarButtonItem(image: TabIcons.offline(), style: .plain, target: self, action: #selector(onDownloadAll))
+                navigationItem.rightBarButtonItem = dlBtn
+            }
         }
 
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -894,7 +946,16 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
 
         let countMetaLbl = UILabel()
         let kindWord = kind == .album ? "Album" : (kind == .playlist ? "Playlist" : "Nghệ sĩ")
-        countMetaLbl.text = "\(kindWord) · \(songs.count) bài · \(MusicPlayerService.formatTotalDuration(songs))"
+        var metaParts: [String] = [kindWord]
+        if kind == .album {
+            let topGenre = songs.compactMap { ($0.genre ?? "").isEmpty ? nil : $0.genre! }.first
+            let maxYr = songs.reduce(0) { max($0, $1.year ?? 0) }
+            if let g = topGenre { metaParts.append(g) }
+            if maxYr > 0 { metaParts.append("\(maxYr)") }
+        }
+        metaParts.append("\(songs.count) bài")
+        metaParts.append(MusicPlayerService.formatTotalDuration(songs))
+        countMetaLbl.text = metaParts.joined(separator: " · ")
         countMetaLbl.textColor = p.subText
         countMetaLbl.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
         countMetaLbl.numberOfLines = 1
@@ -1025,7 +1086,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
             palette: theme.palette,
             isCurrent: isCur,
             isCached: cache.isCached(videoId: s.video_id),
-            trackNumber: kind == .album ? indexPath.row + 1 : nil,
+            trackNumber: kind == .album ? ((s.track_number ?? 0) > 0 ? s.track_number : indexPath.row + 1) : nil,
             showArtwork: kind != .album
         )
         cell.onTapMore = { [weak self] in

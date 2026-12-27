@@ -109,6 +109,8 @@ def _search_spotify(term: str, limit: int = 8) -> list[dict]:
                 "artworkUrl100": cover,
                 "releaseDate": str(album.get("release_date") or ""),
                 "primaryGenreName": "",
+                "trackNumber": int(it.get("track_number") or 0),
+                "discNumber": int(it.get("disc_number") or 0),
                 "_source": "spotify",
             })
         return out
@@ -147,6 +149,8 @@ def _search_deezer(term: str, limit: int = 8) -> list[dict]:
                 "artworkUrl100": cover,
                 "releaseDate": "",
                 "primaryGenreName": "",
+                "trackNumber": int(it.get("track_position") or 0),
+                "discNumber": int(it.get("disk_number") or 0),
                 "_source": "deezer",
             })
         return out
@@ -352,6 +356,8 @@ def lookup_itunes_metadata(
         "album": str(best_item.get("collectionName") or "").strip(),
         "year": year,
         "genre": str(best_item.get("primaryGenreName") or "").strip(),
+        "track_number": int(best_item.get("trackNumber") or 0),
+        "disc_number": int(best_item.get("discNumber") or 0),
         "cover_url": cover_url,
         "duration_sec": int(round((best_item.get("trackTimeMillis") or 0) / 1000.0)),
         "itunes_id": best_item.get("trackId"),

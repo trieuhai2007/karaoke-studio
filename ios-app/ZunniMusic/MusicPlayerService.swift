@@ -96,6 +96,7 @@ final class MusicPlayerService: NSObject {
         let langCode: String
         let primaryArtistKey: String
         let vibe: String
+        let normGenre: String
     }
     private(set) var searchIndex: [SearchEntry] = []
     private(set) var searchById: [String: SearchEntry] = [:]
@@ -345,7 +346,8 @@ final class MusicPlayerService: NSObject {
                 let lang = s.langCode
                 let aKey = s.primaryArtistKey
                 let vibe = SongSummary.inferVibe(normAll: all, lang: lang)
-                let e = SearchEntry(song: s, normTitle: nt, normArtist: na, normAlbum: nl, normAll: all, langCode: lang, primaryArtistKey: aKey, vibe: vibe)
+                let normG = TextNorm.normalize(s.genre ?? "")
+                let e = SearchEntry(song: s, normTitle: nt, normArtist: na, normAlbum: nl, normAll: all, langCode: lang, primaryArtistKey: aKey, vibe: vibe, normGenre: normG)
                 byId[s.video_id] = e
                 return e
             }
@@ -363,12 +365,15 @@ final class MusicPlayerService: NSObject {
                 artistGroups[keyA, default: []].append(s)
             }
             let builtAlbums = albumGroups.map { (name, items) in
-                let rep = items[0]
-                return (name: name, artist: rep.displayArtist, representativeId: rep.video_id, songs: items, normKey: TextNorm.normalize("\(name) \(rep.displayArtist)"))
+                let ordered = SongSummary.sortAlbumTracks(items)
+                let rep = ordered[0]
+                let maxY = ordered.reduce(0) { max($0, $1.year ?? 0) }
+                return (name: name, artist: rep.displayArtist, representativeId: rep.video_id, songs: ordered, normKey: TextNorm.normalize("\(name) \(rep.displayArtist)"), maxYear: maxY)
             }.sorted {
+                if $0.maxYear != $1.maxYear { return $0.maxYear > $1.maxYear }
                 if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
                 return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-            }
+            }.map { (name: $0.name, artist: $0.artist, representativeId: $0.representativeId, songs: $0.songs, normKey: $0.normKey) }
             let builtArtists = artistGroups.map { (key, items) in
                 let name = artistDisplay[key] ?? items[0].displayArtist
                 return (name: name, representativeId: items[0].video_id, songs: items, normKey: TextNorm.normalize(name))
@@ -1753,6 +1758,7 @@ final class MusicPlayerService: NSObject {
         let seedEntry: SearchEntry? = seedSong.flatMap { searchById[$0.video_id] }
         let seedLang = seedEntry?.langCode ?? seedSong?.langCode
         let seedVibe = seedEntry?.vibe
+        let seedGenre = seedEntry?.normGenre ?? ""
         let seedAlbum = seedEntry?.normAlbum ?? ""
         let recentArtSet = Set(recentArtistKeys.prefix(3))
         let cache = CacheManager.shared
@@ -1784,7 +1790,8 @@ final class MusicPlayerService: NSObject {
                     }
                 }
 
-                // Gentle bonus for same album/mood era, strong penalty for back-to-back same artist!
+                // Gentle bonus for same album/mood era or matching genre, strong penalty for back-to-back same artist!
+                if !seedGenre.isEmpty && !e.normGenre.isEmpty && (e.normGenre == seedGenre || e.normGenre.contains(seedGenre) || seedGenre.contains(e.normGenre)) { score += 1.8 }
                 if !seedAlbum.isEmpty && e.normAlbum == seedAlbum { score += 1.5 }
                 if recentArtSet.contains(e.primaryArtistKey) { score -= 6.5 }
 
