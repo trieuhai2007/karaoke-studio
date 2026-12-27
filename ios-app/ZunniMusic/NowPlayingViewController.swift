@@ -7,11 +7,16 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     // 0 = Player (full-bleed), 1 = Lyrics (full-screen), 2 = Queue ∞ (full-screen)
     private var mode: Int = 0
 
-    // Ambient full-screen backdrop + seamless masked artwork (zero horizontal cut seam!)
+    // Ambient full-screen blurred artwork backdrop + seamless masked hero cover
     private let bgGrad = CAGradientLayer()
+    private let ambientArtView = UIImageView()
+    private let ambientDimView = UIView()
     private let artworkView = UIImageView()
     private let artAlphaMask = CAGradientLayer()
     private let topScrim = CAGradientLayer()
+    private let panelFadeMask = CAGradientLayer()
+    private let transitionBlurVeil = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    private var ambientBlurCache: [String: UIImage] = [:]
 
     // Tiny grabber pill + station kicker at very top (BitChord style)
     private let grabberBtn = UIButton(type: .custom)
@@ -96,6 +101,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         artHeightConstraint?.constant = artH
         artAlphaMask.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: artH)
         topScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 90)
+        panelFadeMask.frame = panelHost.bounds
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -110,11 +116,33 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         stopLyricDisplayLink()
     }
 
-    // MARK: - Backdrop (seamless alpha-masked artwork over rich ambient gradient)
+    // MARK: - Backdrop (luxurious Apple Music-style pre-blurred artwork glow)
 
     private func setupBackdrop() {
         bgGrad.locations = [0.0, 0.45, 1.0]
         view.layer.insertSublayer(bgGrad, at: 0)
+
+        ambientArtView.translatesAutoresizingMaskIntoConstraints = false
+        ambientArtView.contentMode = .scaleAspectFill
+        ambientArtView.clipsToBounds = true
+        ambientArtView.alpha = 0.0
+        view.addSubview(ambientArtView)
+
+        ambientDimView.translatesAutoresizingMaskIntoConstraints = false
+        ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.36)
+        view.addSubview(ambientDimView)
+
+        NSLayoutConstraint.activate([
+            ambientArtView.topAnchor.constraint(equalTo: view.topAnchor),
+            ambientArtView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ambientArtView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            ambientArtView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            ambientDimView.topAnchor.constraint(equalTo: view.topAnchor),
+            ambientDimView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ambientDimView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            ambientDimView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
 
         artworkView.translatesAutoresizingMaskIntoConstraints = false
         artworkView.contentMode = .scaleAspectFill
@@ -148,10 +176,20 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         ]
         topScrim.locations = [0.0, 1.0]
         view.layer.addSublayer(topScrim)
+
+        transitionBlurVeil.translatesAutoresizingMaskIntoConstraints = false
+        transitionBlurVeil.alpha = 0.0
+        transitionBlurVeil.isUserInteractionEnabled = false
+        view.addSubview(transitionBlurVeil)
+        NSLayoutConstraint.activate([
+            transitionBlurVeil.topAnchor.constraint(equalTo: view.topAnchor),
+            transitionBlurVeil.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            transitionBlurVeil.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            transitionBlurVeil.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
     }
 
     private func updateAmbientGradient() {
-        let p = theme.nowPlayingPalette
         let top: UIColor
         if let vid = svc.currentSong?.video_id, let cached = backdropColorCache[vid] {
             top = cached
@@ -161,10 +199,32 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         } else {
             top = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 1.0)
         }
-        let mid = top
-        let bot = UIColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 1.0)
-        bgGrad.colors = [top.cgColor, mid.cgColor, bot.cgColor]
-        _ = p
+        let bot = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1.0)
+        bgGrad.colors = [top.cgColor, top.cgColor, bot.cgColor]
+
+        guard let vid = svc.currentSong?.video_id, let art = svc.currentArtwork else {
+            UIView.animate(withDuration: 0.35) { self.ambientArtView.alpha = 0.0 }
+            return
+        }
+        if let cachedBlur = ambientBlurCache[vid] {
+            UIView.transition(with: ambientArtView, duration: 0.48, options: .transitionCrossDissolve, animations: {
+                self.ambientArtView.image = cachedBlur
+                self.ambientArtView.alpha = 0.92
+            }, completion: nil)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let blurred = art.blurredAmbientBackdrop()
+            DispatchQueue.main.async {
+                guard let self = self, let blurred = blurred else { return }
+                self.ambientBlurCache[vid] = blurred
+                guard self.svc.currentSong?.video_id == vid else { return }
+                UIView.transition(with: self.ambientArtView, duration: 0.55, options: .transitionCrossDissolve, animations: {
+                    self.ambientArtView.image = blurred
+                    self.ambientArtView.alpha = 0.92
+                }, completion: nil)
+            }
+        }
     }
 
     // MARK: - Top Grabber
@@ -304,6 +364,15 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         panelHost.translatesAutoresizingMaskIntoConstraints = false
         panelHost.backgroundColor = .clear
         panelHost.isHidden = true
+        // Soft top & bottom fade mask so scrolling Lyrics & Queue melt cleanly into the blurred artwork glow
+        panelFadeMask.colors = [
+            UIColor(white: 1.0, alpha: 0.0).cgColor,
+            UIColor(white: 1.0, alpha: 1.0).cgColor,
+            UIColor(white: 1.0, alpha: 1.0).cgColor,
+            UIColor(white: 1.0, alpha: 0.0).cgColor
+        ]
+        panelFadeMask.locations = [0.0, 0.06, 0.90, 1.0]
+        panelHost.layer.mask = panelFadeMask
         view.addSubview(panelHost)
     }
 
@@ -509,7 +578,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         return img
     }
 
-    // MARK: - Mode Switching (Apple Music-style artwork morph into miniThumb!)
+    // MARK: - Mode Switching (silky Apple Fade + Soft Blur Veil!)
 
     private func applyMode(_ newMode: Int, animated: Bool) {
         let prevMode = mode
@@ -537,111 +606,103 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         artworkView.layer.removeAllAnimations()
         panelHost.layer.removeAllAnimations()
         miniHeader.layer.removeAllAnimations()
+        playerMetaBlock.layer.removeAllAnimations()
+        transitionBlurVeil.layer.removeAllAnimations()
         modeMorphView?.removeFromSuperview()
         modeMorphView = nil
 
-        self.playerMetaBlock.isHidden = !isPlayer
-        self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
-        self.statusLabel.isHidden = !isPlayer || (self.svc.statusMessage.isEmpty && !self.svc.isBuffering)
         self.syncBottomIcons()
 
-        let shouldMorph = animated && prevMode != newMode && ((prevMode == 0 && !isPlayer) || (prevMode != 0 && isPlayer)) && svc.currentArtwork != nil
-        if shouldMorph, let img = svc.currentArtwork {
-            view.layoutIfNeeded()
-            let fullFrame = artworkView.frame.width > 10 ? artworkView.frame : CGRect(x: 0, y: 0, width: view.bounds.width, height: view.bounds.height * 0.64)
-            let thumbFrame = miniThumb.convert(miniThumb.bounds, to: view)
-            let targetMiniFrame = thumbFrame.width > 10 ? thumbFrame : CGRect(x: 20, y: view.safeAreaInsets.top + 29, width: 44, height: 44)
-
-            let morph = UIImageView(image: img)
-            morph.contentMode = .scaleAspectFill
-            morph.clipsToBounds = true
-            morph.frame = isPlayer ? targetMiniFrame : fullFrame
-            morph.layer.cornerRadius = isPlayer ? 7 : 0
-            view.addSubview(morph)
-            modeMorphView = morph
-
-            artworkView.isHidden = true
-            miniThumb.isHidden = true
-
-            if isPlayer {
-                self.miniHeader.isHidden = false
-                self.panelHost.isHidden = false
-                self.playerMetaBlock.alpha = 0.0
-                self.topScrim.opacity = 1.0
-                UIView.animate(
-                    withDuration: 0.40,
-                    delay: 0,
-                    usingSpringWithDamping: 0.86,
-                    initialSpringVelocity: 0.35,
-                    options: [.curveEaseOut, .allowUserInteraction],
-                    animations: {
-                        morph.frame = fullFrame
-                        morph.layer.cornerRadius = 0
-                        self.panelHost.alpha = 0.0
-                        self.panelHost.transform = CGAffineTransform(translationX: 0, y: 18)
-                        self.miniHeader.alpha = 0.0
-                        self.playerMetaBlock.alpha = 1.0
-                    },
-                    completion: { _ in
-                        self.miniHeader.isHidden = true
-                        self.miniHeader.alpha = 1.0
-                        self.panelHost.isHidden = true
-                        self.panelHost.transform = .identity
-                        self.panelHost.alpha = 1.0
-                        self.miniThumb.isHidden = false
-                        self.artworkView.alpha = 1.0
-                        self.artworkView.isHidden = (self.mode != 0)
-                        morph.removeFromSuperview()
-                        if self.modeMorphView === morph { self.modeMorphView = nil }
-                    }
-                )
-            } else {
-                self.miniHeader.isHidden = false
-                self.miniHeader.alpha = 0.0
-                self.miniHeader.transform = CGAffineTransform(translationX: 0, y: 16)
-                self.panelHost.isHidden = false
-                self.panelHost.alpha = 0.0
-                self.panelHost.transform = CGAffineTransform(translationX: 0, y: 22)
-                self.topScrim.opacity = 0.0
-                UIView.animate(
-                    withDuration: 0.42,
-                    delay: 0,
-                    usingSpringWithDamping: 0.86,
-                    initialSpringVelocity: 0.35,
-                    options: [.curveEaseOut, .allowUserInteraction],
-                    animations: {
-                        morph.frame = targetMiniFrame
-                        morph.layer.cornerRadius = 7
-                        self.miniHeader.alpha = 1.0
-                        self.miniHeader.transform = .identity
-                        self.panelHost.alpha = 1.0
-                        self.panelHost.transform = .identity
-                    },
-                    completion: { _ in
-                        self.miniThumb.isHidden = false
-                        morph.removeFromSuperview()
-                        if self.modeMorphView === morph { self.modeMorphView = nil }
-                    }
-                )
-            }
-        } else {
+        if !animated || prevMode == newMode {
+            self.playerMetaBlock.isHidden = !isPlayer
+            self.playerMetaBlock.alpha = 1.0
             self.miniHeader.isHidden = isPlayer
             self.miniHeader.alpha = 1.0
             self.miniHeader.transform = .identity
             self.miniThumb.isHidden = false
-            self.panelHost.transform = .identity
+            self.panelHost.isHidden = isPlayer
             self.panelHost.alpha = 1.0
-            if isPlayer {
-                self.panelHost.isHidden = true
-                self.artworkView.isHidden = false
+            self.panelHost.transform = .identity
+            self.artworkView.isHidden = !isPlayer
+            self.artworkView.alpha = isPlayer ? 1.0 : 0.0
+            self.artworkView.transform = .identity
+            self.ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: isPlayer ? 0.30 : 0.44)
+            self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
+            self.statusLabel.isHidden = !isPlayer || (self.svc.statusMessage.isEmpty && !self.svc.isBuffering)
+            self.topScrim.opacity = isPlayer ? 1.0 : 0.0
+            updateLyricDisplayLinkState()
+            return
+        }
+
+        // Bring subtle blur veil just behind controls during crossfade for smooth frosted feel
+        view.bringSubviewToFront(transitionBlurVeil)
+        view.bringSubviewToFront(grabberBtn)
+        view.bringSubviewToFront(miniHeader)
+        view.bringSubviewToFront(panelHost)
+        view.bringSubviewToFront(bottomControls)
+
+        transitionBlurVeil.alpha = 0.0
+        UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseIn], animations: {
+            self.transitionBlurVeil.alpha = 0.38
+        }, completion: { _ in
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut], animations: {
+                self.transitionBlurVeil.alpha = 0.0
+            }, completion: nil)
+        })
+
+        self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
+        self.statusLabel.isHidden = !isPlayer || (self.svc.statusMessage.isEmpty && !self.svc.isBuffering)
+
+        if isPlayer {
+            self.playerMetaBlock.isHidden = false
+            self.playerMetaBlock.alpha = 0.0
+            self.artworkView.isHidden = false
+            self.artworkView.alpha = 0.0
+            self.artworkView.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+            self.topScrim.opacity = 1.0
+            UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                 self.artworkView.alpha = 1.0
-                self.topScrim.opacity = 1.0
-            } else {
+                self.artworkView.transform = .identity
+                self.playerMetaBlock.alpha = 1.0
+                self.miniHeader.alpha = 0.0
+                self.panelHost.alpha = 0.0
+                self.panelHost.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+                self.ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.30)
+            }, completion: { _ in
+                if self.mode == 0 {
+                    self.miniHeader.isHidden = true
+                    self.miniHeader.alpha = 1.0
+                    self.panelHost.isHidden = true
+                    self.panelHost.alpha = 1.0
+                    self.panelHost.transform = .identity
+                }
+            })
+        } else {
+            self.miniThumb.isHidden = false
+            self.miniHeader.isHidden = false
+            self.miniHeader.alpha = 0.0
+            self.miniHeader.transform = CGAffineTransform(translationX: 0, y: 8)
+            self.panelHost.isHidden = false
+            self.panelHost.alpha = 0.0
+            self.panelHost.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+            self.topScrim.opacity = 0.0
+            UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                 self.artworkView.alpha = 0.0
-                self.artworkView.isHidden = true
-                self.topScrim.opacity = 0.0
-                self.panelHost.isHidden = false
-            }
+                self.artworkView.transform = CGAffineTransform(scaleX: 1.05, y: 1.05)
+                self.playerMetaBlock.alpha = 0.0
+                self.miniHeader.alpha = 1.0
+                self.miniHeader.transform = .identity
+                self.panelHost.alpha = 1.0
+                self.panelHost.transform = .identity
+                self.ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.44)
+            }, completion: { _ in
+                if self.mode != 0 {
+                    self.artworkView.isHidden = true
+                    self.artworkView.transform = .identity
+                    self.playerMetaBlock.isHidden = true
+                    self.playerMetaBlock.alpha = 1.0
+                }
+            })
         }
         updateLyricDisplayLinkState()
     }

@@ -150,7 +150,7 @@ private final class NowPlayingSlideAnimator: NSObject, UIViewControllerAnimatedT
     }
 }
 
-final class MainTabBarController: UITabBarController, UIViewControllerTransitioningDelegate {
+final class MainTabBarController: UITabBarController, UIViewControllerTransitioningDelegate, UITabBarControllerDelegate {
     private let svc = MusicPlayerService.shared
     private let theme = ThemeManager.shared
     private let miniBar = UIView()
@@ -200,6 +200,7 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         searchNav.setNavigationBarHidden(true, animated: false)
 
         viewControllers = [libNav, homeNav, searchNav]
+        delegate = self
         setupMiniPlayer()
 
         modalDimView.backgroundColor = UIColor(white: 0.0, alpha: 0.42)
@@ -388,6 +389,27 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
     private func miniArtFrameInWindow() -> CGRect {
         guard let win = view.window else { return .zero }
         return miniArtWrap.convert(miniArtWrap.bounds, to: win)
+    }
+
+    func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
+        guard let fromView = selectedViewController?.view,
+              let toView = viewController.view,
+              fromView !== toView else { return true }
+        // Safe, non-destructive Apple-style fade + soft frosted blur veil between browse tabs
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: theme.palette.isDark ? .dark : .extraLight))
+        blur.frame = fromView.frame
+        blur.alpha = 0.42
+        blur.isUserInteractionEnabled = false
+        view.insertSubview(blur, belowSubview: miniBar)
+        toView.alpha = 0.0
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+            toView.alpha = 1.0
+            blur.alpha = 0.0
+        }, completion: { _ in
+            toView.alpha = 1.0
+            blur.removeFromSuperview()
+        })
+        return true
     }
 
     func presentNowPlaying() {

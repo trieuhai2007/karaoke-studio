@@ -46,7 +46,7 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
             pillRow.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
             pillRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             pillRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            pillRow.heightAnchor.constraint(equalToConstant: 36),
+            pillRow.heightAnchor.constraint(equalToConstant: 32),
 
             tableView.topAnchor.constraint(equalTo: pillRow.bottomAnchor, constant: 10),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -67,7 +67,8 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
 
     private func styleModePill(_ btn: UIButton, image: UIImage, action: Selector) {
         btn.setImage(image, for: .normal)
-        btn.layer.cornerRadius = 18
+        btn.layer.cornerRadius = 16
+        btn.layer.borderWidth = 0.5
         btn.addTarget(self, action: action, for: .touchUpInside)
         btn.enableSpringTap()
     }
@@ -84,14 +85,15 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
 
     private func syncPills() {
         let p = activePalette
-        let activeBg = UIColor(white: 1.0, alpha: 0.88)
-        let activeFg = UIColor(white: 0.08, alpha: 1.0)
-        let idleBg = UIColor(white: 1.0, alpha: 0.14)
-        let idleFg = p.text
+        let activeBg = UIColor(white: 1.0, alpha: 0.28)
+        let activeBorder = UIColor(white: 1.0, alpha: 0.55)
+        let idleBg = UIColor(white: 1.0, alpha: 0.10)
+        let idleBorder = UIColor(white: 1.0, alpha: 0.16)
 
         func apply(_ b: UIButton, on: Bool) {
             b.backgroundColor = on ? activeBg : idleBg
-            b.tintColor = on ? activeFg : idleFg
+            b.layer.borderColor = (on ? activeBorder : idleBorder).cgColor
+            b.tintColor = on ? .white : p.text.withAlphaComponent(0.62)
         }
 
         apply(shufflePill, on: svc.shuffleEnabled)

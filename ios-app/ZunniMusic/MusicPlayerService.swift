@@ -1071,6 +1071,9 @@ final class MusicPlayerService: NSObject {
         let token = UUID()
         detailRequestToken = token
         crossfadeStartedForId = nil
+        // Immediately drop previous song's artwork so Hero Zoom never flashes the wrong cover!
+        currentArtwork = cachedThumbnail(videoId: videoId)
+        NotificationCenter.default.post(name: .zmArtworkUpdated, object: nil)
         setStatus("Đang tải bài hát...")
         fetchSongDetail(videoId: videoId, token: token, retriesLeft: 1) { [weak self] result in
             guard let self = self, self.detailRequestToken == token else { return }

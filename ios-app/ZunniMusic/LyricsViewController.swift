@@ -40,21 +40,22 @@ private final class LyricRowCell: UITableViewCell {
 
     func apply(line: LyricLine, row: Int, activeIndex: Int, palette: ThemePalette, curMs: Double, showRoman: Bool) {
         let isActive = (row == activeIndex)
-        let dist = activeIndex >= 0 ? abs(row - activeIndex) : 2
-        let targetFontSize: CGFloat = line.isBackground ? 17 : 23
-        let targetWeight: UIFont.Weight = .bold
+        let isPreStart = (activeIndex < 0 && row == 0)
+        let dist = activeIndex >= 0 ? abs(row - activeIndex) : row
+        let targetFontSize: CGFloat = line.isBackground ? 17 : 24
+        let targetWeight: UIFont.Weight = isActive ? .heavy : .bold
         let targetFont = UIFont.systemFont(ofSize: targetFontSize, weight: targetWeight)
         if sweepLabel.font != targetFont {
             sweepLabel.font = targetFont
         }
-        sweepLabel.baseColor = isActive ? palette.text.withAlphaComponent(0.36) : palette.text.withAlphaComponent(0.82)
+        sweepLabel.baseColor = isActive ? palette.text.withAlphaComponent(0.42) : palette.text
         sweepLabel.highlightColor = palette.text
         sweepLabel.configure(line: line, isActive: isActive, curMs: curMs)
 
         if showRoman, let roman = line.romanization, !roman.isEmpty {
             romanLabel.isHidden = false
             romanLabel.text = roman
-            romanLabel.textColor = isActive ? palette.lyricHighlight : palette.text.withAlphaComponent(0.55)
+            romanLabel.textColor = isActive ? palette.lyricHighlight : palette.text.withAlphaComponent(0.70)
         } else {
             romanLabel.isHidden = true
             romanLabel.text = nil
@@ -62,18 +63,20 @@ private final class LyricRowCell: UITableViewCell {
 
         let targetAlpha: CGFloat
         if isActive {
-            targetAlpha = line.isBackground ? 0.88 : 1.0
+            targetAlpha = line.isBackground ? 0.90 : 1.0
+        } else if isPreStart {
+            targetAlpha = 0.85
         } else if dist == 1 {
-            targetAlpha = line.isBackground ? 0.34 : 0.44
+            targetAlpha = line.isBackground ? 0.44 : 0.56
         } else if dist == 2 {
-            targetAlpha = line.isBackground ? 0.22 : 0.28
+            targetAlpha = line.isBackground ? 0.30 : 0.38
         } else {
-            targetAlpha = 0.16
+            targetAlpha = 0.24
         }
 
-        let targetScale: CGFloat = isActive ? 1.0 : 0.94
+        // Keep left margin locked flush (NO centered scale transform shifting left edge!)
+        stack.transform = .identity
         stack.alpha = targetAlpha
-        stack.transform = CGAffineTransform(scaleX: targetScale, y: targetScale)
     }
 
     func applyEmpty(text: String, palette: ThemePalette) {
