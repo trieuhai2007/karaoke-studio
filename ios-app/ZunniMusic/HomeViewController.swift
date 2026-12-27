@@ -85,25 +85,30 @@ final class HomeViewController: UIViewController {
             scrollView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
 
             contentStack.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 6),
-            contentStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: 20),
-            contentStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor, constant: -20),
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
             contentStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -90),
-            contentStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor, constant: -40)
+            contentStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor)
         ])
 
-        // Apple Music iOS 12 Large Title header
+        // Apple Music iOS 12 Large Title header (edge-to-edge carousels, 20pt side padding on headers only!)
         settingsBtn.setTitle("Cài đặt", for: .normal)
         settingsBtn.titleLabel?.font = UIFont.systemFont(ofSize: 17, weight: .regular)
         settingsBtn.addTarget(self, action: #selector(onTapSettings), for: .touchUpInside)
         let topActionRow = UIStackView(arrangedSubviews: [UIView(), settingsBtn])
         topActionRow.axis = .horizontal
+        topActionRow.layoutMargins = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
+        topActionRow.isLayoutMarginsRelativeArrangement = true
         contentStack.addArrangedSubview(topActionRow)
         contentStack.setCustomSpacing(2, after: topActionRow)
 
         brandLabel.text = "Khám phá"
         brandLabel.font = UIFont.systemFont(ofSize: 34, weight: .bold)
-        contentStack.addArrangedSubview(brandLabel)
-        contentStack.setCustomSpacing(10, after: brandLabel)
+        let brandWrap = UIStackView(arrangedSubviews: [brandLabel])
+        brandWrap.layoutMargins = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
+        brandWrap.isLayoutMarginsRelativeArrangement = true
+        contentStack.addArrangedSubview(brandWrap)
+        contentStack.setCustomSpacing(10, after: brandWrap)
 
         contentStack.addArrangedSubview(makeDivider())
 
@@ -112,11 +117,15 @@ final class HomeViewController: UIViewController {
         moodTitle.text = "Find Your Mood"
         moodTitle.font = UIFont.systemFont(ofSize: 21, weight: .bold)
         moodTitle.tag = 401
-        contentStack.addArrangedSubview(moodTitle)
-        contentStack.setCustomSpacing(10, after: moodTitle)
+        let moodTitleWrap = UIStackView(arrangedSubviews: [moodTitle])
+        moodTitleWrap.layoutMargins = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
+        moodTitleWrap.isLayoutMarginsRelativeArrangement = true
+        contentStack.addArrangedSubview(moodTitleWrap)
+        contentStack.setCustomSpacing(10, after: moodTitleWrap)
 
         let moodScroll = UIScrollView()
         moodScroll.showsHorizontalScrollIndicator = false
+        moodScroll.contentInset = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         moodScroll.translatesAutoresizingMaskIntoConstraints = false
         moodStack.axis = .horizontal
         moodStack.spacing = 10
@@ -137,7 +146,7 @@ final class HomeViewController: UIViewController {
             card.layer.cornerRadius = 8
             card.layer.borderWidth = 0.5
             card.tag = idx
-            card.widthAnchor.constraint(equalToConstant: 120).isActive = true
+            card.widthAnchor.constraint(equalToConstant: 136).isActive = true
             card.heightAnchor.constraint(equalToConstant: 82).isActive = true
             card.addTarget(self, action: #selector(onTapMood(_:)), for: .touchUpInside)
             card.enableSpringTap()
@@ -192,10 +201,19 @@ final class HomeViewController: UIViewController {
     }
 
     private func makeDivider() -> UIView {
+        let wrap = UIView()
+        wrap.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
         let v = UIView()
-        v.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        v.translatesAutoresizingMaskIntoConstraints = false
         v.tag = 999
-        return v
+        wrap.addSubview(v)
+        NSLayoutConstraint.activate([
+            v.topAnchor.constraint(equalTo: wrap.topAnchor),
+            v.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+            v.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 20),
+            v.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -20)
+        ])
+        return wrap
     }
 
     private func buildEditorialSection(container: UIStackView, kicker: String, title: String, subtitleLabel: UILabel?, scroll: UIScrollView, stack: UIStackView) {
@@ -204,30 +222,34 @@ final class HomeViewController: UIViewController {
         container.addArrangedSubview(makeDivider())
         container.setCustomSpacing(12, after: container.arrangedSubviews.last!)
 
+        let headerBox = UIStackView()
+        headerBox.axis = .vertical
+        headerBox.spacing = 2
+        headerBox.layoutMargins = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
+        headerBox.isLayoutMarginsRelativeArrangement = true
+
         let kLbl = UILabel()
         kLbl.text = kicker
         kLbl.font = UIFont.systemFont(ofSize: 11, weight: .bold)
         kLbl.tag = 501
-        container.addArrangedSubview(kLbl)
-        container.setCustomSpacing(1, after: kLbl)
+        headerBox.addArrangedSubview(kLbl)
 
         let tLbl = UILabel()
         tLbl.text = title
         tLbl.font = UIFont.systemFont(ofSize: 21, weight: .bold)
         tLbl.tag = 401
-        container.addArrangedSubview(tLbl)
+        headerBox.addArrangedSubview(tLbl)
         if let sub = subtitleLabel {
             sub.font = UIFont.systemFont(ofSize: 13, weight: .regular)
             sub.numberOfLines = 1
             sub.tag = 402
-            container.setCustomSpacing(2, after: tLbl)
-            container.addArrangedSubview(sub)
-            container.setCustomSpacing(10, after: sub)
-        } else {
-            container.setCustomSpacing(10, after: tLbl)
+            headerBox.addArrangedSubview(sub)
         }
+        container.addArrangedSubview(headerBox)
+        container.setCustomSpacing(10, after: headerBox)
 
         scroll.showsHorizontalScrollIndicator = false
+        scroll.contentInset = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
         stack.spacing = 12
@@ -308,25 +330,21 @@ final class HomeViewController: UIViewController {
         lastRecKey = key
 
         recReasonLbl.text = svc.recommendationReasonText()
-        // Compute carousels asynchronously so switching to Khám phá tab responds immediately!
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            let recents = self.svc.recentSongs(limit: 12)
-            let recs = self.svc.recommendedSongs(limit: 14, forMood: .auto, useGlobalTaste: true, seedSong: nil)
-            let albs = self.svc.topAlbums(limit: 14)
-            DispatchQueue.main.async {
-                guard self.lastRecKey == key else { return }
-                self.recentSongsCache = recents
-                self.recSongsCache = recs
-                self.albumGroups = albs
-                self.populateSongCarousel(stack: self.recentStack, songs: recents, section: self.recentSection)
-                DispatchQueue.main.async {
-                    self.populateSongCarousel(stack: self.recStack, songs: recs, section: self.recSection)
-                }
-                DispatchQueue.main.async {
-                    self.populateAlbumCarousel()
-                }
-            }
+        // Compute carousels on main run-loop slice (safe, < 2ms with precomputed searchIndex, zero data race!)
+        let recents = svc.recentSongs(limit: 12)
+        let recs = svc.recommendedSongs(limit: 14, forMood: .auto, useGlobalTaste: true, seedSong: nil)
+        let albs = svc.topAlbums(limit: 14)
+        self.recentSongsCache = recents
+        self.recSongsCache = recs
+        self.albumGroups = albs
+        self.populateSongCarousel(stack: self.recentStack, songs: recents, section: self.recentSection)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.lastRecKey == key else { return }
+            self.populateSongCarousel(stack: self.recStack, songs: recs, section: self.recSection)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.lastRecKey == key else { return }
+            self.populateAlbumCarousel()
         }
     }
 

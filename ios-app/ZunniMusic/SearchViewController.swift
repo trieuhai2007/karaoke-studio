@@ -15,6 +15,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     private var suggestions: [String] = []
     private var recentQueries: [String] = []
     private var suggestWorkItem: DispatchWorkItem?
+    private var searchGen: Int = 0
 
     private var songHits: [SongSummary] = []
     private var albumHits: [(name: String, artist: String, representativeId: String, songs: [SongSummary])] = []
@@ -168,6 +169,8 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         let artists = svc.cachedArtists
         let albums = svc.cachedAlbums
         let entries = svc.searchIndex
+        searchGen += 1
+        let gen = searchGen
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             var seen = Set<String>()
             var out: [String] = []
@@ -192,7 +195,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
                 if out.count >= 12 { break }
             }
             DispatchQueue.main.async {
-                guard let self = self, self.showingSuggestions else { return }
+                guard let self = self, self.showingSuggestions, self.searchGen == gen else { return }
                 self.suggestions = out
                 self.tableView.reloadData()
             }

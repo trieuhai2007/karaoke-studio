@@ -8,6 +8,10 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
 
     private var cacheStats: (files: Int, bytes: Int64) = (0, 0)
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return theme.palette.isDark ? .lightContent : .default
     }
@@ -49,8 +53,14 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func refreshStats() {
-        cacheStats = cache.stats()
-        tableView.reloadData()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let st = self.cache.stats()
+            DispatchQueue.main.async {
+                self.cacheStats = st
+                self.tableView.reloadData()
+            }
+        }
     }
 
     @objc private func reloadTable() {
@@ -190,7 +200,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.5.2"
+                cell.detailTextLabel?.text = "v0.5.2.1"
                 cell.selectionStyle = .none
             }
         }

@@ -57,7 +57,7 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(reloadAll), name: .zmQueueChanged, object: nil)
         nc.addObserver(self, selector: #selector(reloadAll), name: .zmSongChanged, object: nil)
-        nc.addObserver(self, selector: #selector(reloadAll), name: .zmPlaybackStateChanged, object: nil)
+        nc.addObserver(self, selector: #selector(onPlaybackState), name: .zmPlaybackStateChanged, object: nil)
         nc.addObserver(self, selector: #selector(reloadAll), name: .zmLibraryUpdated, object: nil)
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
 
@@ -100,9 +100,26 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         apply(crossfadePill, on: svc.crossfadeSeconds > 0)
     }
 
+    @objc private func onPlaybackState() {
+        syncPills()
+    }
+
     @objc private func reloadAll() {
         let queuedIds = Set(svc.queue.map { $0.video_id })
-        autoplayPreview = svc.recommendedSongs(limit: 18).filter { !queuedIds.contains($0.video_id) }
+        let seed: SongSummary? = svc.currentSong.map { cur in
+            svc.searchById[cur.video_id]?.song ?? SongSummary(
+                video_id: cur.video_id,
+                title: cur.title,
+                artist: cur.artist,
+                album: cur.album,
+                duration: cur.duration,
+                category: cur.category,
+                updated_at: nil
+            )
+        }
+        let moodForNext: MoodPreset = svc.activeStationName != nil ? svc.currentMood : .auto
+        autoplayPreview = svc.recommendedSongs(limit: 18, forMood: moodForNext, useGlobalTaste: seed == nil, seedSong: seed)
+            .filter { !queuedIds.contains($0.video_id) }
         syncPills()
         tableView.reloadData()
     }

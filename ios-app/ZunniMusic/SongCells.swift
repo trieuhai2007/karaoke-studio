@@ -109,6 +109,8 @@ final class ArtworkSongCell: UITableViewCell {
         super.prepareForReuse()
         boundVideoId = nil
         artView.image = nil
+        moreBtn.isHidden = false
+        moreBtn.setImage(TabIcons.more(), for: .normal)
         onTapMore = nil
     }
 
