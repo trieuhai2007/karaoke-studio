@@ -59,6 +59,12 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private var isVisible = false
     private var isDraggingSlider = false
 
+    var onDismissPanProgress: ((CGFloat) -> Void)?
+    var isShowingHeroArtwork: Bool { return mode == 0 && svc.currentArtwork != nil }
+    func setArtworkHiddenForHero(_ hidden: Bool) {
+        artworkView.isHidden = hidden || (mode != 0)
+    }
+
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return .lightContent
     }
@@ -208,18 +214,18 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     @objc private func handleDismissPan(_ pan: UIPanGestureRecognizer) {
         let dy = max(0, pan.translation(in: view).y)
         let vy = pan.velocity(in: view).y
+        let frac = max(0.0, 1.0 - dy / max(1, view.bounds.height))
         switch pan.state {
         case .changed:
             view.transform = CGAffineTransform(translationX: 0, y: dy)
-            view.layer.cornerRadius = min(14, dy / 10.0)
-            view.clipsToBounds = true
+            onDismissPanProgress?(frac)
         case .ended, .cancelled:
             if dy > 130 || vy > 650 {
                 dismiss(animated: true)
             } else {
                 UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.4, options: [.allowUserInteraction], animations: {
                     self.view.transform = .identity
-                    self.view.layer.cornerRadius = 0
+                    self.onDismissPanProgress?(1.0)
                 }, completion: nil)
             }
         default:

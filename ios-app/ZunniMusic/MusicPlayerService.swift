@@ -81,6 +81,19 @@ final class MusicPlayerService: NSObject {
     private var currentSongCompletedRecorded = false
     private let thumbDiskQueue = DispatchQueue(label: "org.karaokestudio.zunnimusic.thumbs", qos: .utility)
 
+    // Precomputed off-main-thread search & browse cache (eliminates lag on iPhone 6 A8!)
+    struct SearchEntry {
+        let song: SongSummary
+        let normTitle: String
+        let normArtist: String
+        let normAlbum: String
+        let normAll: String
+    }
+    private(set) var searchIndex: [SearchEntry] = []
+    private(set) var cachedAlbums: [(name: String, artist: String, representativeId: String, songs: [SongSummary], normKey: String)] = []
+    private(set) var cachedArtists: [(name: String, representativeId: String, songs: [SongSummary], normKey: String)] = []
+    private let indexBuildQueue = DispatchQueue(label: "org.karaokestudio.zunnimusic.index", qos: .userInitiated)
+
     private(set) var serverConnected: Bool = false
     private(set) var serverLatencyMs: Int = 0
     private(set) var serverStatusText: String = "Đang kiểm tra kết nối..."
@@ -290,6 +303,55 @@ final class MusicPlayerService: NSObject {
         if let raw = try? Data(contentsOf: tasteProfileURL),
            let decoded = try? JSONDecoder().decode(TasteProfile.self, from: raw) {
             taste = decoded
+        }
+        rebuildDerivedCachesAsync()
+    }
+
+    func rebuildDerivedCachesAsync() {
+        let libSnap = library
+        let availSnap = availableIds
+        indexBuildQueue.async { [weak self] in
+            let playable = availSnap.isEmpty ? libSnap : libSnap.filter { availSnap.contains($0.video_id) }
+            let entries: [SearchEntry] = playable.map { s in
+                let nt = TextNorm.normalize(s.displayTitle)
+                let na = TextNorm.normalize(s.displayArtist)
+                let nl = TextNorm.normalize(s.displayAlbum)
+                return SearchEntry(song: s, normTitle: nt, normArtist: na, normAlbum: nl, normAll: "\(nt) \(na) \(nl)")
+            }
+            var albumGroups: [String: [SongSummary]] = [:]
+            var artistGroups: [String: [SongSummary]] = [:]
+            var artistDisplay: [String: String] = [:]
+            for s in playable {
+                let alb = s.displayAlbum
+                if !alb.isEmpty { albumGroups[alb, default: []].append(s) }
+                let rawA = s.displayArtist
+                let prim = rawA.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? rawA
+                let cleanA = prim.isEmpty ? rawA : prim
+                let keyA = cleanA.lowercased()
+                if artistDisplay[keyA] == nil { artistDisplay[keyA] = cleanA }
+                artistGroups[keyA, default: []].append(s)
+            }
+            let builtAlbums = albumGroups.map { (name, items) in
+                let rep = items[0]
+                return (name: name, artist: rep.displayArtist, representativeId: rep.video_id, songs: items, normKey: TextNorm.normalize("\(name) \(rep.displayArtist)"))
+            }.sorted {
+                if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            let builtArtists = artistGroups.map { (key, items) in
+                let name = artistDisplay[key] ?? items[0].displayArtist
+                return (name: name, representativeId: items[0].video_id, songs: items, normKey: TextNorm.normalize(name))
+            }.sorted {
+                if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.searchIndex = entries
+                self.cachedAlbums = builtAlbums
+                self.cachedArtists = builtArtists
+                NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
+            }
         }
     }
 
@@ -501,7 +563,7 @@ final class MusicPlayerService: NSObject {
             let newMaxUpd = self.library.reduce(0.0) { max($0, $1.updated_at ?? 0) }
             let changed = force || oldLibCount != self.library.count || oldAvailCount != self.availableIds.count || oldMaxUpd != newMaxUpd
             if changed {
-                NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
+                self.rebuildDerivedCachesAsync()
             }
         }
     }
@@ -751,6 +813,9 @@ final class MusicPlayerService: NSObject {
     }
 
     func allAlbums() -> [(name: String, artist: String, representativeId: String, songs: [SongSummary])] {
+        if !cachedAlbums.isEmpty {
+            return cachedAlbums.map { ($0.name, $0.artist, $0.representativeId, $0.songs) }
+        }
         var groups: [String: [SongSummary]] = [:]
         for s in library where isAvailable(s.video_id) {
             let alb = s.displayAlbum
@@ -875,6 +940,9 @@ final class MusicPlayerService: NSObject {
     }
 
     func allArtists() -> [(name: String, representativeId: String, songs: [SongSummary])] {
+        if !cachedArtists.isEmpty {
+            return cachedArtists.map { ($0.name, $0.representativeId, $0.songs) }
+        }
         var groups: [String: [SongSummary]] = [:]
         var displayName: [String: String] = [:]
         for s in library where isAvailable(s.video_id) {

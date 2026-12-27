@@ -21,49 +21,125 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-/// Custom Apple Music iOS 12 spring slide-up / slide-down animator for Now Playing.
+/// Shared-element Hero Zoom + ~95% Apple Music Card Sheet animator for Now Playing.
 private final class NowPlayingSlideAnimator: NSObject, UIViewControllerAnimatedTransitioning {
     private let presenting: Bool
-    init(presenting: Bool) { self.presenting = presenting }
+    private weak var tabs: MainTabBarController?
+    private let sourceArtFrame: CGRect
+    private let artworkImage: UIImage?
+
+    init(presenting: Bool, tabs: MainTabBarController?, sourceArtFrame: CGRect, artworkImage: UIImage?) {
+        self.presenting = presenting
+        self.tabs = tabs
+        self.sourceArtFrame = sourceArtFrame
+        self.artworkImage = artworkImage
+    }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        return presenting ? 0.42 : 0.30
+        return presenting ? 0.44 : 0.34
     }
 
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
         let container = transitionContext.containerView
-        if presenting, let toView = transitionContext.view(forKey: .to) {
-            let finalFrame = transitionContext.finalFrame(for: transitionContext.viewController(forKey: .to)!)
-            toView.frame = finalFrame.offsetBy(dx: 0, dy: finalFrame.height)
-            toView.layer.cornerRadius = 12
+        let topGap: CGFloat = 20
+        let finalBounds = container.bounds
+        let sheetFrame = CGRect(x: 0, y: topGap, width: finalBounds.width, height: finalBounds.height - topGap)
+        let heroTargetFrame = CGRect(x: 0, y: topGap, width: finalBounds.width, height: sheetFrame.height * 0.64)
+
+        if presenting, let toVC = transitionContext.viewController(forKey: .to) as? NowPlayingViewController,
+           let toView = transitionContext.view(forKey: .to) {
+            toView.frame = sheetFrame.offsetBy(dx: 0, dy: finalBounds.height)
+            toView.layer.cornerRadius = 14
+            toView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
             toView.clipsToBounds = true
             container.addSubview(toView)
+
+            // Hero artwork snapshot flying from 46x46 Mini-Player -> full-bleed Now Playing top
+            let heroView: UIImageView?
+            if let img = artworkImage, sourceArtFrame.width > 10 {
+                let iv = UIImageView(image: img)
+                iv.frame = sourceArtFrame
+                iv.contentMode = .scaleAspectFill
+                iv.clipsToBounds = true
+                iv.layer.cornerRadius = 5
+                container.addSubview(iv)
+                toVC.setArtworkHiddenForHero(true)
+                heroView = iv
+            } else {
+                heroView = nil
+            }
 
             UIView.animate(
                 withDuration: transitionDuration(using: transitionContext),
                 delay: 0,
-                usingSpringWithDamping: 0.88,
+                usingSpringWithDamping: 0.86,
                 initialSpringVelocity: 0.35,
                 options: [.curveEaseOut],
                 animations: {
-                    toView.frame = finalFrame
-                    toView.layer.cornerRadius = 0
+                    toView.frame = sheetFrame
+                    heroView?.frame = heroTargetFrame
+                    heroView?.layer.cornerRadius = 14
+                    heroView?.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                    self.tabs?.applyBackdropProgress(1.0)
                 },
                 completion: { finished in
-                    transitionContext.completeTransition(finished)
+                    toVC.setArtworkHiddenForHero(false)
+                    if let hv = heroView {
+                        UIView.animate(withDuration: 0.12, animations: {
+                            hv.alpha = 0
+                        }, completion: { _ in
+                            hv.removeFromSuperview()
+                            transitionContext.completeTransition(finished)
+                        })
+                    } else {
+                        transitionContext.completeTransition(finished)
+                    }
                 }
             )
-        } else if !presenting, let fromView = transitionContext.view(forKey: .from) {
-            let startFrame = fromView.frame
+        } else if !presenting, let fromVC = transitionContext.viewController(forKey: .from) as? NowPlayingViewController,
+                  let fromView = transitionContext.view(forKey: .from) {
+            let visualFrame = fromView.frame
+            if fromView.transform != .identity {
+                fromView.transform = .identity
+                fromView.frame = visualFrame
+            }
+            let heroView: UIImageView?
+            if let img = artworkImage, sourceArtFrame.width > 10, fromVC.isShowingHeroArtwork {
+                let currentArtFrame = CGRect(
+                    x: visualFrame.minX,
+                    y: visualFrame.minY,
+                    width: visualFrame.width,
+                    height: sheetFrame.height * 0.64
+                )
+                let iv = UIImageView(image: img)
+                iv.frame = currentArtFrame
+                iv.contentMode = .scaleAspectFill
+                iv.clipsToBounds = true
+                iv.layer.cornerRadius = 14
+                iv.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                container.addSubview(iv)
+                fromVC.setArtworkHiddenForHero(true)
+                heroView = iv
+            } else {
+                heroView = nil
+            }
+
             UIView.animate(
                 withDuration: transitionDuration(using: transitionContext),
                 delay: 0,
-                options: [.curveEaseIn],
+                usingSpringWithDamping: 0.90,
+                initialSpringVelocity: 0.25,
+                options: [.curveEaseInOut],
                 animations: {
-                    fromView.frame = startFrame.offsetBy(dx: 0, dy: startFrame.height)
-                    fromView.layer.cornerRadius = 12
+                    fromView.frame = sheetFrame.offsetBy(dx: 0, dy: finalBounds.height)
+                    heroView?.frame = self.sourceArtFrame
+                    heroView?.layer.cornerRadius = 5
+                    self.tabs?.applyBackdropProgress(0.0)
                 },
                 completion: { finished in
+                    heroView?.removeFromSuperview()
+                    fromView.removeFromSuperview()
+                    self.tabs?.applyBackdropProgress(0.0)
                     transitionContext.completeTransition(finished)
                 }
             )
@@ -85,6 +161,8 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
     private let miniPlay = UIButton(type: .system)
     private let miniSpinner = UIActivityIndicatorView(style: .gray)
     private let miniNext = UIButton(type: .system)
+    private let modalDimView = UIView()
+    private var restingMiniArtFrame: CGRect = .zero
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
@@ -122,6 +200,13 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
 
         viewControllers = [libNav, homeNav, searchNav]
         setupMiniPlayer()
+
+        modalDimView.backgroundColor = UIColor(white: 0.0, alpha: 0.42)
+        modalDimView.alpha = 0
+        modalDimView.isUserInteractionEnabled = false
+        modalDimView.frame = view.bounds
+        modalDimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(modalDimView)
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(syncMiniPlayer), name: .zmSongChanged, object: nil)
@@ -287,20 +372,47 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
     @objc private func onTapPlay() { svc.togglePlayPause() }
     @objc private func onTapNext() { svc.playNext() }
 
+    func applyBackdropProgress(_ p: CGFloat) {
+        let clamped = min(1.0, max(0.0, p))
+        let scale = 1.0 - 0.06 * clamped
+        view.transform = clamped > 0.001 ? CGAffineTransform(scaleX: scale, y: scale) : .identity
+        view.layer.cornerRadius = 10 * clamped
+        view.clipsToBounds = clamped > 0.001
+        if clamped > 0.001 {
+            view.bringSubviewToFront(modalDimView)
+        }
+        modalDimView.alpha = clamped
+    }
+
+    private func miniArtFrameInWindow() -> CGRect {
+        guard let win = view.window else { return .zero }
+        return miniArtWrap.convert(miniArtWrap.bounds, to: win)
+    }
+
     func presentNowPlaying() {
         if presentedViewController is NowPlayingViewController { return }
+        if view.transform == .identity {
+            restingMiniArtFrame = miniArtFrameInWindow()
+        }
         let np = NowPlayingViewController()
-        np.modalPresentationStyle = .fullScreen
+        np.modalPresentationStyle = .overFullScreen
         np.transitioningDelegate = self
+        np.onDismissPanProgress = { [weak self] openFrac in
+            self?.applyBackdropProgress(openFrac)
+        }
         present(np, animated: true)
     }
 
     func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        return presented is NowPlayingViewController ? NowPlayingSlideAnimator(presenting: true) : nil
+        guard presented is NowPlayingViewController else { return nil }
+        let srcFrame = restingMiniArtFrame.width > 10 ? restingMiniArtFrame : miniArtFrameInWindow()
+        return NowPlayingSlideAnimator(presenting: true, tabs: self, sourceArtFrame: srcFrame, artworkImage: svc.currentArtwork)
     }
 
     func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        return dismissed is NowPlayingViewController ? NowPlayingSlideAnimator(presenting: false) : nil
+        guard dismissed is NowPlayingViewController else { return nil }
+        let srcFrame = restingMiniArtFrame.width > 10 ? restingMiniArtFrame : miniArtFrameInWindow()
+        return NowPlayingSlideAnimator(presenting: false, tabs: self, sourceArtFrame: srcFrame, artworkImage: svc.currentArtwork)
     }
 
     func presentSettings() {
