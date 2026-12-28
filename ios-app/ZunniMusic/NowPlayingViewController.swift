@@ -82,6 +82,10 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     var onDismissPanProgress: ((CGFloat) -> Void)?
     var isShowingHeroArtwork: Bool { return mode == 0 && svc.currentArtwork != nil }
     func setArtworkHiddenForHero(_ hidden: Bool) {
+        if hidden {
+            artworkView.transform = .identity
+            artworkView.alpha = 1.0
+        }
         artworkView.isHidden = hidden || (mode != 0)
     }
 
@@ -502,8 +506,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         seekSlider.addTarget(self, action: #selector(onSeekDown), for: .touchDown)
         seekSlider.addTarget(self, action: #selector(onSeekChanged), for: .valueChanged)
         seekSlider.addTarget(self, action: #selector(onSeekUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        if let thumb = makeSmallSliderThumb(diameter: 12) {
-            seekSlider.setThumbImage(thumb, for: .normal)
+        if let clear = makeClearThumb() {
+            seekSlider.setThumbImage(clear, for: .normal)
+        }
+        if let pill = makePillSliderThumb() {
+            seekSlider.setThumbImage(pill, for: .highlighted)
         }
 
         curTimeLabel.text = "0:00"
@@ -616,11 +623,19 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         ])
     }
 
-    private func makeSmallSliderThumb(diameter: CGFloat) -> UIImage? {
-        let sz = CGSize(width: diameter, height: diameter)
+    private func makeClearThumb() -> UIImage? {
+        let sz = CGSize(width: 1, height: 1)
+        UIGraphicsBeginImageContextWithOptions(sz, false, 0)
+        let img = UIGraphicsGetImageFromCurrentImageContext()
+        UIGraphicsEndImageContext()
+        return img
+    }
+
+    private func makePillSliderThumb() -> UIImage? {
+        let sz = CGSize(width: 10, height: 14)
         UIGraphicsBeginImageContextWithOptions(sz, false, 0)
         UIColor.white.setFill()
-        UIBezierPath(ovalIn: CGRect(origin: .zero, size: sz)).fill()
+        UIBezierPath(roundedRect: CGRect(origin: .zero, size: sz), cornerRadius: 5).fill()
         let img = UIGraphicsGetImageFromCurrentImageContext()
         UIGraphicsEndImageContext()
         return img
@@ -678,6 +693,9 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
             self.syncStatus()
             self.topScrim.opacity = isPlayer ? 1.0 : 0.0
+            if isPlayer {
+                self.syncArtworkElevation(animated: false)
+            }
             updateLyricDisplayLinkState()
             return
         }
@@ -858,6 +876,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         miniTitle.text = t
         miniSub.text = svc.currentSong?.displayArtist ?? ""
         syncPlayButtonVisual()
+        syncArtworkElevation(animated: isVisible)
         syncBottomIcons()
         syncSleepStatus()
         syncStation()
@@ -944,6 +963,24 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         favBtn.tintColor = tint
         miniFavBtn.setImage(img, for: .normal)
         miniFavBtn.tintColor = tint
+    }
+
+    private func syncArtworkElevation(animated: Bool) {
+        guard mode == 0, !artworkView.isHidden else { return }
+        let elevated = svc.isPlaying || svc.currentSong == nil
+        let targetTransform = elevated ? CGAffineTransform.identity : CGAffineTransform(scaleX: 0.965, y: 0.965)
+        let targetAlpha: CGFloat = elevated ? 1.0 : 0.92
+        let targetDim = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: elevated ? 0.30 : 0.38)
+        let block = {
+            self.artworkView.transform = targetTransform
+            self.artworkView.alpha = targetAlpha
+            self.ambientDimView.backgroundColor = targetDim
+        }
+        if animated {
+            UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.3, options: [.allowUserInteraction, .beginFromCurrentState], animations: block, completion: nil)
+        } else {
+            block()
+        }
     }
 
     private func syncPlayButtonVisual() {
@@ -1098,8 +1135,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
 
     @objc private func onSeekDown() {
         isDraggingSlider = true
-        UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
-            self.seekSlider.transform = CGAffineTransform(scaleX: 1.0, y: 1.35)
+        if let pill = makePillSliderThumb() {
+            seekSlider.setThumbImage(pill, for: .normal)
+        }
+        UIView.animate(withDuration: 0.14, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.seekSlider.transform = CGAffineTransform(scaleX: 1.0, y: 1.55)
         }, completion: nil)
     }
     @objc private func onSeekChanged() {
@@ -1111,6 +1151,9 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     }
     @objc private func onSeekUp() {
         isDraggingSlider = false
+        if let clear = makeClearThumb() {
+            seekSlider.setThumbImage(clear, for: .normal)
+        }
         UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
             self.seekSlider.transform = .identity
         }, completion: nil)

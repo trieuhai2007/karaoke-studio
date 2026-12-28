@@ -11,7 +11,14 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
     private let autoplayPill = UIButton(type: .system)
     private let crossfadePill = UIButton(type: .system)
     private let tableView = UITableView(frame: .zero, style: .plain)
+    private let emptyBox = UIStackView()
+    private let emptyIcon = UIImageView(image: TabIcons.queueInfinity())
     private let emptyLabel = UILabel()
+    private let npArt = UIImageView()
+    private let npTitle = UILabel()
+    private let npSub = UILabel()
+    private let npEq = EqualizerView()
+    private var npHeaderView: UIView?
     private var autoplayPreview: [SongSummary] = []
 
     deinit {
@@ -43,13 +50,24 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
 
+        emptyBox.axis = .vertical
+        emptyBox.alignment = .center
+        emptyBox.spacing = 10
+        emptyBox.isHidden = true
+        emptyBox.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyIcon.contentMode = .scaleAspectFit
+        emptyIcon.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        emptyIcon.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
         emptyLabel.text = "Hàng chờ đang trống\nBật ∞ Tự động phát hoặc vuốt bài hát để thêm"
         emptyLabel.font = UIFont.systemFont(ofSize: 14, weight: .medium)
         emptyLabel.textAlignment = .center
         emptyLabel.numberOfLines = 0
-        emptyLabel.isHidden = true
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(emptyLabel)
+
+        emptyBox.addArrangedSubview(emptyIcon)
+        emptyBox.addArrangedSubview(emptyLabel)
+        view.addSubview(emptyBox)
 
         NSLayoutConstraint.activate([
             pillRow.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
@@ -62,14 +80,15 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            emptyLabel.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
-            emptyLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
-            emptyLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32)
+            emptyBox.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
+            emptyBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            emptyBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32)
         ])
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(reloadAll), name: .zmQueueChanged, object: nil)
         nc.addObserver(self, selector: #selector(reloadAll), name: .zmSongChanged, object: nil)
+        nc.addObserver(self, selector: #selector(onArtworkUpdated), name: .zmArtworkUpdated, object: nil)
         nc.addObserver(self, selector: #selector(onPlaybackState), name: .zmPlaybackStateChanged, object: nil)
         nc.addObserver(self, selector: #selector(reloadAll), name: .zmLibraryUpdated, object: nil)
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
@@ -89,6 +108,7 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
     @objc private func applyTheme() {
         view.backgroundColor = .clear
         syncPills()
+        syncNowPlayingHeader()
         tableView.reloadData()
     }
 
@@ -121,12 +141,90 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         apply(autoplayPill, on: svc.autoplayEnabled)
         apply(crossfadePill, on: svc.shouldUseCrossfadeNow)
         crossfadePill.alpha = svc.isCrossfadeSuppressedForAlbum ? 0.45 : 1.0
+        emptyIcon.tintColor = p.subText.withAlphaComponent(0.75)
         emptyLabel.textColor = p.subText
-        emptyLabel.isHidden = !(svc.queue.isEmpty && !svc.autoplayEnabled)
+        emptyBox.isHidden = !(svc.queue.isEmpty && !svc.autoplayEnabled)
+    }
+
+    @objc private func onArtworkUpdated() {
+        npArt.image = svc.currentArtwork
+    }
+
+    private func ensureNowPlayingHeader() -> UIView {
+        if let existing = npHeaderView { return existing }
+        let w = max(280, view.bounds.width > 100 ? view.bounds.width : UIScreen.main.bounds.width)
+        let wrap = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 68))
+        wrap.backgroundColor = .clear
+
+        let card = UIView()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = UIColor(white: 1.0, alpha: 0.08)
+        card.layer.cornerRadius = 10
+        card.layer.borderWidth = 0.5
+        card.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
+        wrap.addSubview(card)
+
+        npArt.layer.cornerRadius = 6
+        npArt.clipsToBounds = true
+        npArt.contentMode = .scaleAspectFill
+        npArt.backgroundColor = UIColor(white: 1.0, alpha: 0.12)
+        npArt.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        npArt.heightAnchor.constraint(equalToConstant: 38).isActive = true
+
+        npTitle.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        npTitle.numberOfLines = 1
+        npSub.font = UIFont.systemFont(ofSize: 11.5, weight: .regular)
+        npSub.numberOfLines = 1
+        let textCol = UIStackView(arrangedSubviews: [npTitle, npSub])
+        textCol.axis = .vertical
+        textCol.spacing = 1
+
+        npEq.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        npEq.heightAnchor.constraint(equalToConstant: 14).isActive = true
+
+        let row = UIStackView(arrangedSubviews: [npArt, textCol, npEq])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 11
+        row.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 4),
+            card.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -8),
+            card.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 20),
+            card.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -20),
+            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            row.centerYAnchor.constraint(equalTo: card.centerYAnchor)
+        ])
+        npHeaderView = wrap
+        return wrap
+    }
+
+    private func syncNowPlayingHeader() {
+        guard let cur = svc.currentSong else {
+            npEq.setAnimating(false)
+            tableView.tableHeaderView = nil
+            return
+        }
+        let p = activePalette
+        let hdr = ensureNowPlayingHeader()
+        npArt.image = svc.currentArtwork
+        npTitle.text = cur.displayTitle
+        npTitle.textColor = p.text
+        npSub.text = "Đang phát · \(cur.displayArtist)"
+        npSub.textColor = p.subText
+        npEq.barColor = p.accent
+        npEq.setAnimating(svc.isPlaying)
+        if tableView.tableHeaderView !== hdr {
+            tableView.tableHeaderView = hdr
+        }
     }
 
     @objc private func onPlaybackState() {
         syncPills()
+        syncNowPlayingHeader()
     }
 
     @objc private func reloadAll() {
@@ -146,6 +244,7 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         autoplayPreview = svc.recommendedSongs(limit: 18, forMood: moodForNext, useGlobalTaste: seed == nil, seedSong: seed)
             .filter { !queuedIds.contains($0.video_id) }
         syncPills()
+        syncNowPlayingHeader()
         tableView.reloadData()
     }
 

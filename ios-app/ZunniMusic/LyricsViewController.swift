@@ -156,6 +156,13 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         requestBtn.addTarget(self, action: #selector(onTapRequestLyrics), for: .touchUpInside)
         requestBtn.enableSpringTap()
 
+        let emptyIcon = UIImageView(image: TabIcons.lyricsBubble())
+        emptyIcon.tag = 701
+        emptyIcon.contentMode = .scaleAspectFit
+        emptyIcon.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        emptyIcon.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        emptyBox.addArrangedSubview(emptyIcon)
+        emptyBox.setCustomSpacing(10, after: emptyIcon)
         emptyBox.addArrangedSubview(emptyTitleLbl)
         emptyBox.addArrangedSubview(emptySubLbl)
         emptyBox.addArrangedSubview(requestBtn)
@@ -290,6 +297,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         emptyBox.isHidden = !isEmpty
         tableView.isHidden = isEmpty
         guard isEmpty else { return }
+        (emptyBox.viewWithTag(701) as? UIImageView)?.tintColor = p.subText.withAlphaComponent(0.75)
         emptyTitleLbl.textColor = p.text
         emptySubLbl.textColor = p.subText
         guard let song = svc.currentSong, !song.video_id.hasPrefix("local:") else {

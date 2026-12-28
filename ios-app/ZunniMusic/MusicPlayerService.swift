@@ -94,6 +94,8 @@ final class MusicPlayerService: NSObject {
     private(set) var trendingChartIds: [String] = []
     private(set) var trendingSourceLabel: String = "Apple Music VN Charts"
     private(set) var featuredPlaylists: [FeaturedPlaylist] = []
+    private(set) var featuredSectionKicker: String = "PLAYLIST NỔI BẬT"
+    private(set) var featuredSectionTitle: String = "Tuyển chọn theo mùa"
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
     private(set) var statusMessage: String = ""
@@ -300,12 +302,17 @@ final class MusicPlayerService: NSObject {
            let ids = try? JSONDecoder().decode([String].self, from: raw) {
             trendingChartIds = ids
         }
+        if let k = UserDefaults.standard.string(forKey: "zm_featured_kicker"), !k.isEmpty {
+            featuredSectionKicker = k
+        }
+        if let t = UserDefaults.standard.string(forKey: "zm_featured_title"), !t.isEmpty {
+            featuredSectionTitle = t
+        }
         if let fRaw = try? Data(contentsOf: featuredCacheURL),
-           let decodedFeatured = try? JSONDecoder().decode([FeaturedPlaylist].self, from: fRaw),
-           !decodedFeatured.isEmpty {
+           let decodedFeatured = try? JSONDecoder().decode([FeaturedPlaylist].self, from: fRaw) {
             featuredPlaylists = decodedFeatured
         } else {
-            featuredPlaylists = Self.defaultFeaturedPlaylists()
+            featuredPlaylists = []
         }
         recentIds = UserDefaults.standard.stringArray(forKey: "zm_recent_ids") ?? []
         if let pData = UserDefaults.standard.data(forKey: "zm_user_playlists"),
@@ -718,6 +725,7 @@ final class MusicPlayerService: NSObject {
     // MARK: - Data loading
 
     func refreshCatalog(checkHealth: Bool = true, force: Bool = false) {
+        refreshFeaturedPlaylists(force: force)
         let lastSync = UserDefaults.standard.double(forKey: "zm_last_catalog_sync_at")
         let age = Date().timeIntervalSince1970 - lastSync
         // Stale-while-revalidate: skip heavy re-download when cache is fresh (< 30 min) and non-empty
@@ -1641,71 +1649,96 @@ final class MusicPlayerService: NSObject {
         }
     }
 
-    // MARK: - Featured / Editorial Playlists (Cloud-synced with built-in seasonal fallbacks)
-
-    private static func defaultFeaturedPlaylists() -> [FeaturedPlaylist] {
-        return [
-            FeaturedPlaylist(
-                id: "editorial_christmas",
-                title: "Giáng sinh ấm áp",
-                subtitle: "Noel & Mùa đông",
-                cover_key: "christmas",
-                song_ids: [
-                    "fRyhqobl0sk", "BS6H28yBfDg", "2TEAh5SHZGs", "ZSRzCbpIxZo", "jWb14-9k_5w",
-                    "RceFPXeA9z0", "s2eFSQUJ1-M", "TxR5zEmS2ks", "VVQrlEmZ28s", "L41PO2Etz5I",
-                    "8XcrpHeGa04", "lQJs2WnLSHw", "Acb4W4wbp8E", "aVdWg84nVKg", "k2L4Tpp8ys0",
-                    "V54MIVtWdSg", "anbaA25JMug", "U0tSnrHI2FM", "pICU552DqzA", "UaA-o0szIxk",
-                    "WeGW0m_dbY8", "9C__GVVvjbo"
-                ]
-            ),
-            FeaturedPlaylist(
-                id: "editorial_tet",
-                title: "Tết rộn ràng",
-                subtitle: "Đón Xuân & Năm mới",
-                cover_key: "tet",
-                song_ids: [
-                    "e6RPuBcpsko", "lEkrdKStpHw", "WOmCB9z76f8", "TVgNX82Jt9g", "UdivwlDqruQ",
-                    "MBOiBwvuMFQ", "auAh0I6TVLI", "WT5QJdcEIiE", "3nHCsLzRQZg", "VgBYPUXe8ho",
-                    "qpTLXGjJ-tk", "WKA3kRlyYYY", "3BYMz3Qsh18", "5uHXxJvqKnk", "eCrRoUYbX9o",
-                    "MpmuiEfHIcM", "igvNOCoQPtk", "u-GifG_J4Qg", "jEej3CIQh_Q", "O0dmzjSnhzY",
-                    "js-rEIbjYeM", "IgB0Bm4yrGQ", "agTP-4szh9E", "5ia-tnG3TJ8", "wdydWklux6Q",
-                    "DiNAhFWEI5k", "dF6cUnhRT9I", "CdhG54RmVws", "uC10DyfPl4c", "sEcvgMiWGM0",
-                    "esFHADUojEY", "49HpqFsGi_Q", "CiWgAPE-o7g", "uL1LIjv726M", "bDNZhuCyhBc",
-                    "3hQqmqlXPEI", "pAbZ9x9DNWo", "L5nNOt2enYo", "56PAH6C-Fqg", "FhWNU336gRc",
-                    "xsUXoiUxf6E", "NOv8bOfUwxc", "MUWbuDjmyNc", "dnERPkLGJ6c", "fowno-b7lpA",
-                    "FiafnE50KA4", "H1msrULhMcU", "3XOioT-Bpt0", "2D2_hs32HWE", "9MuSOx22zhI",
-                    "cTyuXI23lIo", "L6gK8VyYt3A", "BvzPUiz9MiA", "oHif68tpPC4", "r-HicdtpZN0",
-                    "ZH9SXQeHR-s", "imdZAepW3VY", "OO0fI93NYsE", "tNVPzrUcCo0", "MKZ_pQMf4PQ"
-                ]
-            )
-        ]
-    }
+    // MARK: - Featured / Editorial Playlists (100% Server-Driven — zero hardcoded song IDs)
 
     func refreshFeaturedPlaylists(force: Bool = false) {
         let last = UserDefaults.standard.double(forKey: "zm_last_featured_sync_at")
         let age = Date().timeIntervalSince1970 - last
-        if !force && !featuredPlaylists.isEmpty && last > 0 && age < 21600 {
+        if !force && !featuredPlaylists.isEmpty && last > 0 && age < 900 {
             return
         }
-        guard let url = URL(string: baseURL + "/api/featured-playlists") else { return }
+        let suffix = force ? "?refresh=1" : ""
+        guard let url = URL(string: baseURL + "/api/featured-playlists" + suffix) else { return }
         getWithRetry(url: url, retriesLeft: 0) { [weak self] data, err in
             guard let self = self, err == nil, let data = data,
-                  let decoded = try? JSONDecoder().decode(FeaturedPlaylistsResponse.self, from: data),
-                  !decoded.playlists.isEmpty else {
+                  let decoded = try? JSONDecoder().decode(FeaturedPlaylistsResponse.self, from: data) else {
+                return
+            }
+            let list = decoded.playlists
+            if decoded.version == nil && list.isEmpty {
                 return
             }
             let outURL = self.featuredCacheURL
-            let list = decoded.playlists
             DispatchQueue.global(qos: .utility).async {
                 if let encoded = try? JSONEncoder().encode(list) {
                     try? encoded.write(to: outURL, options: .atomic)
                 }
             }
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "zm_last_featured_sync_at")
+            let nextKicker = (decoded.section_kicker ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextTitle = (decoded.section_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !nextKicker.isEmpty {
+                UserDefaults.standard.set(nextKicker, forKey: "zm_featured_kicker")
+            }
+            if !nextTitle.isEmpty {
+                UserDefaults.standard.set(nextTitle, forKey: "zm_featured_title")
+            }
             DispatchQueue.main.async {
+                if !nextKicker.isEmpty { self.featuredSectionKicker = nextKicker }
+                if !nextTitle.isEmpty { self.featuredSectionTitle = nextTitle }
                 self.featuredPlaylists = list
+                // Auto-sync saved personal copies of editorial playlists so server updates arrive silently!
+                var changedSaved = false
+                for fp in list {
+                    if let idx = self.playlists.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(fp.title) == .orderedSame }) {
+                        let resolved = self.songs(for: fp).map { $0.video_id }
+                        if !resolved.isEmpty && self.playlists[idx].songIds != resolved {
+                            self.playlists[idx].songIds = resolved
+                            changedSaved = true
+                        }
+                    }
+                }
+                if changedSaved {
+                    self.savePlaylists()
+                }
                 NotificationCenter.default.post(name: .zmFeaturedPlaylistsChanged, object: nil)
             }
+        }
+    }
+
+    func fetchFeaturedCover(for playlist: FeaturedPlaylist, completion: @escaping (UIImage) -> Void) {
+        let fallback = EditorialCovers.cover(for: playlist)
+        let raw = (playlist.cover_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, let url = URL(string: raw) else {
+            completion(fallback)
+            return
+        }
+        let cacheId = "pl_\(playlist.id)"
+        let key = cacheId as NSString
+        if let cached = artworkCache.object(forKey: key) {
+            completion(cached)
+            return
+        }
+        thumbDiskQueue.async { [weak self] in
+            if let diskImg = self?.loadThumbFromDisk(videoId: cacheId) {
+                DispatchQueue.main.async { completion(diskImg) }
+                return
+            }
+            guard let self = self else {
+                DispatchQueue.main.async { completion(fallback) }
+                return
+            }
+            var req = URLRequest(url: url)
+            req.setValue("ZunniMusic-iOS12/0.5.5.1", forHTTPHeaderField: "User-Agent")
+            self.session.dataTask(with: req) { [weak self] data, _, _ in
+                guard let data = data, let img = UIImage(data: data) else {
+                    DispatchQueue.main.async { completion(fallback) }
+                    return
+                }
+                self?.saveThumbToDisk(data, videoId: cacheId)
+                self?.artworkCache.setObject(img, forKey: key, cost: data.count)
+                DispatchQueue.main.async { completion(img) }
+            }.resume()
         }
     }
 

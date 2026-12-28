@@ -46,6 +46,11 @@ final class ArtworkSongCell: UITableViewCell {
     private let durLbl = UILabel()
     let moreBtn = UIButton(type: .system)
     private var boundVideoId: String?
+    private let eqDim = UIView()
+    private let eqArt = EqualizerView()
+    private let eqNum = EqualizerView()
+    private var currentIsCurrent = false
+    private var showsTrackNum = false
 
     var onTapMore: (() -> Void)?
 
@@ -64,6 +69,33 @@ final class ArtworkSongCell: UITableViewCell {
         artView.contentMode = .scaleAspectFill
         artView.widthAnchor.constraint(equalToConstant: 44).isActive = true
         artView.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+        // Animated equalizer: dim overlay on artwork rows, inline slot on album track-number rows
+        eqDim.translatesAutoresizingMaskIntoConstraints = false
+        eqDim.backgroundColor = UIColor(white: 0.0, alpha: 0.42)
+        eqDim.isHidden = true
+        artView.addSubview(eqDim)
+        eqArt.translatesAutoresizingMaskIntoConstraints = false
+        eqArt.barColor = .white
+        eqDim.addSubview(eqArt)
+        eqNum.translatesAutoresizingMaskIntoConstraints = false
+        eqNum.isHidden = true
+        trackNumLabel.addSubview(eqNum)
+        NSLayoutConstraint.activate([
+            eqDim.topAnchor.constraint(equalTo: artView.topAnchor),
+            eqDim.bottomAnchor.constraint(equalTo: artView.bottomAnchor),
+            eqDim.leadingAnchor.constraint(equalTo: artView.leadingAnchor),
+            eqDim.trailingAnchor.constraint(equalTo: artView.trailingAnchor),
+            eqArt.centerXAnchor.constraint(equalTo: eqDim.centerXAnchor),
+            eqArt.centerYAnchor.constraint(equalTo: eqDim.centerYAnchor),
+            eqArt.widthAnchor.constraint(equalToConstant: 16),
+            eqArt.heightAnchor.constraint(equalToConstant: 14),
+            eqNum.centerXAnchor.constraint(equalTo: trackNumLabel.centerXAnchor),
+            eqNum.centerYAnchor.constraint(equalTo: trackNumLabel.centerYAnchor),
+            eqNum.widthAnchor.constraint(equalToConstant: 14),
+            eqNum.heightAnchor.constraint(equalToConstant: 12)
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(onPlaybackChanged), name: .zmPlaybackStateChanged, object: nil)
 
         titleLbl.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
         titleLbl.numberOfLines = 1
@@ -105,10 +137,30 @@ final class ArtworkSongCell: UITableViewCell {
         onTapMore?()
     }
 
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func onPlaybackChanged() { refreshEQ() }
+
+    private func refreshEQ() {
+        let playing = MusicPlayerService.shared.isPlaying
+        let onArt = currentIsCurrent && !artView.isHidden
+        let onNum = currentIsCurrent && artView.isHidden && showsTrackNum
+        eqDim.isHidden = !onArt
+        eqNum.isHidden = !onNum
+        eqArt.setAnimating(onArt && playing)
+        eqNum.setAnimating(onNum && playing)
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         boundVideoId = nil
         artView.image = nil
+        currentIsCurrent = false
+        showsTrackNum = false
+        eqArt.setAnimating(false)
+        eqNum.setAnimating(false)
+        eqDim.isHidden = true
+        eqNum.isHidden = true
         contentView.transform = .identity
         contentView.alpha = 1.0
         moreBtn.isHidden = false
@@ -160,6 +212,11 @@ final class ArtworkSongCell: UITableViewCell {
         backgroundColor = isCurrent ? palette.lyricActiveBg : .clear
 
         boundVideoId = song.video_id
+        currentIsCurrent = isCurrent
+        showsTrackNum = (trackNumber != nil)
+        eqNum.barColor = palette.accent
+        if isCurrent && trackNumber != nil { trackNumLabel.text = nil }
+        refreshEQ()
         if showArtwork {
             if let cached = MusicPlayerService.shared.cachedThumbnail(videoId: song.video_id) {
                 artView.image = cached
@@ -327,6 +384,13 @@ final class AlbumGridViewController: UIViewController, UICollectionViewDataSourc
         browseAllBtn.isHidden = !savedOnly
         browseAllBtn.addTarget(self, action: #selector(onTapBrowseAllAlbums), for: .touchUpInside)
 
+        let emptyIcon = UIImageView(image: TabIcons.albumDisc())
+        emptyIcon.tintColor = theme.palette.subText.withAlphaComponent(0.7)
+        emptyIcon.contentMode = .scaleAspectFit
+        emptyIcon.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        emptyIcon.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        emptyBox.addArrangedSubview(emptyIcon)
+        emptyBox.setCustomSpacing(ZM.Space.m, after: emptyIcon)
         emptyBox.addArrangedSubview(emptyTitleLbl)
         emptyBox.addArrangedSubview(emptySubLbl)
         emptyBox.addArrangedSubview(browseAllBtn)
@@ -596,6 +660,13 @@ final class ArtistListViewController: UIViewController, UITableViewDataSource, U
         browseAllBtn.isHidden = !savedOnly
         browseAllBtn.addTarget(self, action: #selector(onTapBrowseAllArtists), for: .touchUpInside)
 
+        let emptyIcon = UIImageView(image: TabIcons.artist())
+        emptyIcon.tintColor = theme.palette.subText.withAlphaComponent(0.7)
+        emptyIcon.contentMode = .scaleAspectFit
+        emptyIcon.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        emptyIcon.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        emptyBox.addArrangedSubview(emptyIcon)
+        emptyBox.setCustomSpacing(ZM.Space.m, after: emptyIcon)
         emptyBox.addArrangedSubview(emptyTitleLbl)
         emptyBox.addArrangedSubview(emptySubLbl)
         emptyBox.addArrangedSubview(browseAllBtn)
@@ -848,7 +919,7 @@ final class PlaylistListViewController: UIViewController, UITableViewDataSource,
         }
         let pl = svc.playlists[indexPath.row - 1]
         if let fp = svc.featuredPlaylists.first(where: { $0.title.localizedCaseInsensitiveCompare(pl.name) == .orderedSame }) {
-            cell.imageView?.image = EditorialCovers.thumbnail(forKey: fp.cover_key, title: fp.title).withRenderingMode(.alwaysOriginal)
+            cell.imageView?.image = EditorialCovers.thumbnail(for: fp).withRenderingMode(.alwaysOriginal)
         } else {
             cell.imageView?.image = TabIcons.playlistCover()
             cell.imageView?.tintColor = p.text
@@ -874,7 +945,7 @@ final class PlaylistListViewController: UIViewController, UITableViewDataSource,
         let byId = Dictionary(uniqueKeysWithValues: svc.library.map { ($0.video_id, $0) })
         let items = pl.songIds.compactMap { byId[$0] }
         let matchedFeatured = svc.featuredPlaylists.first(where: { $0.title.localizedCaseInsensitiveCompare(pl.name) == .orderedSame })
-        let customCover = matchedFeatured.map { EditorialCovers.cover(forKey: $0.cover_key, title: $0.title) }
+        let customCover = matchedFeatured.map { EditorialCovers.cover(for: $0) }
         let vc = MediaDetailViewController(
             kind: .playlist,
             title: pl.name,
@@ -1173,7 +1244,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         let header = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 220))
         header.backgroundColor = .clear
 
-        let artSize: CGFloat = 114
+        let artSize: CGFloat = 120
         let artWrap = UIView()
         artWrap.translatesAutoresizingMaskIntoConstraints = false
         artWrap.layer.shadowColor = UIColor.black.cgColor
@@ -1192,6 +1263,19 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         if let custom = customCoverImage {
             art.image = custom
             art.contentMode = .scaleAspectFill
+            if let fp = featuredPlaylist, !(fp.cover_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                svc.fetchFeaturedCover(for: fp) { [weak art] img in
+                    art?.image = img
+                }
+            }
+        } else if let fp = featuredPlaylist {
+            art.image = EditorialCovers.cover(for: fp)
+            art.contentMode = .scaleAspectFill
+            if !(fp.cover_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                svc.fetchFeaturedCover(for: fp) { [weak art] img in
+                    art?.image = img
+                }
+            }
         } else if let vid = representativeId {
             if let cached = svc.cachedThumbnail(videoId: vid) {
                 art.image = cached
@@ -1283,7 +1367,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         let topRow = UIStackView(arrangedSubviews: [artWrap, metaStack])
         topRow.axis = .horizontal
         topRow.alignment = .center
-        topRow.spacing = 16
+        topRow.spacing = 18
         topRow.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(topRow)
 
@@ -1293,7 +1377,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         playBtn.backgroundColor = p.surface
         playBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
         playBtn.layer.cornerRadius = 9
-        playBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        playBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         playBtn.addTarget(self, action: #selector(onPlayAll), for: .touchUpInside)
         playBtn.enableSpringTap()
 
@@ -1305,7 +1389,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         shufBtn.backgroundColor = p.surface
         shufBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
         shufBtn.layer.cornerRadius = 9
-        shufBtn.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        shufBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         shufBtn.addTarget(self, action: #selector(onShufflePlay), for: .touchUpInside)
         shufBtn.enableSpringTap()
 
@@ -1322,11 +1406,11 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         header.addSubview(bottomLine)
 
         NSLayoutConstraint.activate([
-            topRow.topAnchor.constraint(equalTo: header.topAnchor, constant: 14),
+            topRow.topAnchor.constraint(equalTo: header.topAnchor, constant: 16),
             topRow.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 18),
             topRow.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -18),
 
-            btnRow.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 18),
+            btnRow.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 20),
             btnRow.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 18),
             btnRow.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -18),
 

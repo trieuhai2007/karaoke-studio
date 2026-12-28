@@ -156,6 +156,8 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
     private let miniBar = UIView()
     private let miniBlur = UIVisualEffectView(effect: UIBlurEffect(style: .extraLight))
     private let miniTopBorder = UIView()
+    private let miniProgressTrack = UIView()
+    private let miniProgressFill = UIView()
     private let miniArtWrap = UIView()
     private let miniArt = UIImageView()
     private let miniTextStack = UIStackView()
@@ -177,14 +179,16 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         libVC.onOpenNowPlaying = { [weak self] in self?.presentNowPlaying() }
         libVC.onOpenSettings = { [weak self] in self?.presentSettings() }
         let libNav = UINavigationController(rootViewController: libVC)
-        libNav.tabBarItem = UITabBarItem(title: "Thư viện", image: TabIcons.library(), tag: 0)
+        libNav.tabBarItem = UITabBarItem(title: "Thư viện", image: TabIcons.library(), selectedImage: TabIcons.libraryFilled())
+        libNav.tabBarItem.tag = 0
         libNav.setNavigationBarHidden(true, animated: false)
 
         let homeVC = HomeViewController()
         homeVC.onOpenNowPlaying = { [weak self] in self?.presentNowPlaying() }
         homeVC.onOpenSettings = { [weak self] in self?.presentSettings() }
         let homeNav = UINavigationController(rootViewController: homeVC)
-        homeNav.tabBarItem = UITabBarItem(title: "Khám phá", image: TabIcons.home(), tag: 1)
+        homeNav.tabBarItem = UITabBarItem(title: "Khám phá", image: TabIcons.home(), selectedImage: TabIcons.homeFilled())
+        homeNav.tabBarItem.tag = 1
         homeNav.setNavigationBarHidden(true, animated: false)
         homeVC.onOpenAlbum = { [weak self, weak homeNav] name, songs in
             let rep = songs.first
@@ -194,7 +198,7 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
             homeNav?.pushViewController(vc, animated: true)
         }
         homeVC.onOpenFeaturedPlaylist = { [weak self, weak homeNav] pl, songs in
-            let cover = EditorialCovers.cover(forKey: pl.cover_key, title: pl.title)
+            let cover = EditorialCovers.cover(for: pl)
             let vc = MediaDetailViewController(
                 kind: .playlist,
                 title: pl.title,
@@ -213,7 +217,8 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         searchVC.asTabRoot = true
         searchVC.onSelectSong = { [weak self] in self?.presentNowPlaying() }
         let searchNav = UINavigationController(rootViewController: searchVC)
-        searchNav.tabBarItem = UITabBarItem(title: "Tìm kiếm", image: TabIcons.search(), tag: 2)
+        searchNav.tabBarItem = UITabBarItem(title: "Tìm kiếm", image: TabIcons.search(), selectedImage: TabIcons.searchFilled())
+        searchNav.tabBarItem.tag = 2
         searchNav.setNavigationBarHidden(true, animated: false)
 
         viewControllers = [libNav, homeNav, searchNav]
@@ -232,6 +237,7 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         nc.addObserver(self, selector: #selector(syncMiniPlayer), name: .zmPlaybackStateChanged, object: nil)
         nc.addObserver(self, selector: #selector(syncMiniPlayer), name: .zmBufferingChanged, object: nil)
         nc.addObserver(self, selector: #selector(syncMiniArtwork), name: .zmArtworkUpdated, object: nil)
+        nc.addObserver(self, selector: #selector(updateMiniProgress), name: .zmProgressUpdated, object: nil)
         nc.addObserver(self, selector: #selector(applyTabTheme), name: .zmThemeChanged, object: nil)
 
         applyTabTheme()
@@ -255,9 +261,22 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         view.addSubview(miniBar)
 
         miniBlur.translatesAutoresizingMaskIntoConstraints = false
+        miniBlur.layer.cornerRadius = ZM.Radius.l
+        miniBlur.clipsToBounds = true
         miniBar.addSubview(miniBlur)
+        miniBar.layer.cornerRadius = ZM.Radius.l
+        miniBar.layer.borderWidth = ZM.hairline
+        miniBar.layer.shadowColor = UIColor.black.cgColor
+        miniBar.layer.shadowOpacity = 0.16
+        miniBar.layer.shadowRadius = 12
+        miniBar.layer.shadowOffset = CGSize(width: 0, height: 4)
+        miniProgressTrack.isUserInteractionEnabled = false
+        miniProgressFill.isUserInteractionEnabled = false
+        miniBlur.contentView.addSubview(miniProgressTrack)
+        miniBlur.contentView.addSubview(miniProgressFill)
 
         miniTopBorder.translatesAutoresizingMaskIntoConstraints = false
+        miniTopBorder.isHidden = true
         miniBar.addSubview(miniTopBorder)
 
         miniArtWrap.translatesAutoresizingMaskIntoConstraints = false
@@ -320,9 +339,9 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         miniBar.addSubview(row)
 
         NSLayoutConstraint.activate([
-            miniBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            miniBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            miniBar.bottomAnchor.constraint(equalTo: tabBar.topAnchor),
+            miniBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: ZM.Space.s + 2),
+            miniBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -(ZM.Space.s + 2)),
+            miniBar.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -(ZM.Space.s + 2)),
             miniBar.heightAnchor.constraint(equalToConstant: 62),
 
             miniBlur.topAnchor.constraint(equalTo: miniBar.topAnchor),
@@ -337,8 +356,8 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
 
             row.topAnchor.constraint(equalTo: miniBar.topAnchor, constant: 8),
             row.bottomAnchor.constraint(equalTo: miniBar.bottomAnchor, constant: -8),
-            row.leadingAnchor.constraint(equalTo: miniBar.leadingAnchor, constant: 18),
-            row.trailingAnchor.constraint(equalTo: miniBar.trailingAnchor, constant: -14)
+            row.leadingAnchor.constraint(equalTo: miniBar.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: miniBar.trailingAnchor, constant: -10)
         ])
     }
 
@@ -364,6 +383,9 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         miniBar.backgroundColor = p.tabBg.withAlphaComponent(0.72)
         miniSpinner.style = p.isDark ? .white : .gray
         miniTopBorder.backgroundColor = p.border
+        miniBar.layer.borderColor = p.border.cgColor
+        miniProgressTrack.backgroundColor = p.border.withAlphaComponent(0.55)
+        miniProgressFill.backgroundColor = p.accent
         miniArt.backgroundColor = p.surface
         syncMiniPlayer()
     }
@@ -403,6 +425,28 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
             miniArt.contentMode = .center
             miniArt.tintColor = p.accent
         }
+        updateMiniProgress()
+    }
+
+    @objc private func updateMiniProgress() {
+        let w = miniBar.bounds.width
+        let h = miniBar.bounds.height
+        guard w > 1, h > 1 else { return }
+        let thickness: CGFloat = 2
+        miniProgressTrack.frame = CGRect(x: 0, y: h - thickness, width: w, height: thickness)
+        var frac: CGFloat = 0
+        if svc.currentSong != nil, svc.duration > 0 {
+            frac = CGFloat(min(1.0, max(0.0, svc.currentTime / svc.duration)))
+        }
+        miniProgressFill.frame = CGRect(x: 0, y: h - thickness, width: w * frac, height: thickness)
+        miniProgressTrack.isHidden = (svc.currentSong == nil)
+        miniProgressFill.isHidden = (svc.currentSong == nil)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        miniBar.layer.shadowPath = UIBezierPath(roundedRect: miniBar.bounds, cornerRadius: ZM.Radius.l).cgPath
+        updateMiniProgress()
     }
 
     @objc private func syncMiniArtwork() {

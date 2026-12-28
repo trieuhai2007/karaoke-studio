@@ -171,6 +171,52 @@ private func zmDrawIcon(size: CGSize = CGSize(width: 24, height: 24), _ block: (
 }
 
 enum TabIcons {
+    static func homeFilled() -> UIImage {
+        return zmDrawIcon { ctx in
+            ctx.setFillColor(UIColor.black.cgColor)
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.9)
+            ctx.move(to: CGPoint(x: 4, y: 11))
+            ctx.addLine(to: CGPoint(x: 12, y: 4))
+            ctx.addLine(to: CGPoint(x: 20, y: 11))
+            ctx.strokePath()
+            UIBezierPath(rect: CGRect(x: 6.5, y: 10.5, width: 11, height: 9.5)).fill()
+            ctx.setBlendMode(.clear)
+            UIBezierPath(roundedRect: CGRect(x: 10.2, y: 14, width: 3.6, height: 6), cornerRadius: 1).fill()
+        }
+    }
+
+    static func libraryFilled() -> UIImage {
+        return zmDrawIcon { ctx in
+            ctx.setFillColor(UIColor.black.cgColor)
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(1.9)
+            UIBezierPath(roundedRect: CGRect(x: 5, y: 6.5, width: 14, height: 13), cornerRadius: 3).fill()
+            ctx.move(to: CGPoint(x: 7.5, y: 3.5))
+            ctx.addLine(to: CGPoint(x: 16.5, y: 3.5))
+            ctx.strokePath()
+            ctx.setBlendMode(.clear)
+            ctx.move(to: CGPoint(x: 9, y: 11))
+            ctx.addLine(to: CGPoint(x: 15, y: 11))
+            ctx.move(to: CGPoint(x: 9, y: 15))
+            ctx.addLine(to: CGPoint(x: 13.5, y: 15))
+            ctx.strokePath()
+        }
+    }
+
+    static func searchFilled() -> UIImage {
+        return zmDrawIcon(size: CGSize(width: 22, height: 22)) { ctx in
+            ctx.setFillColor(UIColor(white: 0.0, alpha: 0.28).cgColor)
+            ctx.fillEllipse(in: CGRect(x: 3.7, y: 3.7, width: 11, height: 11))
+            ctx.setStrokeColor(UIColor.black.cgColor)
+            ctx.setLineWidth(2.7)
+            ctx.strokeEllipse(in: CGRect(x: 3.7, y: 3.7, width: 11, height: 11))
+            ctx.move(to: CGPoint(x: 13.5, y: 13.5))
+            ctx.addLine(to: CGPoint(x: 18.5, y: 18.5))
+            ctx.strokePath()
+        }
+    }
+
     static func home() -> UIImage {
         return zmDrawIcon { ctx in
             ctx.setStrokeColor(UIColor.black.cgColor)
@@ -521,9 +567,9 @@ enum PlayerIcons {
     static func play() -> UIImage {
         return zmDrawIcon(size: CGSize(width: 26, height: 26)) { ctx in
             ctx.setFillColor(UIColor.black.cgColor)
-            ctx.move(to: CGPoint(x: 7, y: 4.5))
-            ctx.addLine(to: CGPoint(x: 21.5, y: 13))
-            ctx.addLine(to: CGPoint(x: 7, y: 21.5))
+            ctx.move(to: CGPoint(x: 8.2, y: 4.5))
+            ctx.addLine(to: CGPoint(x: 22.7, y: 13))
+            ctx.addLine(to: CGPoint(x: 8.2, y: 21.5))
             ctx.closePath()
             ctx.fillPath()
         }
@@ -540,9 +586,9 @@ enum PlayerIcons {
     static func playLarge() -> UIImage {
         return zmDrawIcon(size: CGSize(width: 40, height: 40)) { ctx in
             ctx.setFillColor(UIColor.black.cgColor)
-            ctx.move(to: CGPoint(x: 10, y: 6))
-            ctx.addLine(to: CGPoint(x: 33, y: 20))
-            ctx.addLine(to: CGPoint(x: 10, y: 34))
+            ctx.move(to: CGPoint(x: 12.2, y: 6))
+            ctx.addLine(to: CGPoint(x: 35.2, y: 20))
+            ctx.addLine(to: CGPoint(x: 12.2, y: 34))
             ctx.closePath()
             ctx.fillPath()
         }
@@ -623,6 +669,18 @@ enum PlayerIcons {
     }
 }
 
+extension UIColor {
+    convenience init?(zmHex: String) {
+        var s = zmHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let val = UInt32(s, radix: 16) else { return nil }
+        let r = CGFloat((val >> 16) & 0xFF) / 255.0
+        let g = CGFloat((val >> 8) & 0xFF) / 255.0
+        let b = CGFloat(val & 0xFF) / 255.0
+        self.init(red: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
 enum EditorialCovers {
     private static let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
@@ -630,10 +688,54 @@ enum EditorialCovers {
         return c
     }()
 
-    /// Renders crisp Apple Music Essentials-style custom artwork (Santa Hat for Christmas, Lucky Red Envelope for Tet).
+    /// Renders crisp Apple Music Essentials-style custom artwork (Santa Hat, Lucky Red Envelope,
+    /// Heart, Sun & Wave, Crescent Moon, or Music Note) honoring server-driven kicker & colors.
     /// Cached once in NSCache at 264x264 so scrolling stays locked at 60fps on iPhone 6 (A8, 1 GB RAM).
+    static func cover(for playlist: FeaturedPlaylist) -> UIImage {
+        return renderCover(
+            key: playlist.cover_key,
+            title: playlist.title,
+            kicker: playlist.kicker,
+            accentHex: playlist.accent_hex,
+            accentHex2: playlist.accent_hex_2
+        )
+    }
+
     static func cover(forKey key: String, title: String) -> UIImage {
-        let cacheKey = "\(key)|\(title)|264" as NSString
+        return renderCover(key: key, title: title, kicker: nil, accentHex: nil, accentHex2: nil)
+    }
+
+    static func thumbnail(for playlist: FeaturedPlaylist, side: CGFloat = 38, cornerRadius: CGFloat = 6) -> UIImage {
+        let cacheKey = "thumb|\(playlist.id)|\(playlist.cover_key)|\(playlist.title)|\(playlist.kicker ?? "")|\(playlist.accent_hex ?? "")|\(playlist.accent_hex_2 ?? "")|\(Int(side))" as NSString
+        if let hit = cache.object(forKey: cacheKey) { return hit }
+        let full = cover(for: playlist)
+        let out = makeRoundedThumb(from: full, side: side, cornerRadius: cornerRadius)
+        cache.setObject(out, forKey: cacheKey)
+        return out
+    }
+
+    static func thumbnail(forKey key: String, title: String, side: CGFloat = 38, cornerRadius: CGFloat = 6) -> UIImage {
+        let cacheKey = "\(key)|\(title)|thumb|\(Int(side))" as NSString
+        if let hit = cache.object(forKey: cacheKey) { return hit }
+        let full = cover(forKey: key, title: title)
+        let out = makeRoundedThumb(from: full, side: side, cornerRadius: cornerRadius)
+        cache.setObject(out, forKey: cacheKey)
+        return out
+    }
+
+    private static func makeRoundedThumb(from full: UIImage, side: CGFloat, cornerRadius: CGFloat) -> UIImage {
+        let sz = CGSize(width: side, height: side)
+        UIGraphicsBeginImageContextWithOptions(sz, false, 0)
+        UIBezierPath(roundedRect: CGRect(origin: .zero, size: sz), cornerRadius: cornerRadius).addClip()
+        full.draw(in: CGRect(origin: .zero, size: sz))
+        let out = UIGraphicsGetImageFromCurrentImageContext() ?? full
+        UIGraphicsEndImageContext()
+        return out
+    }
+
+    private static func renderCover(key: String, title: String, kicker: String?, accentHex: String?, accentHex2: String?) -> UIImage {
+        let k = key.lowercased()
+        let cacheKey = "\(k)|\(title)|\(kicker ?? "")|\(accentHex ?? "")|\(accentHex2 ?? "")|264" as NSString
         if let hit = cache.object(forKey: cacheKey) { return hit }
 
         let size = CGSize(width: 264, height: 264)
@@ -644,34 +746,29 @@ enum EditorialCovers {
         }
         let rect = CGRect(origin: .zero, size: size)
         let cs = CGColorSpaceCreateDeviceRGB()
+        let c1 = accentHex.flatMap { UIColor(zmHex: $0) }
+        let c2 = accentHex2.flatMap { UIColor(zmHex: $0) }
+        let customKicker = (kicker ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-        switch key.lowercased() {
+        switch k {
         case "christmas":
-            drawChristmasCover(ctx: ctx, rect: rect, cs: cs, title: title)
+            drawChristmasCover(ctx: ctx, rect: rect, cs: cs, title: title, kicker: customKicker.isEmpty ? "ZUNNI MUSIC · NOEL" : customKicker, c1: c1, c2: c2)
         case "tet":
-            drawTetCover(ctx: ctx, rect: rect, cs: cs, title: title)
+            drawTetCover(ctx: ctx, rect: rect, cs: cs, title: title, kicker: customKicker.isEmpty ? "ZUNNI MUSIC · XUÂN" : customKicker, c1: c1, c2: c2)
+        case "love":
+            drawLoveCover(ctx: ctx, rect: rect, cs: cs, title: title, kicker: customKicker.isEmpty ? "ZUNNI MUSIC · TÌNH YÊU" : customKicker, c1: c1, c2: c2)
+        case "summer":
+            drawSummerCover(ctx: ctx, rect: rect, cs: cs, title: title, kicker: customKicker.isEmpty ? "ZUNNI MUSIC · MÙA HÈ" : customKicker, c1: c1, c2: c2)
+        case "night", "chill":
+            drawNightCover(ctx: ctx, rect: rect, cs: cs, title: title, kicker: customKicker.isEmpty ? "ZUNNI MUSIC · CHILL" : customKicker, c1: c1, c2: c2)
         default:
-            drawDefaultCover(ctx: ctx, rect: rect, cs: cs, title: title)
+            drawDefaultCover(ctx: ctx, rect: rect, cs: cs, title: title, kicker: customKicker.isEmpty ? "ZUNNI MUSIC" : customKicker, c1: c1, c2: c2)
         }
 
         let img = UIGraphicsGetImageFromCurrentImageContext() ?? UIImage()
         UIGraphicsEndImageContext()
         cache.setObject(img, forKey: cacheKey)
         return img
-    }
-
-    static func thumbnail(forKey key: String, title: String, side: CGFloat = 38, cornerRadius: CGFloat = 6) -> UIImage {
-        let cacheKey = "\(key)|\(title)|thumb|\(Int(side))" as NSString
-        if let hit = cache.object(forKey: cacheKey) { return hit }
-        let full = cover(forKey: key, title: title)
-        let sz = CGSize(width: side, height: side)
-        UIGraphicsBeginImageContextWithOptions(sz, false, 0)
-        UIBezierPath(roundedRect: CGRect(origin: .zero, size: sz), cornerRadius: cornerRadius).addClip()
-        full.draw(in: CGRect(origin: .zero, size: sz))
-        let out = UIGraphicsGetImageFromCurrentImageContext() ?? full
-        UIGraphicsEndImageContext()
-        cache.setObject(out, forKey: cacheKey)
-        return out
     }
 
     private static func drawEditorialKicker(_ text: String, color: UIColor, in rect: CGRect) {
@@ -697,17 +794,15 @@ enum EditorialCovers {
 
     // MARK: - Christmas Cover (Festive Santa Hat — Mũ Giáng sinh)
 
-    private static func drawChristmasCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String) {
-        let colors = [
-            UIColor(red: 0.72, green: 0.08, blue: 0.16, alpha: 1.0).cgColor,
-            UIColor(red: 0.48, green: 0.06, blue: 0.14, alpha: 1.0).cgColor,
-            UIColor(red: 0.09, green: 0.25, blue: 0.18, alpha: 1.0).cgColor
-        ] as CFArray
+    private static func drawChristmasCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String, kicker: String, c1: UIColor?, c2: UIColor?) {
+        let top = c1 ?? UIColor(red: 0.72, green: 0.08, blue: 0.16, alpha: 1.0)
+        let mid = UIColor(red: 0.48, green: 0.06, blue: 0.14, alpha: 1.0)
+        let bot = c2 ?? UIColor(red: 0.09, green: 0.25, blue: 0.18, alpha: 1.0)
+        let colors = [top.cgColor, mid.cgColor, bot.cgColor] as CFArray
         if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 0.55, 1.0]) {
             ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
         }
 
-        // Subtle snowfall bokeh
         let flakes: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
             (36, 54, 5, 0.22), (72, 34, 3, 0.28), (218, 42, 6, 0.20),
             (236, 86, 3.5, 0.26), (44, 178, 4.5, 0.18), (222, 186, 5, 0.22),
@@ -718,11 +813,8 @@ enum EditorialCovers {
             ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
         }
 
-        // Stylized Santa Hat centered nicely above bottom title
         ctx.saveGState()
         ctx.setShadow(offset: CGSize(width: 0, height: 8), blur: 16, color: UIColor(white: 0.0, alpha: 0.34).cgColor)
-
-        // Hat red velvet body (curved sweeping cone to the right)
         let cone = UIBezierPath()
         cone.move(to: CGPoint(x: 68, y: 158))
         cone.addCurve(to: CGPoint(x: 132, y: 70), controlPoint1: CGPoint(x: 74, y: 102), controlPoint2: CGPoint(x: 102, y: 70))
@@ -734,7 +826,6 @@ enum EditorialCovers {
         cone.fill()
         ctx.restoreGState()
 
-        // Soft highlight sheen along top-left fold of Santa Hat
         let sheen = UIBezierPath()
         sheen.move(to: CGPoint(x: 84, y: 144))
         sheen.addCurve(to: CGPoint(x: 138, y: 84), controlPoint1: CGPoint(x: 90, y: 106), controlPoint2: CGPoint(x: 112, y: 84))
@@ -743,20 +834,16 @@ enum EditorialCovers {
         UIColor(white: 1.0, alpha: 0.20).setStroke()
         sheen.stroke()
 
-        // Fluffy white fur brim
         ctx.saveGState()
         ctx.setShadow(offset: CGSize(width: 0, height: 4), blur: 8, color: UIColor(white: 0.0, alpha: 0.22).cgColor)
         let brim = UIBezierPath(roundedRect: CGRect(x: 56, y: 148, width: 128, height: 32), cornerRadius: 16)
         UIColor(red: 0.98, green: 0.98, blue: 0.99, alpha: 1.0).setFill()
         brim.fill()
-
-        // Fluffy white pom-pom at tip
         let pom = UIBezierPath(ovalIn: CGRect(x: 186, y: 108, width: 34, height: 34))
         UIColor(red: 0.98, green: 0.98, blue: 0.99, alpha: 1.0).setFill()
         pom.fill()
         ctx.restoreGState()
 
-        // Subtle warm shadow seam on brim
         let brimShade = UIBezierPath()
         brimShade.move(to: CGPoint(x: 68, y: 174))
         brimShade.addLine(to: CGPoint(x: 172, y: 174))
@@ -765,23 +852,21 @@ enum EditorialCovers {
         UIColor(red: 0.84, green: 0.86, blue: 0.90, alpha: 0.55).setStroke()
         brimShade.stroke()
 
-        drawEditorialKicker("ZUNNI MUSIC · NOEL", color: UIColor(white: 1.0, alpha: 0.78), in: rect)
+        drawEditorialKicker(kicker, color: UIColor(white: 1.0, alpha: 0.78), in: rect)
         drawEditorialTitle(title.isEmpty ? "Giáng sinh" : title, color: .white, in: rect)
     }
 
     // MARK: - Tet Cover (Lucky Red Envelope — Phong bao lì xì)
 
-    private static func drawTetCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String) {
-        let colors = [
-            UIColor(red: 0.86, green: 0.11, blue: 0.16, alpha: 1.0).cgColor,
-            UIColor(red: 0.68, green: 0.06, blue: 0.12, alpha: 1.0).cgColor,
-            UIColor(red: 0.44, green: 0.04, blue: 0.09, alpha: 1.0).cgColor
-        ] as CFArray
+    private static func drawTetCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String, kicker: String, c1: UIColor?, c2: UIColor?) {
+        let top = c1 ?? UIColor(red: 0.86, green: 0.11, blue: 0.16, alpha: 1.0)
+        let mid = UIColor(red: 0.68, green: 0.06, blue: 0.12, alpha: 1.0)
+        let bot = c2 ?? UIColor(red: 0.44, green: 0.04, blue: 0.09, alpha: 1.0)
+        let colors = [top.cgColor, mid.cgColor, bot.cgColor] as CFArray
         if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 0.58, 1.0]) {
             ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
         }
 
-        // Subtle warm golden blossom sparkles
         let golds: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
             (38, 62, 5.5, 0.28), (64, 42, 3, 0.34), (218, 48, 6.5, 0.26),
             (232, 92, 3.5, 0.32), (46, 174, 4.5, 0.24), (218, 178, 5, 0.28),
@@ -792,7 +877,6 @@ enum EditorialCovers {
             ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
         }
 
-        // Stylized Lucky Red Envelope (Phong bao lì xì) slightly tilted for editorial depth
         ctx.saveGState()
         ctx.translateBy(x: 132, y: 124)
         ctx.rotate(by: -0.09)
@@ -805,14 +889,11 @@ enum EditorialCovers {
         envBody.fill()
         ctx.restoreGState()
 
-        // Inner gold trim border
-        let trimRect = envRect.insetBy(dx: 5, dy: 5)
-        let trimPath = UIBezierPath(roundedRect: trimRect, cornerRadius: 8)
+        let trimPath = UIBezierPath(roundedRect: envRect.insetBy(dx: 5, dy: 5), cornerRadius: 8)
         UIColor(red: 0.99, green: 0.82, blue: 0.36, alpha: 0.72).setStroke()
         trimPath.lineWidth = 1.6
         trimPath.stroke()
 
-        // Curved top flap
         let flap = UIBezierPath()
         flap.move(to: CGPoint(x: envRect.minX, y: envRect.minY + 10))
         flap.addQuadCurve(to: CGPoint(x: envRect.minX + 12, y: envRect.minY), controlPoint: CGPoint(x: envRect.minX, y: envRect.minY))
@@ -824,7 +905,6 @@ enum EditorialCovers {
         UIColor(red: 0.82, green: 0.09, blue: 0.14, alpha: 1.0).setFill()
         flap.fill()
 
-        // Gold curve highlight on flap edge
         let flapRim = UIBezierPath()
         flapRim.move(to: CGPoint(x: envRect.minX + 4, y: envRect.minY + 26))
         flapRim.addQuadCurve(to: CGPoint(x: envRect.maxX - 4, y: envRect.minY + 26), controlPoint: CGPoint(x: 0, y: envRect.minY + 60))
@@ -832,7 +912,6 @@ enum EditorialCovers {
         flapRim.lineWidth = 2.2
         flapRim.stroke()
 
-        // Golden lucky coin medallion in center of flap
         let coinRect = CGRect(x: -20, y: envRect.minY + 34, width: 40, height: 40)
         ctx.saveGState()
         ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 6, color: UIColor(white: 0.0, alpha: 0.25).cgColor)
@@ -840,7 +919,6 @@ enum EditorialCovers {
         UIBezierPath(ovalIn: coinRect).fill()
         ctx.restoreGState()
 
-        // Inner lucky square cutout + diamond sparkle on golden coin
         let innerCoin = UIBezierPath(ovalIn: coinRect.insetBy(dx: 4, dy: 4))
         UIColor(red: 0.84, green: 0.56, blue: 0.10, alpha: 0.65).setStroke()
         innerCoin.lineWidth = 1.4
@@ -852,20 +930,275 @@ enum EditorialCovers {
 
         ctx.restoreGState()
 
-        drawEditorialKicker("ZUNNI MUSIC · XUÂN", color: UIColor(red: 1.0, green: 0.88, blue: 0.55, alpha: 0.88), in: rect)
+        drawEditorialKicker(kicker, color: UIColor(red: 1.0, green: 0.88, blue: 0.55, alpha: 0.88), in: rect)
         drawEditorialTitle(title.isEmpty ? "Tết" : title, color: UIColor(red: 1.0, green: 0.94, blue: 0.78, alpha: 1.0), in: rect)
     }
 
-    private static func drawDefaultCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String) {
-        let colors = [
-            UIColor(red: 0.98, green: 0.14, blue: 0.24, alpha: 1.0).cgColor,
-            UIColor(red: 0.52, green: 0.08, blue: 0.24, alpha: 1.0).cgColor
-        ] as CFArray
-        if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
+    // MARK: - Reusable Emblems for Future Server-Driven Playlists
+
+    private static func drawLoveCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String, kicker: String, c1: UIColor?, c2: UIColor?) {
+        let top = c1 ?? UIColor(red: 0.95, green: 0.26, blue: 0.45, alpha: 1.0)
+        let bot = c2 ?? UIColor(red: 0.48, green: 0.12, blue: 0.34, alpha: 1.0)
+        if let grad = CGGradient(colorsSpace: cs, colors: [top.cgColor, bot.cgColor] as CFArray, locations: [0.0, 1.0]) {
             ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
         }
-        drawEditorialKicker("ZUNNI MUSIC", color: UIColor(white: 1.0, alpha: 0.80), in: rect)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 8), blur: 16, color: UIColor(white: 0.0, alpha: 0.28).cgColor)
+        let p = UIBezierPath()
+        p.move(to: CGPoint(x: 132, y: 178))
+        p.addCurve(to: CGPoint(x: 70, y: 108), controlPoint1: CGPoint(x: 84, y: 148), controlPoint2: CGPoint(x: 70, y: 128))
+        p.addArc(withCenter: CGPoint(x: 101, y: 104), radius: 31, startAngle: .pi, endAngle: 0, clockwise: true)
+        p.addArc(withCenter: CGPoint(x: 163, y: 104), radius: 31, startAngle: .pi, endAngle: 0, clockwise: true)
+        p.addCurve(to: CGPoint(x: 132, y: 178), controlPoint1: CGPoint(x: 194, y: 128), controlPoint2: CGPoint(x: 180, y: 148))
+        p.close()
+        UIColor(white: 1.0, alpha: 0.94).setFill()
+        p.fill()
+        ctx.restoreGState()
+        drawEditorialKicker(kicker, color: UIColor(white: 1.0, alpha: 0.82), in: rect)
         drawEditorialTitle(title, color: .white, in: rect)
+    }
+
+    private static func drawSummerCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String, kicker: String, c1: UIColor?, c2: UIColor?) {
+        let top = c1 ?? UIColor(red: 0.99, green: 0.56, blue: 0.20, alpha: 1.0)
+        let bot = c2 ?? UIColor(red: 0.14, green: 0.54, blue: 0.72, alpha: 1.0)
+        if let grad = CGGradient(colorsSpace: cs, colors: [top.cgColor, bot.cgColor] as CFArray, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
+        }
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 6), blur: 16, color: UIColor(red: 1.0, green: 0.85, blue: 0.32, alpha: 0.45).cgColor)
+        UIColor(red: 1.0, green: 0.90, blue: 0.46, alpha: 0.96).setFill()
+        UIBezierPath(ovalIn: CGRect(x: 92, y: 74, width: 80, height: 80)).fill()
+        ctx.restoreGState()
+        for idx in 0..<2 {
+            let y = CGFloat(158 + idx * 18)
+            let w = UIBezierPath()
+            w.move(to: CGPoint(x: 68, y: y))
+            w.addCurve(to: CGPoint(x: 196, y: y), controlPoint1: CGPoint(x: 108, y: y - 16), controlPoint2: CGPoint(x: 156, y: y + 16))
+            w.lineWidth = 7
+            w.lineCapStyle = .round
+            UIColor(white: 1.0, alpha: idx == 0 ? 0.90 : 0.60).setStroke()
+            w.stroke()
+        }
+        drawEditorialKicker(kicker, color: UIColor(white: 1.0, alpha: 0.85), in: rect)
+        drawEditorialTitle(title, color: .white, in: rect)
+    }
+
+    private static func drawNightCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String, kicker: String, c1: UIColor?, c2: UIColor?) {
+        let top = c1 ?? UIColor(red: 0.16, green: 0.18, blue: 0.36, alpha: 1.0)
+        let bot = c2 ?? UIColor(red: 0.06, green: 0.07, blue: 0.14, alpha: 1.0)
+        if let grad = CGGradient(colorsSpace: cs, colors: [top.cgColor, bot.cgColor] as CFArray, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
+        }
+        let stars: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (48, 62, 2.5, 0.7), (206, 54, 3, 0.8), (186, 108, 2, 0.6), (62, 162, 2, 0.5), (222, 152, 2.5, 0.65)
+        ]
+        for (x, y, r, a) in stars {
+            ctx.setFillColor(UIColor(white: 1.0, alpha: a).cgColor)
+            ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+        }
+        ctx.saveGState()
+        ctx.setShadow(offset: .zero, blur: 14, color: UIColor(red: 1.0, green: 0.92, blue: 0.68, alpha: 0.35).cgColor)
+        let moon = UIBezierPath()
+        moon.addArc(withCenter: CGPoint(x: 132, y: 124), radius: 46, startAngle: 0.52, endAngle: 4.72, clockwise: true)
+        moon.addQuadCurve(to: CGPoint(x: 172, y: 147), controlPoint: CGPoint(x: 126, y: 122))
+        moon.close()
+        UIColor(red: 1.0, green: 0.94, blue: 0.74, alpha: 0.96).setFill()
+        moon.fill()
+        ctx.restoreGState()
+        drawEditorialKicker(kicker, color: UIColor(white: 1.0, alpha: 0.76), in: rect)
+        drawEditorialTitle(title, color: .white, in: rect)
+    }
+
+    private static func drawDefaultCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String, kicker: String, c1: UIColor?, c2: UIColor?) {
+        let top = c1 ?? UIColor(red: 0.98, green: 0.14, blue: 0.24, alpha: 1.0)
+        let bot = c2 ?? UIColor(red: 0.42, green: 0.08, blue: 0.24, alpha: 1.0)
+        if let grad = CGGradient(colorsSpace: cs, colors: [top.cgColor, bot.cgColor] as CFArray, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
+        }
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 6), blur: 14, color: UIColor(white: 0.0, alpha: 0.28).cgColor)
+        let note = UIBezierPath()
+        note.move(to: CGPoint(x: 120, y: 158))
+        note.addLine(to: CGPoint(x: 120, y: 80))
+        note.addLine(to: CGPoint(x: 174, y: 68))
+        note.addLine(to: CGPoint(x: 174, y: 142))
+        note.lineWidth = 8
+        note.lineCapStyle = .round
+        note.lineJoinStyle = .round
+        UIColor(white: 1.0, alpha: 0.94).setStroke()
+        note.stroke()
+        UIColor(white: 1.0, alpha: 0.94).setFill()
+        UIBezierPath(ovalIn: CGRect(x: 92, y: 142, width: 34, height: 26)).fill()
+        UIBezierPath(ovalIn: CGRect(x: 146, y: 128, width: 34, height: 26)).fill()
+        ctx.restoreGState()
+        drawEditorialKicker(kicker, color: UIColor(white: 1.0, alpha: 0.80), in: rect)
+        drawEditorialTitle(title, color: .white, in: rect)
+    }
+}
+
+/// Shared design tokens (spacing / radius / typography / hairline) for a consistent 2026 look.
+enum ZM {
+    enum Space {
+        static let xs: CGFloat = 4
+        static let s: CGFloat = 8
+        static let m: CGFloat = 12
+        static let l: CGFloat = 16
+        static let xl: CGFloat = 20
+    }
+    enum Radius {
+        static let s: CGFloat = 6
+        static let m: CGFloat = 10
+        static let l: CGFloat = 14
+        static let pill: CGFloat = 16
+    }
+    enum Font {
+        static let largeTitle = UIFont.systemFont(ofSize: 34, weight: .bold)
+        static let sectionTitle = UIFont.systemFont(ofSize: 21, weight: .bold)
+        static let kicker = UIFont.systemFont(ofSize: 11, weight: .bold)
+        static let body = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
+        static let caption = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+    }
+    static let hairline: CGFloat = 1.0 / UIScreen.main.scale
+}
+
+extension UIColor {
+    func zmShaded(_ delta: CGFloat) -> UIColor {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard getHue(&h, saturation: &s, brightness: &b, alpha: &a) else { return self }
+        return UIColor(hue: h, saturation: s, brightness: max(0, min(1, b + delta)), alpha: a)
+    }
+}
+
+/// Button whose background is a 3-tone gradient with a hairline border and a soft shadow (fixed shadowPath => cheap on A8).
+/// Decorative subviews (tilted art) go into `clipView`, which clips to the rounded corners.
+final class ZMGradientButton: UIButton {
+    override class var layerClass: AnyClass { return CAGradientLayer.self }
+    let clipView = UIView()
+    private var cardRadius: CGFloat = ZM.Radius.m
+
+    func applyStyle(base: UIColor, radius: CGFloat) {
+        cardRadius = radius
+        if let g = layer as? CAGradientLayer {
+            g.colors = [base.zmShaded(0.12).cgColor, base.cgColor, base.zmShaded(-0.14).cgColor]
+            g.locations = [0.0, 0.5, 1.0]
+            g.startPoint = CGPoint(x: 0, y: 0)
+            g.endPoint = CGPoint(x: 1, y: 1)
+            g.cornerRadius = radius
+            g.borderWidth = 0.5
+            g.borderColor = UIColor(white: 1.0, alpha: 0.18).cgColor
+            g.shadowColor = UIColor.black.cgColor
+            g.shadowOpacity = 0.18
+            g.shadowRadius = 7
+            g.shadowOffset = CGSize(width: 0, height: 4)
+        }
+        if clipView.superview == nil {
+            clipView.isUserInteractionEnabled = false
+            clipView.clipsToBounds = true
+            clipView.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(clipView)
+            NSLayoutConstraint.activate([
+                clipView.topAnchor.constraint(equalTo: topAnchor),
+                clipView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                clipView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                clipView.trailingAnchor.constraint(equalTo: trailingAnchor)
+            ])
+        }
+        clipView.layer.cornerRadius = radius
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cardRadius).cgPath
+    }
+}
+
+/// Tiny 3-bar animated equalizer (CABasicAnimation on transform.scale.y). Stops itself in background / off-screen.
+final class EqualizerView: UIView {
+    private var bars: [CALayer] = []
+    private var wantsAnimating = false
+    var barColor: UIColor = UIColor(red: 0.98, green: 0.14, blue: 0.24, alpha: 1.0) {
+        didSet { bars.forEach { $0.backgroundColor = barColor.cgColor } }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    private func setup() {
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        for _ in 0..<3 {
+            let b = CALayer()
+            b.backgroundColor = barColor.cgColor
+            b.cornerRadius = 1
+            b.anchorPoint = CGPoint(x: 0.5, y: 1.0)
+            layer.addSublayer(b)
+            bars.append(b)
+        }
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(applyStateNote), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(applyStateNote), name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    @objc private func applyStateNote() { applyState() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let gap: CGFloat = 2
+        let w = max(1, (bounds.width - gap * 2) / 3)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, b) in bars.enumerated() {
+            b.bounds = CGRect(x: 0, y: 0, width: w, height: bounds.height)
+            b.position = CGPoint(x: w / 2 + CGFloat(i) * (w + gap), y: bounds.height)
+        }
+        CATransaction.commit()
+        applyState()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        applyState()
+    }
+
+    func setAnimating(_ on: Bool) {
+        wantsAnimating = on
+        applyState()
+    }
+
+    private func applyState() {
+        let shouldRun = wantsAnimating && window != nil && UIApplication.shared.applicationState != .background
+        let durations: [CFTimeInterval] = [0.46, 0.62, 0.52]
+        let rest: [CGFloat] = [0.45, 0.85, 0.62]
+        for (i, b) in bars.enumerated() {
+            if shouldRun {
+                if b.animation(forKey: "zm_eq") == nil {
+                    let a = CABasicAnimation(keyPath: "transform.scale.y")
+                    a.fromValue = 0.28
+                    a.toValue = 1.0
+                    a.duration = durations[i]
+                    a.autoreverses = true
+                    a.repeatCount = .infinity
+                    a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    a.timeOffset = Double(i) * 0.17
+                    b.add(a, forKey: "zm_eq")
+                }
+            } else {
+                b.removeAnimation(forKey: "zm_eq")
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                b.transform = CATransform3DMakeScale(1, rest[i], 1)
+                CATransaction.commit()
+            }
+        }
     }
 }
 

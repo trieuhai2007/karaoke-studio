@@ -322,11 +322,9 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     private func makeTopicCard(_ item: TopicItem, tag: Int) -> UIButton {
-        let card = UIButton(type: .custom)
+        let card = ZMGradientButton(type: .custom)
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.backgroundColor = item.color
-        card.layer.cornerRadius = 10
-        card.clipsToBounds = true
+        card.applyStyle(base: item.color, radius: ZM.Radius.m)
         card.heightAnchor.constraint(equalToConstant: 88).isActive = true
         card.tag = tag
         card.addTarget(self, action: #selector(onTapTopic(_:)), for: .touchUpInside)
@@ -348,7 +346,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
                 svc.fetchThumbnail(videoId: sampleVid) { img in art.image = img }
             }
         }
-        card.addSubview(art)
+        card.clipView.addSubview(art)
 
         let tLbl = UILabel()
         tLbl.translatesAutoresizingMaskIntoConstraints = false
@@ -357,7 +355,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         tLbl.font = UIFont.systemFont(ofSize: 16.5, weight: .bold)
         tLbl.numberOfLines = 2
         tLbl.isUserInteractionEnabled = false
-        card.addSubview(tLbl)
+        card.clipView.addSubview(tLbl)
 
         let sLbl = UILabel()
         sLbl.translatesAutoresizingMaskIntoConstraints = false
@@ -366,20 +364,20 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         sLbl.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
         sLbl.numberOfLines = 1
         sLbl.isUserInteractionEnabled = false
-        card.addSubview(sLbl)
+        card.clipView.addSubview(sLbl)
 
         NSLayoutConstraint.activate([
-            tLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            tLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            tLbl.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -52),
+            tLbl.topAnchor.constraint(equalTo: card.clipView.topAnchor, constant: 12),
+            tLbl.leadingAnchor.constraint(equalTo: card.clipView.leadingAnchor, constant: 12),
+            tLbl.trailingAnchor.constraint(lessThanOrEqualTo: card.clipView.trailingAnchor, constant: -52),
 
             sLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 2),
-            sLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            sLbl.leadingAnchor.constraint(equalTo: card.clipView.leadingAnchor, constant: 12),
 
             art.widthAnchor.constraint(equalToConstant: 58),
             art.heightAnchor.constraint(equalToConstant: 58),
-            art.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: 8),
-            art.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: 6)
+            art.trailingAnchor.constraint(equalTo: card.clipView.trailingAnchor, constant: 8),
+            art.bottomAnchor.constraint(equalTo: card.clipView.bottomAnchor, constant: 6)
         ])
         return card
     }
@@ -552,8 +550,14 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         }
         let p = theme.palette
         let w = view.bounds.width > 100 ? view.bounds.width : UIScreen.main.bounds.width
-        let wrap = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 120))
+        let wrap = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 156))
         wrap.backgroundColor = .clear
+
+        let emptyIcon = UIImageView(image: TabIcons.search())
+        emptyIcon.tintColor = p.subText.withAlphaComponent(0.7)
+        emptyIcon.contentMode = .scaleAspectFit
+        emptyIcon.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        emptyIcon.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
         let tLbl = UILabel()
         tLbl.text = "Không tìm thấy kết quả phù hợp"
@@ -568,7 +572,8 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         sLbl.textAlignment = .center
         sLbl.numberOfLines = 0
 
-        let stack = UIStackView(arrangedSubviews: [tLbl, sLbl])
+        let stack = UIStackView(arrangedSubviews: [emptyIcon, tLbl, sLbl])
+        stack.setCustomSpacing(10, after: emptyIcon)
         stack.axis = .vertical
         stack.spacing = 6
         stack.alignment = .center

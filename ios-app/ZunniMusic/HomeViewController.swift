@@ -40,7 +40,6 @@ final class HomeViewController: UIViewController {
     private let albumStack = UIStackView()
 
     private let chartsSection = UIStackView()
-    private let chartsSubLbl = UILabel()
     private let chartsScroll = UIScrollView()
     private let chartsStack = UIStackView()
 
@@ -218,7 +217,7 @@ final class HomeViewController: UIViewController {
         buildEditorialSection(container: mixSection, kicker: "DÀNH RIÊNG CHO BẠN", title: "Mix cho bạn", subtitleLabel: nil, scroll: mixScroll, stack: mixStack, height: 162)
         buildEditorialSection(container: featuredSection, kicker: "PLAYLIST NỔI BẬT", title: "Tuyển chọn theo mùa", subtitleLabel: nil, scroll: featuredScroll, stack: featuredStack, height: 176)
         featuredSection.isHidden = true
-        buildEditorialSection(container: chartsSection, kicker: "BẢNG XẾP HẠNG", title: "Thịnh hành hôm nay", subtitleLabel: chartsSubLbl, scroll: chartsScroll, stack: chartsStack)
+        buildEditorialSection(container: chartsSection, kicker: "BẢNG XẾP HẠNG", title: "Thịnh hành hôm nay", subtitleLabel: nil, scroll: chartsScroll, stack: chartsStack)
         chartsSection.isHidden = true
         buildEditorialSection(container: recentSection, kicker: "NGHE GẦN ĐÂY", title: "Tiếp tục nghe", subtitleLabel: nil, scroll: recentScroll, stack: recentStack)
         buildEditorialSection(container: recSection, kicker: "DÀNH CHO BẠN", title: "Gợi ý theo xu hướng", subtitleLabel: recReasonLbl, scroll: recScroll, stack: recStack)
@@ -275,6 +274,7 @@ final class HomeViewController: UIViewController {
 
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = true
+        scroll.clipsToBounds = false
         scroll.contentInset = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
@@ -302,7 +302,6 @@ final class HomeViewController: UIViewController {
         populateFeaturedPlaylists()
     }
     @objc private func onTrendingUpdated() {
-        chartsSubLbl.text = "Khớp từ \(svc.trendingSourceLabel)"
         let chartSongs = svc.trendingChartSongs(limit: 16)
         populateSongCarousel(stack: chartsStack, songs: chartSongs, section: chartsSection)
     }
@@ -384,7 +383,6 @@ final class HomeViewController: UIViewController {
         recReasonLbl.text = svc.recommendationReasonText()
         populateDailyMixes()
         populateFeaturedPlaylists()
-        chartsSubLbl.text = "Khớp từ \(svc.trendingSourceLabel)"
         let chartSongs = svc.trendingChartSongs(limit: 16)
         populateSongCarousel(stack: chartsStack, songs: chartSongs, section: chartsSection)
         // Compute carousels on main run-loop slice (safe, < 2ms with precomputed searchIndex, zero data race!)
@@ -417,15 +415,11 @@ final class HomeViewController: UIViewController {
         mixSection.isHidden = svc.searchIndex.isEmpty
         guard !mixSection.isHidden else { return }
         for (idx, item) in dailyMixes.enumerated() {
-            let card = UIButton(type: .custom)
+            let card = ZMGradientButton(type: .custom)
             card.translatesAutoresizingMaskIntoConstraints = false
             card.widthAnchor.constraint(equalToConstant: 146).isActive = true
             card.heightAnchor.constraint(equalToConstant: 162).isActive = true
-            card.backgroundColor = item.color
-            card.layer.cornerRadius = 10
-            card.layer.borderWidth = 0.5
-            card.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
-            card.clipsToBounds = true
+            card.applyStyle(base: item.color, radius: ZM.Radius.m)
             card.tag = idx
             card.addTarget(self, action: #selector(onTapDailyMix(_:)), for: .touchUpInside)
             card.enableSpringTap()
@@ -458,20 +452,20 @@ final class HomeViewController: UIViewController {
             sLbl.numberOfLines = 2
             sLbl.isUserInteractionEnabled = false
 
-            card.addSubview(art)
-            card.addSubview(tLbl)
-            card.addSubview(sLbl)
+            card.clipView.addSubview(art)
+            card.clipView.addSubview(tLbl)
+            card.clipView.addSubview(sLbl)
             NSLayoutConstraint.activate([
-                tLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
-                tLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                tLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+                tLbl.topAnchor.constraint(equalTo: card.clipView.topAnchor, constant: 14),
+                tLbl.leadingAnchor.constraint(equalTo: card.clipView.leadingAnchor, constant: 12),
+                tLbl.trailingAnchor.constraint(equalTo: card.clipView.trailingAnchor, constant: -10),
                 sLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 3),
-                sLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                sLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+                sLbl.leadingAnchor.constraint(equalTo: card.clipView.leadingAnchor, constant: 12),
+                sLbl.trailingAnchor.constraint(equalTo: card.clipView.trailingAnchor, constant: -12),
                 art.widthAnchor.constraint(equalToConstant: 78),
                 art.heightAnchor.constraint(equalToConstant: 78),
-                art.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: 8),
-                art.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: 10)
+                art.trailingAnchor.constraint(equalTo: card.clipView.trailingAnchor, constant: 8),
+                art.bottomAnchor.constraint(equalTo: card.clipView.bottomAnchor, constant: 10)
             ])
             mixStack.addArrangedSubview(card)
         }
@@ -479,6 +473,12 @@ final class HomeViewController: UIViewController {
 
     private func populateFeaturedPlaylists() {
         clearStack(featuredStack)
+        if let kLbl = featuredSection.viewWithTag(501) as? UILabel {
+            kLbl.text = svc.featuredSectionKicker
+        }
+        if let tLbl = featuredSection.viewWithTag(401) as? UILabel {
+            tLbl.text = svc.featuredSectionTitle
+        }
         featuredItems = svc.featuredPlaylists.compactMap { pl in
             let items = svc.songs(for: pl)
             return items.isEmpty ? nil : (playlist: pl, songs: items)
@@ -497,7 +497,16 @@ final class HomeViewController: UIViewController {
             card.addTarget(self, action: #selector(onTapFeaturedCard(_:)), for: .touchUpInside)
             card.enableSpringTap()
 
-            let imgView = UIImageView(image: EditorialCovers.cover(forKey: pl.cover_key, title: pl.title))
+            let artShadowWrap = UIView()
+            artShadowWrap.translatesAutoresizingMaskIntoConstraints = false
+            artShadowWrap.isUserInteractionEnabled = false
+            artShadowWrap.layer.shadowColor = UIColor.black.cgColor
+            artShadowWrap.layer.shadowOpacity = 0.18
+            artShadowWrap.layer.shadowRadius = 7
+            artShadowWrap.layer.shadowOffset = CGSize(width: 0, height: 4)
+            artShadowWrap.layer.shadowPath = UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 132, height: 132), cornerRadius: 8).cgPath
+
+            let imgView = UIImageView(image: EditorialCovers.cover(for: pl))
             imgView.translatesAutoresizingMaskIntoConstraints = false
             imgView.backgroundColor = p.surface
             imgView.contentMode = .scaleAspectFill
@@ -506,6 +515,12 @@ final class HomeViewController: UIViewController {
             imgView.layer.borderWidth = 0.5
             imgView.layer.borderColor = UIColor(white: p.isDark ? 1.0 : 0.0, alpha: 0.10).cgColor
             imgView.isUserInteractionEnabled = false
+            if !(pl.cover_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                svc.fetchFeaturedCover(for: pl) { [weak imgView] img in
+                    imgView?.image = img
+                }
+            }
+            artShadowWrap.addSubview(imgView)
 
             let tLbl = UILabel()
             tLbl.translatesAutoresizingMaskIntoConstraints = false
@@ -523,17 +538,22 @@ final class HomeViewController: UIViewController {
             aLbl.numberOfLines = 1
             aLbl.isUserInteractionEnabled = false
 
-            card.addSubview(imgView)
+            card.addSubview(artShadowWrap)
             card.addSubview(tLbl)
             card.addSubview(aLbl)
 
             NSLayoutConstraint.activate([
-                imgView.topAnchor.constraint(equalTo: card.topAnchor),
-                imgView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-                imgView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-                imgView.heightAnchor.constraint(equalToConstant: 132),
+                artShadowWrap.topAnchor.constraint(equalTo: card.topAnchor),
+                artShadowWrap.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                artShadowWrap.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                artShadowWrap.heightAnchor.constraint(equalToConstant: 132),
 
-                tLbl.topAnchor.constraint(equalTo: imgView.bottomAnchor, constant: 6),
+                imgView.topAnchor.constraint(equalTo: artShadowWrap.topAnchor),
+                imgView.bottomAnchor.constraint(equalTo: artShadowWrap.bottomAnchor),
+                imgView.leadingAnchor.constraint(equalTo: artShadowWrap.leadingAnchor),
+                imgView.trailingAnchor.constraint(equalTo: artShadowWrap.trailingAnchor),
+
+                tLbl.topAnchor.constraint(equalTo: artShadowWrap.bottomAnchor, constant: 6),
                 tLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
                 tLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor),
 

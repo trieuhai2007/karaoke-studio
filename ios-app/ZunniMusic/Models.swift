@@ -37,9 +37,39 @@ struct FeaturedPlaylist: Codable, Equatable {
     let subtitle: String
     let cover_key: String
     let song_ids: [String]
+    let cover_url: String?
+    let kicker: String?
+    let accent_hex: String?
+    let accent_hex_2: String?
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String,
+        cover_key: String,
+        song_ids: [String],
+        cover_url: String? = nil,
+        kicker: String? = nil,
+        accent_hex: String? = nil,
+        accent_hex_2: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.cover_key = cover_key
+        self.song_ids = song_ids
+        self.cover_url = cover_url
+        self.kicker = kicker
+        self.accent_hex = accent_hex
+        self.accent_hex_2 = accent_hex_2
+    }
 }
 
 struct FeaturedPlaylistsResponse: Decodable {
+    let version: Int?
+    let updated_at: Double?
+    let section_kicker: String?
+    let section_title: String?
     let playlists: [FeaturedPlaylist]
 }
 
