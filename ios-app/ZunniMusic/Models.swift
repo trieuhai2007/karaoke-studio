@@ -31,6 +31,18 @@ struct UserPlaylist: Codable, Equatable {
     let createdAt: Double
 }
 
+struct FeaturedPlaylist: Codable, Equatable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let cover_key: String
+    let song_ids: [String]
+}
+
+struct FeaturedPlaylistsResponse: Decodable {
+    let playlists: [FeaturedPlaylist]
+}
+
 extension SongSummary {
     var primaryArtistKey: String {
         let raw = displayArtist

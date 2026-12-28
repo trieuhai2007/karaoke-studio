@@ -623,6 +623,252 @@ enum PlayerIcons {
     }
 }
 
+enum EditorialCovers {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 16
+        return c
+    }()
+
+    /// Renders crisp Apple Music Essentials-style custom artwork (Santa Hat for Christmas, Lucky Red Envelope for Tet).
+    /// Cached once in NSCache at 264x264 so scrolling stays locked at 60fps on iPhone 6 (A8, 1 GB RAM).
+    static func cover(forKey key: String, title: String) -> UIImage {
+        let cacheKey = "\(key)|\(title)|264" as NSString
+        if let hit = cache.object(forKey: cacheKey) { return hit }
+
+        let size = CGSize(width: 264, height: 264)
+        UIGraphicsBeginImageContextWithOptions(size, true, 0)
+        guard let ctx = UIGraphicsGetCurrentContext() else {
+            UIGraphicsEndImageContext()
+            return UIImage()
+        }
+        let rect = CGRect(origin: .zero, size: size)
+        let cs = CGColorSpaceCreateDeviceRGB()
+
+        switch key.lowercased() {
+        case "christmas":
+            drawChristmasCover(ctx: ctx, rect: rect, cs: cs, title: title)
+        case "tet":
+            drawTetCover(ctx: ctx, rect: rect, cs: cs, title: title)
+        default:
+            drawDefaultCover(ctx: ctx, rect: rect, cs: cs, title: title)
+        }
+
+        let img = UIGraphicsGetImageFromCurrentImageContext() ?? UIImage()
+        UIGraphicsEndImageContext()
+        cache.setObject(img, forKey: cacheKey)
+        return img
+    }
+
+    static func thumbnail(forKey key: String, title: String, side: CGFloat = 38, cornerRadius: CGFloat = 6) -> UIImage {
+        let cacheKey = "\(key)|\(title)|thumb|\(Int(side))" as NSString
+        if let hit = cache.object(forKey: cacheKey) { return hit }
+        let full = cover(forKey: key, title: title)
+        let sz = CGSize(width: side, height: side)
+        UIGraphicsBeginImageContextWithOptions(sz, false, 0)
+        UIBezierPath(roundedRect: CGRect(origin: .zero, size: sz), cornerRadius: cornerRadius).addClip()
+        full.draw(in: CGRect(origin: .zero, size: sz))
+        let out = UIGraphicsGetImageFromCurrentImageContext() ?? full
+        UIGraphicsEndImageContext()
+        cache.setObject(out, forKey: cacheKey)
+        return out
+    }
+
+    private static func drawEditorialKicker(_ text: String, color: UIColor, in rect: CGRect) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 10, weight: .bold),
+            .foregroundColor: color,
+            .kern: 1.1
+        ]
+        (text as NSString).draw(at: CGPoint(x: 18, y: 16), withAttributes: attrs)
+    }
+
+    private static func drawEditorialTitle(_ text: String, color: UIColor, in rect: CGRect) {
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 23, weight: .heavy),
+            .foregroundColor: color,
+            .paragraphStyle: para
+        ]
+        let box = CGRect(x: 18, y: rect.height - 46, width: rect.width - 36, height: 32)
+        (text as NSString).draw(in: box, withAttributes: attrs)
+    }
+
+    // MARK: - Christmas Cover (Festive Santa Hat — Mũ Giáng sinh)
+
+    private static func drawChristmasCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String) {
+        let colors = [
+            UIColor(red: 0.72, green: 0.08, blue: 0.16, alpha: 1.0).cgColor,
+            UIColor(red: 0.48, green: 0.06, blue: 0.14, alpha: 1.0).cgColor,
+            UIColor(red: 0.09, green: 0.25, blue: 0.18, alpha: 1.0).cgColor
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 0.55, 1.0]) {
+            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
+        }
+
+        // Subtle snowfall bokeh
+        let flakes: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (36, 54, 5, 0.22), (72, 34, 3, 0.28), (218, 42, 6, 0.20),
+            (236, 86, 3.5, 0.26), (44, 178, 4.5, 0.18), (222, 186, 5, 0.22),
+            (188, 60, 2.8, 0.30), (96, 200, 3, 0.16), (206, 144, 3.2, 0.20)
+        ]
+        for (x, y, r, a) in flakes {
+            ctx.setFillColor(UIColor(white: 1.0, alpha: a).cgColor)
+            ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+        }
+
+        // Stylized Santa Hat centered nicely above bottom title
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 8), blur: 16, color: UIColor(white: 0.0, alpha: 0.34).cgColor)
+
+        // Hat red velvet body (curved sweeping cone to the right)
+        let cone = UIBezierPath()
+        cone.move(to: CGPoint(x: 68, y: 158))
+        cone.addCurve(to: CGPoint(x: 132, y: 70), controlPoint1: CGPoint(x: 74, y: 102), controlPoint2: CGPoint(x: 102, y: 70))
+        cone.addCurve(to: CGPoint(x: 204, y: 118), controlPoint1: CGPoint(x: 164, y: 70), controlPoint2: CGPoint(x: 196, y: 88))
+        cone.addCurve(to: CGPoint(x: 184, y: 126), controlPoint1: CGPoint(x: 206, y: 126), controlPoint2: CGPoint(x: 194, y: 130))
+        cone.addCurve(to: CGPoint(x: 170, y: 158), controlPoint1: CGPoint(x: 170, y: 120), controlPoint2: CGPoint(x: 172, y: 140))
+        cone.close()
+        UIColor(red: 0.94, green: 0.15, blue: 0.22, alpha: 1.0).setFill()
+        cone.fill()
+        ctx.restoreGState()
+
+        // Soft highlight sheen along top-left fold of Santa Hat
+        let sheen = UIBezierPath()
+        sheen.move(to: CGPoint(x: 84, y: 144))
+        sheen.addCurve(to: CGPoint(x: 138, y: 84), controlPoint1: CGPoint(x: 90, y: 106), controlPoint2: CGPoint(x: 112, y: 84))
+        sheen.lineWidth = 5
+        sheen.lineCapStyle = .round
+        UIColor(white: 1.0, alpha: 0.20).setStroke()
+        sheen.stroke()
+
+        // Fluffy white fur brim
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 4), blur: 8, color: UIColor(white: 0.0, alpha: 0.22).cgColor)
+        let brim = UIBezierPath(roundedRect: CGRect(x: 56, y: 148, width: 128, height: 32), cornerRadius: 16)
+        UIColor(red: 0.98, green: 0.98, blue: 0.99, alpha: 1.0).setFill()
+        brim.fill()
+
+        // Fluffy white pom-pom at tip
+        let pom = UIBezierPath(ovalIn: CGRect(x: 186, y: 108, width: 34, height: 34))
+        UIColor(red: 0.98, green: 0.98, blue: 0.99, alpha: 1.0).setFill()
+        pom.fill()
+        ctx.restoreGState()
+
+        // Subtle warm shadow seam on brim
+        let brimShade = UIBezierPath()
+        brimShade.move(to: CGPoint(x: 68, y: 174))
+        brimShade.addLine(to: CGPoint(x: 172, y: 174))
+        brimShade.lineWidth = 3
+        brimShade.lineCapStyle = .round
+        UIColor(red: 0.84, green: 0.86, blue: 0.90, alpha: 0.55).setStroke()
+        brimShade.stroke()
+
+        drawEditorialKicker("ZUNNI MUSIC · NOEL", color: UIColor(white: 1.0, alpha: 0.78), in: rect)
+        drawEditorialTitle(title.isEmpty ? "Giáng sinh" : title, color: .white, in: rect)
+    }
+
+    // MARK: - Tet Cover (Lucky Red Envelope — Phong bao lì xì)
+
+    private static func drawTetCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String) {
+        let colors = [
+            UIColor(red: 0.86, green: 0.11, blue: 0.16, alpha: 1.0).cgColor,
+            UIColor(red: 0.68, green: 0.06, blue: 0.12, alpha: 1.0).cgColor,
+            UIColor(red: 0.44, green: 0.04, blue: 0.09, alpha: 1.0).cgColor
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 0.58, 1.0]) {
+            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
+        }
+
+        // Subtle warm golden blossom sparkles
+        let golds: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (38, 62, 5.5, 0.28), (64, 42, 3, 0.34), (218, 48, 6.5, 0.26),
+            (232, 92, 3.5, 0.32), (46, 174, 4.5, 0.24), (218, 178, 5, 0.28),
+            (196, 68, 3, 0.34), (82, 194, 3, 0.20)
+        ]
+        for (x, y, r, a) in golds {
+            ctx.setFillColor(UIColor(red: 1.0, green: 0.84, blue: 0.36, alpha: a).cgColor)
+            ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+        }
+
+        // Stylized Lucky Red Envelope (Phong bao lì xì) slightly tilted for editorial depth
+        ctx.saveGState()
+        ctx.translateBy(x: 132, y: 124)
+        ctx.rotate(by: -0.09)
+
+        let envRect = CGRect(x: -54, y: -68, width: 108, height: 136)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 10), blur: 18, color: UIColor(white: 0.0, alpha: 0.36).cgColor)
+        let envBody = UIBezierPath(roundedRect: envRect, cornerRadius: 12)
+        UIColor(red: 0.92, green: 0.14, blue: 0.18, alpha: 1.0).setFill()
+        envBody.fill()
+        ctx.restoreGState()
+
+        // Inner gold trim border
+        let trimRect = envRect.insetBy(dx: 5, dy: 5)
+        let trimPath = UIBezierPath(roundedRect: trimRect, cornerRadius: 8)
+        UIColor(red: 0.99, green: 0.82, blue: 0.36, alpha: 0.72).setStroke()
+        trimPath.lineWidth = 1.6
+        trimPath.stroke()
+
+        // Curved top flap
+        let flap = UIBezierPath()
+        flap.move(to: CGPoint(x: envRect.minX, y: envRect.minY + 10))
+        flap.addQuadCurve(to: CGPoint(x: envRect.minX + 12, y: envRect.minY), controlPoint: CGPoint(x: envRect.minX, y: envRect.minY))
+        flap.addLine(to: CGPoint(x: envRect.maxX - 12, y: envRect.minY))
+        flap.addQuadCurve(to: CGPoint(x: envRect.maxX, y: envRect.minY + 10), controlPoint: CGPoint(x: envRect.maxX, y: envRect.minY))
+        flap.addLine(to: CGPoint(x: envRect.maxX, y: envRect.minY + 26))
+        flap.addQuadCurve(to: CGPoint(x: envRect.minX, y: envRect.minY + 26), controlPoint: CGPoint(x: 0, y: envRect.minY + 62))
+        flap.close()
+        UIColor(red: 0.82, green: 0.09, blue: 0.14, alpha: 1.0).setFill()
+        flap.fill()
+
+        // Gold curve highlight on flap edge
+        let flapRim = UIBezierPath()
+        flapRim.move(to: CGPoint(x: envRect.minX + 4, y: envRect.minY + 26))
+        flapRim.addQuadCurve(to: CGPoint(x: envRect.maxX - 4, y: envRect.minY + 26), controlPoint: CGPoint(x: 0, y: envRect.minY + 60))
+        UIColor(red: 1.0, green: 0.85, blue: 0.42, alpha: 0.92).setStroke()
+        flapRim.lineWidth = 2.2
+        flapRim.stroke()
+
+        // Golden lucky coin medallion in center of flap
+        let coinRect = CGRect(x: -20, y: envRect.minY + 34, width: 40, height: 40)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 6, color: UIColor(white: 0.0, alpha: 0.25).cgColor)
+        UIColor(red: 1.0, green: 0.84, blue: 0.34, alpha: 1.0).setFill()
+        UIBezierPath(ovalIn: coinRect).fill()
+        ctx.restoreGState()
+
+        // Inner lucky square cutout + diamond sparkle on golden coin
+        let innerCoin = UIBezierPath(ovalIn: coinRect.insetBy(dx: 4, dy: 4))
+        UIColor(red: 0.84, green: 0.56, blue: 0.10, alpha: 0.65).setStroke()
+        innerCoin.lineWidth = 1.4
+        innerCoin.stroke()
+
+        let hole = UIBezierPath(roundedRect: CGRect(x: -5.5, y: envRect.minY + 48.5, width: 11, height: 11), cornerRadius: 1.5)
+        UIColor(red: 0.86, green: 0.11, blue: 0.16, alpha: 1.0).setFill()
+        hole.fill()
+
+        ctx.restoreGState()
+
+        drawEditorialKicker("ZUNNI MUSIC · XUÂN", color: UIColor(red: 1.0, green: 0.88, blue: 0.55, alpha: 0.88), in: rect)
+        drawEditorialTitle(title.isEmpty ? "Tết" : title, color: UIColor(red: 1.0, green: 0.94, blue: 0.78, alpha: 1.0), in: rect)
+    }
+
+    private static func drawDefaultCover(ctx: CGContext, rect: CGRect, cs: CGColorSpace, title: String) {
+        let colors = [
+            UIColor(red: 0.98, green: 0.14, blue: 0.24, alpha: 1.0).cgColor,
+            UIColor(red: 0.52, green: 0.08, blue: 0.24, alpha: 1.0).cgColor
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
+        }
+        drawEditorialKicker("ZUNNI MUSIC", color: UIColor(white: 1.0, alpha: 0.80), in: rect)
+        drawEditorialTitle(title, color: .white, in: rect)
+    }
+}
+
 extension UIView {
     /// Subtle GPU-only spring bounce for tactile toggles (Heart, Play/Pause, Pills, Instrumental).
     func zmPopBounce(scale: CGFloat = 1.18) {

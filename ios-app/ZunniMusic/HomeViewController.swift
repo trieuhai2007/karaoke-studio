@@ -21,6 +21,11 @@ final class HomeViewController: UIViewController {
     private let mixStack = UIStackView()
     private var dailyMixes: [MusicPlayerService.DailyMixItem] = []
 
+    private let featuredSection = UIStackView()
+    private let featuredScroll = UIScrollView()
+    private let featuredStack = UIStackView()
+    private var featuredItems: [(playlist: FeaturedPlaylist, songs: [SongSummary])] = []
+
     private let recentSection = UIStackView()
     private let recentScroll = UIScrollView()
     private let recentStack = UIStackView()
@@ -43,6 +48,7 @@ final class HomeViewController: UIViewController {
     var onOpenNowPlaying: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onOpenAlbum: ((String, [SongSummary]) -> Void)?
+    var onOpenFeaturedPlaylist: ((FeaturedPlaylist, [SongSummary]) -> Void)?
 
     private var albumGroups: [(name: String, artist: String, representativeId: String, songs: [SongSummary])] = []
     private var lastRecKey = ""
@@ -60,6 +66,7 @@ final class HomeViewController: UIViewController {
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(onCatalogUpdated), name: .zmLibraryUpdated, object: nil)
         nc.addObserver(self, selector: #selector(onTrendingUpdated), name: .zmTrendingUpdated, object: nil)
+        nc.addObserver(self, selector: #selector(onFeaturedUpdated), name: .zmFeaturedPlaylistsChanged, object: nil)
         nc.addObserver(self, selector: #selector(onSongChanged), name: .zmSongChanged, object: nil)
         nc.addObserver(self, selector: #selector(onStationChanged), name: .zmStationChanged, object: nil)
         nc.addObserver(self, selector: #selector(onCacheUpdated), name: .zmCacheUpdated, object: nil)
@@ -209,6 +216,8 @@ final class HomeViewController: UIViewController {
 
         // Apple Music editorial sections with red uppercase micro-labels (like Radio screenshot)
         buildEditorialSection(container: mixSection, kicker: "DÀNH RIÊNG CHO BẠN", title: "Mix cho bạn", subtitleLabel: nil, scroll: mixScroll, stack: mixStack, height: 162)
+        buildEditorialSection(container: featuredSection, kicker: "PLAYLIST NỔI BẬT", title: "Tuyển chọn theo mùa", subtitleLabel: nil, scroll: featuredScroll, stack: featuredStack, height: 176)
+        featuredSection.isHidden = true
         buildEditorialSection(container: chartsSection, kicker: "BẢNG XẾP HẠNG", title: "Thịnh hành hôm nay", subtitleLabel: chartsSubLbl, scroll: chartsScroll, stack: chartsStack)
         chartsSection.isHidden = true
         buildEditorialSection(container: recentSection, kicker: "NGHE GẦN ĐÂY", title: "Tiếp tục nghe", subtitleLabel: nil, scroll: recentScroll, stack: recentStack)
@@ -287,6 +296,10 @@ final class HomeViewController: UIViewController {
     @objc private func onPullRefresh() {
         svc.refreshCatalog(force: true)
         svc.refreshTrendingCharts(force: true)
+        svc.refreshFeaturedPlaylists(force: true)
+    }
+    @objc private func onFeaturedUpdated() {
+        populateFeaturedPlaylists()
     }
     @objc private func onTrendingUpdated() {
         chartsSubLbl.text = "Khớp từ \(svc.trendingSourceLabel)"
@@ -370,6 +383,7 @@ final class HomeViewController: UIViewController {
 
         recReasonLbl.text = svc.recommendationReasonText()
         populateDailyMixes()
+        populateFeaturedPlaylists()
         chartsSubLbl.text = "Khớp từ \(svc.trendingSourceLabel)"
         let chartSongs = svc.trendingChartSongs(limit: 16)
         populateSongCarousel(stack: chartsStack, songs: chartSongs, section: chartsSection)
@@ -461,6 +475,81 @@ final class HomeViewController: UIViewController {
             ])
             mixStack.addArrangedSubview(card)
         }
+    }
+
+    private func populateFeaturedPlaylists() {
+        clearStack(featuredStack)
+        featuredItems = svc.featuredPlaylists.compactMap { pl in
+            let items = svc.songs(for: pl)
+            return items.isEmpty ? nil : (playlist: pl, songs: items)
+        }
+        featuredSection.isHidden = featuredItems.isEmpty
+        guard !featuredSection.isHidden else { return }
+
+        let p = theme.palette
+        for (idx, item) in featuredItems.enumerated() {
+            let pl = item.playlist
+            let card = UIButton(type: .custom)
+            card.translatesAutoresizingMaskIntoConstraints = false
+            card.widthAnchor.constraint(equalToConstant: 132).isActive = true
+            card.heightAnchor.constraint(equalToConstant: 176).isActive = true
+            card.tag = idx
+            card.addTarget(self, action: #selector(onTapFeaturedCard(_:)), for: .touchUpInside)
+            card.enableSpringTap()
+
+            let imgView = UIImageView(image: EditorialCovers.cover(forKey: pl.cover_key, title: pl.title))
+            imgView.translatesAutoresizingMaskIntoConstraints = false
+            imgView.backgroundColor = p.surface
+            imgView.contentMode = .scaleAspectFill
+            imgView.clipsToBounds = true
+            imgView.layer.cornerRadius = 8
+            imgView.layer.borderWidth = 0.5
+            imgView.layer.borderColor = UIColor(white: p.isDark ? 1.0 : 0.0, alpha: 0.10).cgColor
+            imgView.isUserInteractionEnabled = false
+
+            let tLbl = UILabel()
+            tLbl.translatesAutoresizingMaskIntoConstraints = false
+            tLbl.text = pl.title
+            tLbl.textColor = p.text
+            tLbl.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+            tLbl.numberOfLines = 1
+            tLbl.isUserInteractionEnabled = false
+
+            let aLbl = UILabel()
+            aLbl.translatesAutoresizingMaskIntoConstraints = false
+            aLbl.text = "\(item.songs.count) bài · \(pl.subtitle)"
+            aLbl.textColor = p.subText
+            aLbl.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+            aLbl.numberOfLines = 1
+            aLbl.isUserInteractionEnabled = false
+
+            card.addSubview(imgView)
+            card.addSubview(tLbl)
+            card.addSubview(aLbl)
+
+            NSLayoutConstraint.activate([
+                imgView.topAnchor.constraint(equalTo: card.topAnchor),
+                imgView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                imgView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                imgView.heightAnchor.constraint(equalToConstant: 132),
+
+                tLbl.topAnchor.constraint(equalTo: imgView.bottomAnchor, constant: 6),
+                tLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                tLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+
+                aLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 1),
+                aLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                aLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                aLbl.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor)
+            ])
+            featuredStack.addArrangedSubview(card)
+        }
+    }
+
+    @objc private func onTapFeaturedCard(_ sender: UIButton) {
+        guard sender.tag >= 0 && sender.tag < featuredItems.count else { return }
+        let item = featuredItems[sender.tag]
+        onOpenFeaturedPlaylist?(item.playlist, item.songs)
     }
 
     @objc private func onTapDailyMix(_ sender: UIButton) {

@@ -847,8 +847,12 @@ final class PlaylistListViewController: UIViewController, UITableViewDataSource,
             return cell
         }
         let pl = svc.playlists[indexPath.row - 1]
-        cell.imageView?.image = TabIcons.playlistCover()
-        cell.imageView?.tintColor = p.text
+        if let fp = svc.featuredPlaylists.first(where: { $0.title.localizedCaseInsensitiveCompare(pl.name) == .orderedSame }) {
+            cell.imageView?.image = EditorialCovers.thumbnail(forKey: fp.cover_key, title: fp.title).withRenderingMode(.alwaysOriginal)
+        } else {
+            cell.imageView?.image = TabIcons.playlistCover()
+            cell.imageView?.tintColor = p.text
+        }
         cell.textLabel?.text = pl.name
         cell.textLabel?.textColor = p.text
         cell.textLabel?.font = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
@@ -869,7 +873,18 @@ final class PlaylistListViewController: UIViewController, UITableViewDataSource,
         let pl = svc.playlists[indexPath.row - 1]
         let byId = Dictionary(uniqueKeysWithValues: svc.library.map { ($0.video_id, $0) })
         let items = pl.songIds.compactMap { byId[$0] }
-        let vc = MediaDetailViewController(kind: .playlist, title: pl.name, subtitle: "Playlist cá nhân", representativeId: items.first?.video_id, songs: items, playlistId: pl.id)
+        let matchedFeatured = svc.featuredPlaylists.first(where: { $0.title.localizedCaseInsensitiveCompare(pl.name) == .orderedSame })
+        let customCover = matchedFeatured.map { EditorialCovers.cover(forKey: $0.cover_key, title: $0.title) }
+        let vc = MediaDetailViewController(
+            kind: .playlist,
+            title: pl.name,
+            subtitle: matchedFeatured?.subtitle ?? "Playlist cá nhân",
+            representativeId: items.first?.video_id,
+            songs: items,
+            playlistId: pl.id,
+            customCoverImage: customCover,
+            featuredPlaylist: matchedFeatured
+        )
         vc.onOpenNowPlaying = onOpenNowPlaying
         navigationController?.pushViewController(vc, animated: true)
     }
@@ -899,6 +914,8 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     private var sectionKeys: [String] = []
     private var groupedSongs: [String: [SongSummary]] = [:]
     private let playlistId: String?
+    private let customCoverImage: UIImage?
+    private let featuredPlaylist: FeaturedPlaylist?
     private let tableView = UITableView(frame: .zero, style: .plain)
     private var relatedAlbumItems: [(name: String, artist: String, representativeId: String, songs: [SongSummary])] = []
     private var artistAlbumItems: [(name: String, artist: String, representativeId: String, songs: [SongSummary])] = []
@@ -911,13 +928,24 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
 
     var onOpenNowPlaying: (() -> Void)?
 
-    init(kind: Kind, title: String, subtitle: String, representativeId: String?, songs: [SongSummary], playlistId: String? = nil) {
+    init(
+        kind: Kind,
+        title: String,
+        subtitle: String,
+        representativeId: String?,
+        songs: [SongSummary],
+        playlistId: String? = nil,
+        customCoverImage: UIImage? = nil,
+        featuredPlaylist: FeaturedPlaylist? = nil
+    ) {
         self.kind = kind
         self.pageTitle = title
         self.subtitleText = subtitle
         self.representativeId = representativeId
         self.songs = songs
         self.playlistId = playlistId
+        self.customCoverImage = customCoverImage
+        self.featuredPlaylist = featuredPlaylist
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -1032,7 +1060,14 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         NotificationCenter.default.addObserver(self, selector: #selector(onCacheUpdated), name: .zmCacheUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(onLibraryUpdated), name: .zmLibraryUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(onPersonalLibraryChanged), name: .zmPersonalLibraryChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onPlaylistsChanged), name: .zmPlaylistsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+    }
+
+    @objc private func onPlaylistsChanged() {
+        if featuredPlaylist != nil {
+            syncSaveLibButton(palette: theme.palette)
+        }
     }
 
     @objc private func onCacheUpdated() {
@@ -1154,7 +1189,10 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         art.backgroundColor = p.surface
         art.layer.borderWidth = 0.5
         art.layer.borderColor = UIColor(white: p.isDark ? 1.0 : 0.0, alpha: 0.08).cgColor
-        if let vid = representativeId {
+        if let custom = customCoverImage {
+            art.image = custom
+            art.contentMode = .scaleAspectFill
+        } else if let vid = representativeId {
             if let cached = svc.cachedThumbnail(videoId: vid) {
                 art.image = cached
             } else {
@@ -1215,7 +1253,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         metaStack.spacing = 4
         metaStack.alignment = .leading
 
-        if kind == .album || kind == .artist {
+        if kind == .album || kind == .artist || featuredPlaylist != nil {
             syncSaveLibButton(palette: p)
             saveLibBtn.removeTarget(nil, action: nil, for: .allEvents)
             saveLibBtn.addTarget(self, action: #selector(onToggleSaveLibrary), for: .touchUpInside)
@@ -1307,11 +1345,17 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     }
 
     private func syncSaveLibButton(palette p: ThemePalette) {
-        let saved = kind == .album ? svc.isAlbumSaved(pageTitle) : svc.isArtistSaved(pageTitle)
-        if kind == .artist {
-            saveLibBtn.setTitle(saved ? "✓ Đã lưu" : "+ Thư viện", for: .normal)
+        let saved: Bool
+        if let fp = featuredPlaylist {
+            saved = svc.isFeaturedPlaylistSaved(fp)
+            saveLibBtn.setTitle(saved ? "✓ Đã lưu Playlist" : "+ Lưu vào Playlist", for: .normal)
         } else {
-            saveLibBtn.setTitle(saved ? "✓ Trong Thư viện" : "+ Thêm vào Thư viện", for: .normal)
+            saved = kind == .album ? svc.isAlbumSaved(pageTitle) : svc.isArtistSaved(pageTitle)
+            if kind == .artist {
+                saveLibBtn.setTitle(saved ? "✓ Đã lưu" : "+ Thư viện", for: .normal)
+            } else {
+                saveLibBtn.setTitle(saved ? "✓ Trong Thư viện" : "+ Thêm vào Thư viện", for: .normal)
+            }
         }
         saveLibBtn.backgroundColor = saved ? p.accent.withAlphaComponent(0.14) : p.accent
         saveLibBtn.setTitleColor(saved ? p.accent : .white, for: .normal)
@@ -1323,7 +1367,9 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     }
 
     @objc private func onToggleSaveLibrary() {
-        if kind == .album {
+        if let fp = featuredPlaylist {
+            svc.toggleSaveFeaturedPlaylist(fp)
+        } else if kind == .album {
             svc.toggleSaveAlbum(pageTitle)
         } else if kind == .artist {
             svc.toggleSaveArtist(pageTitle)

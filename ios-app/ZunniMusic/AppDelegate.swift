@@ -193,6 +193,21 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
             homeNav?.setNavigationBarHidden(false, animated: true)
             homeNav?.pushViewController(vc, animated: true)
         }
+        homeVC.onOpenFeaturedPlaylist = { [weak self, weak homeNav] pl, songs in
+            let cover = EditorialCovers.cover(forKey: pl.cover_key, title: pl.title)
+            let vc = MediaDetailViewController(
+                kind: .playlist,
+                title: pl.title,
+                subtitle: pl.subtitle,
+                representativeId: songs.first?.video_id,
+                songs: songs,
+                customCoverImage: cover,
+                featuredPlaylist: pl
+            )
+            vc.onOpenNowPlaying = { [weak self] in self?.presentNowPlaying() }
+            homeNav?.setNavigationBarHidden(false, animated: true)
+            homeNav?.pushViewController(vc, animated: true)
+        }
 
         let searchVC = SearchViewController()
         searchVC.asTabRoot = true
