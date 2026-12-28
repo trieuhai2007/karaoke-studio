@@ -250,8 +250,9 @@ struct SongDetail: Decodable {
     }
 
     func playableURLString(preferredFormat: String?, instrumental: Bool = false) -> String? {
-        if instrumental, let inst = instrumental_url, !inst.isEmpty {
-            return inst
+        if instrumental {
+            if let inst = instrumental_url, !inst.isEmpty { return inst }
+            return nil
         }
         if preferredFormat == "mp3" {
             if let mp3 = music_mp3_url, !mp3.isEmpty { return mp3 }

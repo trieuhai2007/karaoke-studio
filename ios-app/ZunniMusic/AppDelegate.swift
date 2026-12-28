@@ -37,7 +37,7 @@ private final class NowPlayingSlideAnimator: NSObject, UIViewControllerAnimatedT
     }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        return presenting ? 0.44 : 0.34
+        return presenting ? 0.40 : 0.32
     }
 
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
@@ -73,8 +73,8 @@ private final class NowPlayingSlideAnimator: NSObject, UIViewControllerAnimatedT
             UIView.animate(
                 withDuration: transitionDuration(using: transitionContext),
                 delay: 0,
-                usingSpringWithDamping: 0.86,
-                initialSpringVelocity: 0.35,
+                usingSpringWithDamping: 0.88,
+                initialSpringVelocity: 0.4,
                 options: [.curveEaseOut],
                 animations: {
                     toView.frame = sheetFrame
@@ -86,7 +86,7 @@ private final class NowPlayingSlideAnimator: NSObject, UIViewControllerAnimatedT
                 completion: { finished in
                     toVC.setArtworkHiddenForHero(false)
                     if let hv = heroView {
-                        UIView.animate(withDuration: 0.12, animations: {
+                        UIView.animate(withDuration: 0.10, animations: {
                             hv.alpha = 0
                         }, completion: { _ in
                             hv.removeFromSuperview()
@@ -158,7 +158,9 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
     private let miniTopBorder = UIView()
     private let miniArtWrap = UIView()
     private let miniArt = UIImageView()
+    private let miniTextStack = UIStackView()
     private let miniTitle = UILabel()
+    private let miniSub = UILabel()
     private let miniPlay = UIButton(type: .system)
     private let miniSpinner = UIActivityIndicatorView(style: .gray)
     private let miniNext = UIButton(type: .system)
@@ -225,11 +227,14 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         // Exact Apple Music iOS 12 62pt frosted-glass Mini-Player bar flush above Tab Bar
         miniBar.translatesAutoresizingMaskIntoConstraints = false
         miniBar.backgroundColor = .clear
-        miniBar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onTapMiniBar)))
+        let miniTap = UITapGestureRecognizer(target: self, action: #selector(onTapMiniBar))
         let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(onSwipeMiniNext))
         swipeLeft.direction = .left
         let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(onSwipeMiniPrev))
         swipeRight.direction = .right
+        miniTap.require(toFail: swipeLeft)
+        miniTap.require(toFail: swipeRight)
+        miniBar.addGestureRecognizer(miniTap)
         miniBar.addGestureRecognizer(swipeLeft)
         miniBar.addGestureRecognizer(swipeRight)
         view.addSubview(miniBar)
@@ -260,8 +265,17 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
             miniArt.trailingAnchor.constraint(equalTo: miniArtWrap.trailingAnchor)
         ])
 
-        miniTitle.font = UIFont.systemFont(ofSize: 15.5, weight: .regular)
+        miniTitle.font = UIFont.systemFont(ofSize: 14.5, weight: .medium)
         miniTitle.numberOfLines = 1
+        miniSub.font = UIFont.systemFont(ofSize: 11.5, weight: .regular)
+        miniSub.numberOfLines = 1
+        miniSub.isHidden = true
+
+        miniTextStack.axis = .vertical
+        miniTextStack.spacing = 1
+        miniTextStack.alignment = .fill
+        miniTextStack.addArrangedSubview(miniTitle)
+        miniTextStack.addArrangedSubview(miniSub)
 
         miniPlay.setImage(PlayerIcons.play(), for: .normal)
         miniPlay.widthAnchor.constraint(equalToConstant: 38).isActive = true
@@ -283,7 +297,7 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         miniNext.addTarget(self, action: #selector(onTapNext), for: .touchUpInside)
         miniNext.enableSpringTap()
 
-        let row = UIStackView(arrangedSubviews: [miniArtWrap, miniTitle, miniPlay, miniNext])
+        let row = UIStackView(arrangedSubviews: [miniArtWrap, miniTextStack, miniPlay, miniNext])
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 12
@@ -343,7 +357,11 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         let p = theme.palette
         if let song = svc.currentSong {
             miniTitle.text = song.displayTitle
+            miniTitle.font = UIFont.systemFont(ofSize: 14.5, weight: .medium)
             miniTitle.textColor = p.text
+            miniSub.isHidden = false
+            miniSub.text = svc.instrumentalMode ? "♪ Instrumental · \(song.displayArtist)" : song.displayArtist
+            miniSub.textColor = svc.instrumentalMode ? p.accent : p.subText
             if svc.isBuffering {
                 miniPlay.setImage(nil, for: .normal)
                 miniSpinner.startAnimating()
@@ -359,7 +377,10 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
             // Exact Apple Music iOS 12 idle Mini-Player ("Not Playing")
             miniSpinner.stopAnimating()
             miniTitle.text = "Chưa phát"
+            miniTitle.font = UIFont.systemFont(ofSize: 15.5, weight: .regular)
             miniTitle.textColor = p.subText
+            miniSub.isHidden = true
+            miniSub.text = nil
             miniPlay.setImage(PlayerIcons.play(), for: .normal)
             miniPlay.tintColor = p.text
             miniNext.tintColor = p.subText.withAlphaComponent(0.55)
@@ -377,29 +398,40 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
     }
 
     @objc private func onTapMiniBar() { presentNowPlaying() }
-    @objc private func onTapPlay() { svc.togglePlayPause() }
-    @objc private func onTapNext() { svc.playNext() }
+    @objc private func onTapPlay() {
+        miniPlay.zmPopBounce(scale: 1.18)
+        svc.togglePlayPause()
+    }
+    @objc private func onTapNext() {
+        miniNext.zmPopBounce(scale: 1.14)
+        svc.playNext()
+    }
 
     @objc private func onSwipeMiniNext() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        nudgeMiniTitle(dx: -16)
+        if svc.currentSong != nil {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            nudgeMiniTitle(dx: -18)
+        }
         svc.playNext()
     }
 
     @objc private func onSwipeMiniPrev() {
+        guard svc.currentSong != nil else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        nudgeMiniTitle(dx: 16)
+        nudgeMiniTitle(dx: 18)
         svc.playPrevious()
     }
 
     private func nudgeMiniTitle(dx: CGFloat) {
-        UIView.animate(withDuration: 0.10, animations: {
-            self.miniTitle.transform = CGAffineTransform(translationX: dx, y: 0)
-            self.miniTitle.alpha = 0.55
+        UIView.animate(withDuration: 0.09, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.miniTextStack.transform = CGAffineTransform(translationX: dx, y: 0)
+            self.miniArtWrap.transform = CGAffineTransform(translationX: dx * 0.32, y: 0).scaledBy(x: 0.96, y: 0.96)
+            self.miniTextStack.alpha = 0.50
         }, completion: { _ in
-            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.3, options: [], animations: {
-                self.miniTitle.transform = .identity
-                self.miniTitle.alpha = 1.0
+            UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.74, initialSpringVelocity: 0.5, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+                self.miniTextStack.transform = .identity
+                self.miniArtWrap.transform = .identity
+                self.miniTextStack.alpha = 1.0
             }, completion: nil)
         })
     }
@@ -426,13 +458,15 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
               let toView = viewController.view,
               fromView !== toView else { return true }
         // Safe, non-destructive Apple-style fade + soft frosted blur veil between browse tabs
+        view.viewWithTag(9091)?.removeFromSuperview()
         let blur = UIVisualEffectView(effect: UIBlurEffect(style: theme.palette.isDark ? .dark : .extraLight))
+        blur.tag = 9091
         blur.frame = fromView.frame
-        blur.alpha = 0.42
+        blur.alpha = 0.36
         blur.isUserInteractionEnabled = false
         view.insertSubview(blur, belowSubview: miniBar)
         toView.alpha = 0.0
-        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction], animations: {
             toView.alpha = 1.0
             blur.alpha = 0.0
         }, completion: { _ in

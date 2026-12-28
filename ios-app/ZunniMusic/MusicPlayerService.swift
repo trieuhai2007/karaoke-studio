@@ -209,9 +209,18 @@ final class MusicPlayerService: NSObject {
             switch result {
             case .failure(let err):
                 self.setBuffering(false)
-                self.setStatus(err.localizedDescription)
+                if useInst && err.code == 4 {
+                    self.setStatus("Bài này chưa có bản Instrumental — giữ nguyên bản gốc.")
+                } else {
+                    self.setStatus(err.localizedDescription)
+                }
             case .success(let (detail, streamURL, isLocal)):
                 self.currentSong = detail
+                if useInst, !isLocal, detail.playableURLString(preferredFormat: self.availableFormats[detail.video_id], instrumental: true) == nil {
+                    self.setBuffering(false)
+                    self.setStatus("Bài này chưa có bản Instrumental — giữ nguyên bản gốc.")
+                    return
+                }
                 self.hotSwapStream(url: streamURL, resumeAt: resumeAt, shouldPlay: wasPlaying, statusText: self.instrumentalMode ? (isLocal ? "Đang phát Instrumental (offline)" : "Đang phát bản Instrumental (Beat)") : (isLocal ? "Đang phát từ bộ nhớ máy (0 KB 4G)" : ""))
             }
         }
@@ -442,6 +451,25 @@ final class MusicPlayerService: NSObject {
         rebuildDerivedCachesAsync()
     }
 
+    static func primaryArtistName(from raw: String) -> String {
+        if raw.lowercased().hasPrefix("earth, wind & fire") {
+            return "Earth, Wind & Fire"
+        }
+        let prim = raw.replacingOccurrences(
+            of: "\\s*(?:,|;|/|\\s&\\s|\\s+x\\s+|\\s+(?:feat\\.?|ft\\.?|with)\\s+).*$",
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        return prim.isEmpty ? raw : prim
+    }
+
+    static func artistCanonicalKey(_ raw: String) -> String {
+        var s = raw.replacingOccurrences(of: "\\s*-\\s*topic\\b", with: "", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "\\b(official|music|channel|vevo|production|productions|entertainment|ent|studio|studios|records|record|audio|media|tv)\\b", with: "", options: [.regularExpression, .caseInsensitive])
+        let norm = TextNorm.normalize(s).replacingOccurrences(of: " ", with: "")
+        return norm.isEmpty ? TextNorm.normalize(raw).replacingOccurrences(of: " ", with: "") : norm
+    }
+
     func rebuildDerivedCachesAsync() {
         let libSnap = library
         let availSnap = availableIds
@@ -465,12 +493,6 @@ final class MusicPlayerService: NSObject {
             var albumGroups: [String: [SongSummary]] = [:]
             var artistGroups: [String: [SongSummary]] = [:]
             var artistVariants: [String: [String: Int]] = [:]
-            func artistCanonicalKey(_ raw: String) -> String {
-                var s = raw.replacingOccurrences(of: "\\s*-\\s*topic\\b", with: "", options: [.regularExpression, .caseInsensitive])
-                s = s.replacingOccurrences(of: "\\b(official|music|channel|vevo|production|productions|entertainment|ent|studio|studios|records|record|audio|media|tv)\\b", with: "", options: [.regularExpression, .caseInsensitive])
-                let norm = TextNorm.normalize(s).replacingOccurrences(of: " ", with: "")
-                return norm.isEmpty ? TextNorm.normalize(raw).replacingOccurrences(of: " ", with: "") : norm
-            }
             func hasDiacritic(_ s: String) -> Bool {
                 return s.folding(options: .diacriticInsensitive, locale: Locale(identifier: "vi_VN")) != s
             }
@@ -482,19 +504,8 @@ final class MusicPlayerService: NSObject {
             for s in playable {
                 let alb = s.displayAlbum
                 if !alb.isEmpty { albumGroups[alb, default: []].append(s) }
-                let rawA = s.displayArtist
-                let prim: String
-                if rawA.lowercased().hasPrefix("earth, wind & fire") {
-                    prim = "Earth, Wind & Fire"
-                } else {
-                    prim = rawA.replacingOccurrences(
-                        of: "\\s*(?:,|;|/|\\s&\\s|\\s+x\\s+|\\s+(?:feat\\.?|ft\\.?|with)\\s+).*$",
-                        with: "",
-                        options: [.regularExpression, .caseInsensitive]
-                    ).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                let cleanA = prim.isEmpty ? rawA : prim
-                let keyA = artistCanonicalKey(cleanA)
+                let cleanA = MusicPlayerService.primaryArtistName(from: s.displayArtist)
+                let keyA = MusicPlayerService.artistCanonicalKey(cleanA)
                 artistGroups[keyA, default: []].append(s)
                 artistVariants[keyA, default: [:]][cleanA, default: 0] += 1
             }
@@ -678,6 +689,7 @@ final class MusicPlayerService: NSObject {
                 timer.invalidate()
                 self.sleepFadeTimer = nil
                 self.sleepEndAt = nil
+                self.sleepEndOfSong = false
                 self.pause()
                 self.player?.volume = 1.0
                 self.setStatus("Đã tạm dừng êm dịu theo hẹn giờ ngủ.")
@@ -987,13 +999,17 @@ final class MusicPlayerService: NSObject {
     }
 
     func findArtist(named rawName: String) -> (name: String, representativeId: String, songs: [SongSummary])? {
-        let primary = rawName.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? rawName
-        let norm = TextNorm.normalize(primary.isEmpty ? rawName : primary)
-        guard !norm.isEmpty else { return nil }
-        if let exact = cachedArtists.first(where: { $0.normKey == norm }) {
+        let primary = MusicPlayerService.primaryArtistName(from: rawName)
+        let norm = TextNorm.normalize(primary)
+        let canon = MusicPlayerService.artistCanonicalKey(primary)
+        guard !norm.isEmpty || !canon.isEmpty else { return nil }
+        if !canon.isEmpty, let canonHit = cachedArtists.first(where: { MusicPlayerService.artistCanonicalKey($0.name) == canon }) {
+            return (canonHit.name, canonHit.representativeId, canonHit.songs)
+        }
+        if !norm.isEmpty, let exact = cachedArtists.first(where: { $0.normKey == norm }) {
             return (exact.name, exact.representativeId, exact.songs)
         }
-        if let partial = cachedArtists.first(where: { $0.normKey.contains(norm) || norm.contains($0.normKey) }) {
+        if !norm.isEmpty, let partial = cachedArtists.first(where: { $0.normKey.contains(norm) || norm.contains($0.normKey) }) {
             return (partial.name, partial.representativeId, partial.songs)
         }
         return nil
@@ -1155,6 +1171,11 @@ final class MusicPlayerService: NSObject {
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
+    func removeFromQueue(videoId: String) {
+        guard let idx = queue.firstIndex(where: { $0.video_id == videoId }) else { return }
+        removeFromQueue(at: idx)
+    }
+
     func moveQueueItem(from src: Int, to dst: Int) {
         guard src >= 0 && src < queue.count, dst >= 0 && dst < queue.count, src != dst else { return }
         let item = queue.remove(at: src)
@@ -1172,9 +1193,16 @@ final class MusicPlayerService: NSObject {
     func playQueueItem(at index: Int) {
         guard index >= 0 && index < queue.count else { return }
         let picked = queue[index]
+        let nextCtx: PlaybackContext
+        if case .album(let albName) = playbackContext,
+           TextNorm.normalize(picked.displayAlbum) == TextNorm.normalize(albName) {
+            nextCtx = .album(albName)
+        } else {
+            nextCtx = .generic
+        }
         queue.removeFirst(index + 1)
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
-        loadAndPlay(videoId: picked.video_id)
+        loadAndPlay(videoId: picked.video_id, context: nextCtx)
     }
 
     // MARK: - Custom Playlists (local persistence)
@@ -1336,6 +1364,8 @@ final class MusicPlayerService: NSObject {
         isRestoredPlaceholder = false
         pendingResumeSeek = 0
         crossfadeStartedForId = nil
+        isLoadingTrack = false
+        setBuffering(false)
 
         let detail = SongDetail(
             video_id: "local:\(track.persistentId)",
@@ -1848,7 +1878,7 @@ final class MusicPlayerService: NSObject {
 
         currentSong = detail
         isRestoredPlaceholder = false
-        currentArtwork = nil
+        currentArtwork = cachedThumbnail(videoId: detail.video_id)
         lyrics = LyricsParser.parse(ttml: detail.ttml, lrc: detail.lrc)
         activeLyricIndex = -1
         currentTime = pendingResumeSeek
@@ -2153,7 +2183,7 @@ final class MusicPlayerService: NSObject {
         invalidatePreloadedNext()
         currentSong = detail
         isRestoredPlaceholder = false
-        currentArtwork = nil
+        currentArtwork = cachedThumbnail(videoId: detail.video_id)
         lyrics = LyricsParser.parse(ttml: detail.ttml, lrc: detail.lrc)
         activeLyricIndex = -1
         currentTime = 0

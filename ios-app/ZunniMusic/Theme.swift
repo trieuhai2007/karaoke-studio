@@ -623,6 +623,21 @@ enum PlayerIcons {
     }
 }
 
+extension UIView {
+    /// Subtle GPU-only spring bounce for tactile toggles (Heart, Play/Pause, Pills, Instrumental).
+    func zmPopBounce(scale: CGFloat = 1.18) {
+        layer.removeAnimation(forKey: "zm_pop")
+        transform = .identity
+        UIView.animate(withDuration: 0.10, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.transform = CGAffineTransform(scaleX: scale, y: scale)
+        }, completion: { _ in
+            UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.56, initialSpringVelocity: 0.7, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+                self.transform = .identity
+            }, completion: nil)
+        })
+    }
+}
+
 extension UIButton {
     func enableSpringTap() {
         addTarget(self, action: #selector(zmPressDown), for: [.touchDown, .touchDragEnter])
@@ -630,16 +645,14 @@ extension UIButton {
     }
 
     @objc private func zmPressDown() {
-        UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .curveEaseOut], animations: {
-            self.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-            self.alpha = 0.86
+        UIView.animate(withDuration: 0.09, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
         }, completion: nil)
     }
 
     @objc private func zmPressUp() {
-        UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4, options: [.allowUserInteraction], animations: {
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.62, initialSpringVelocity: 0.6, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
             self.transform = .identity
-            self.alpha = 1.0
         }, completion: nil)
     }
 }

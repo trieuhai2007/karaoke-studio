@@ -179,7 +179,7 @@ final class LibraryViewController: UIViewController {
             recentGridStack.topAnchor.constraint(equalTo: recentHeaderLbl.bottomAnchor, constant: 12),
             recentGridStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
             recentGridStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
-            recentGridStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -90)
+            recentGridStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -92)
         ])
     }
 
@@ -299,6 +299,14 @@ final class LibraryViewController: UIViewController {
             recentGridStack.addArrangedSubview(row)
             idx += 2
         }
+
+        let browseAllBtn = UIButton(type: .system)
+        browseAllBtn.setTitle("Duyệt toàn bộ kho nhạc (\(svc.playableSongs().count) bài) ›", for: .normal)
+        browseAllBtn.setTitleColor(p.accent, for: .normal)
+        browseAllBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        browseAllBtn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 0, bottom: 4, right: 0)
+        browseAllBtn.addTarget(self, action: #selector(onTapBrowseGlobal), for: .touchUpInside)
+        recentGridStack.addArrangedSubview(browseAllBtn)
     }
 
     private func makeAlbumTile(alb: (name: String, artist: String, representativeId: String, songs: [SongSummary]), index: Int, palette p: ThemePalette) -> UIButton {

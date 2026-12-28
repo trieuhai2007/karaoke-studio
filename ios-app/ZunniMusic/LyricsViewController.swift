@@ -98,11 +98,12 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     private let emptyTitleLbl = UILabel()
     private let emptySubLbl = UILabel()
     private let requestBtn = UIButton(type: .system)
-    private var isSendingRequest = false
+    private var sendingRequestVideoId: String?
     private let romanBtn = UIButton(type: .system)
     private var displayLink: CADisplayLink?
     private var isVisible = false
     private var lastLineCount = 0
+    private var lastUserScrollAt: Date = .distantPast
     var embeddedMode = true
 
     private var activePalette: ThemePalette {
@@ -166,6 +167,10 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         romanBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
         romanBtn.layer.cornerRadius = 18
         romanBtn.layer.borderWidth = 1
+        romanBtn.layer.shadowColor = UIColor.black.cgColor
+        romanBtn.layer.shadowOpacity = 0.28
+        romanBtn.layer.shadowOffset = CGSize(width: 0, height: 2)
+        romanBtn.layer.shadowRadius = 6
         romanBtn.translatesAutoresizingMaskIntoConstraints = false
         romanBtn.addTarget(self, action: #selector(onToggleRoman), for: .touchUpInside)
         romanBtn.enableSpringTap()
@@ -178,7 +183,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             romanBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
-            romanBtn.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
+            romanBtn.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
             romanBtn.widthAnchor.constraint(equalToConstant: 36),
             romanBtn.heightAnchor.constraint(equalToConstant: 36),
 
@@ -226,8 +231,12 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     @objc private func onToggleRoman() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         svc.romanizationEnabled.toggle()
-        syncRomanBtn()
+        UIView.animate(withDuration: 0.20, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.syncRomanBtn()
+        }, completion: nil)
+        romanBtn.zmPopBounce(scale: 1.14)
         tableView.reloadData()
     }
 
@@ -289,7 +298,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         }
         requestBtn.isHidden = false
         let alreadySent = svc.hasRequestedLyrics(song.video_id)
-        if isSendingRequest {
+        if sendingRequestVideoId == song.video_id {
             requestBtn.setTitle("Đang gửi yêu cầu...", for: .normal)
             requestBtn.isEnabled = false
             requestBtn.backgroundColor = UIColor(white: 1.0, alpha: 0.16)
@@ -308,12 +317,17 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     @objc private func onTapRequestLyrics() {
-        guard let song = svc.currentSong, !isSendingRequest, !svc.hasRequestedLyrics(song.video_id) else { return }
-        isSendingRequest = true
+        guard let song = svc.currentSong,
+              sendingRequestVideoId != song.video_id,
+              !svc.hasRequestedLyrics(song.video_id) else { return }
+        let reqVid = song.video_id
+        sendingRequestVideoId = reqVid
         syncEmptyState()
         svc.requestLyricsAlignment(for: song) { [weak self] ok, msg in
             guard let self = self else { return }
-            self.isSendingRequest = false
+            if self.sendingRequestVideoId == reqVid {
+                self.sendingRequestVideoId = nil
+            }
             self.syncEmptyState()
             let a = UIAlertController(title: ok ? "Đã gửi yêu cầu" : "Không gửi được", message: msg, preferredStyle: .alert)
             a.addAction(UIAlertAction(title: "OK", style: .default))
@@ -347,7 +361,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
             let curMs = svc.preciseCurrentTimeMs()
             let showRoman = svc.romanizationEnabled
             let visible = tableView.indexPathsForVisibleRows ?? []
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
                 for ip in visible where ip.row < self.svc.lyrics.count {
                     if let cell = self.tableView.cellForRow(at: ip) as? LyricRowCell {
                         cell.apply(line: self.svc.lyrics[ip.row], row: ip.row, activeIndex: activeIdx, palette: p, curMs: curMs, showRoman: showRoman)
@@ -361,7 +375,18 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         scrollToActive(animated: true)
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        lastUserScrollAt = Date()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        lastUserScrollAt = Date()
+    }
+
     private func scrollToActive(animated: Bool) {
+        if animated && (tableView.isDragging || tableView.isDecelerating || Date().timeIntervalSince(lastUserScrollAt) < 4.0) {
+            return
+        }
         let idx = svc.activeLyricIndex
         guard idx >= 0, idx < svc.lyrics.count, tableView.numberOfRows(inSection: 0) > idx else { return }
         let ip = IndexPath(row: idx, section: 0)
@@ -387,6 +412,7 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard indexPath.row < svc.lyrics.count else { return }
+        lastUserScrollAt = .distantPast
         let sec = max(0, (svc.lyrics[indexPath.row].startMs - (svc.currentSong?.offset_ms ?? 0)) / 1000.0)
         svc.seek(to: sec)
         if !svc.isPlaying { svc.resume() }

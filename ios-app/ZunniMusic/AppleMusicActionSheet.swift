@@ -135,6 +135,7 @@ final class AppleMusicActionSheetViewController: UIViewController {
         cancelBtn.layer.cornerRadius = 13
         cancelBtn.heightAnchor.constraint(equalToConstant: 54).isActive = true
         cancelBtn.addTarget(self, action: #selector(onDismiss), for: .touchUpInside)
+        cancelBtn.enableSpringTap()
 
         stackWrap.addArrangedSubview(sheetCard)
         stackWrap.addArrangedSubview(cancelBtn)
@@ -155,14 +156,16 @@ final class AppleMusicActionSheetViewController: UIViewController {
             stackWrap.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
             hidden
         ])
+        stackWrap.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         hiddenBottomConstraint?.isActive = false
         shownBottomConstraint?.isActive = true
-        UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.3, options: [.curveEaseOut], animations: {
+        UIView.animate(withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.4, options: [.curveEaseOut, .allowUserInteraction], animations: {
             self.dimView.alpha = 1
+            self.stackWrap.transform = .identity
             self.view.layoutIfNeeded()
         }, completion: nil)
     }
@@ -251,6 +254,7 @@ final class AppleMusicActionSheetViewController: UIViewController {
         let btn = UIButton(type: .system)
         btn.heightAnchor.constraint(equalToConstant: 52).isActive = true
         btn.addTarget(self, action: action, for: .touchUpInside)
+        btn.enableSpringTap()
 
         let lbl = UILabel()
         lbl.translatesAutoresizingMaskIntoConstraints = false
@@ -322,8 +326,9 @@ final class AppleMusicActionSheetViewController: UIViewController {
     private func closeSheet(then completion: (() -> Void)? = nil) {
         shownBottomConstraint?.isActive = false
         hiddenBottomConstraint?.isActive = true
-        UIView.animate(withDuration: 0.22, animations: {
+        UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseIn], animations: {
             self.dimView.alpha = 0
+            self.stackWrap.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
             self.view.layoutIfNeeded()
         }, completion: { _ in
             self.dismiss(animated: false) {

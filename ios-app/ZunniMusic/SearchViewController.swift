@@ -117,6 +117,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             btn.layer.borderWidth = 0.8
             btn.tag = tab.rawValue
             btn.addTarget(self, action: #selector(onTapFilter(_:)), for: .touchUpInside)
+            btn.enableSpringTap()
             filterBtns[tab] = btn
             filterStack.addArrangedSubview(btn)
         }
@@ -235,8 +236,13 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
 
     @objc private func onTapFilter(_ sender: UIButton) {
         guard let tab = FilterTab(rawValue: sender.tag) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         activeFilter = tab
-        styleFilterChips()
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.styleFilterChips()
+        }, completion: nil)
+        sender.zmPopBounce(scale: 1.06)
+        updateResultsFooter()
         tableView.reloadData()
     }
 
@@ -532,10 +538,59 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
                 self.albumHits = albHits
                 self.artistHits = artHits
                 self.relatedAlbums = related
-                self.tableView.tableFooterView = related.isEmpty ? UIView() : self.buildMaybeYouLikeFooter()
+                self.updateResultsFooter()
                 self.tableView.reloadData()
             }
         }
+    }
+
+    private func updateResultsFooter() {
+        let hasVisibleResults = (0...3).contains { showSection($0) }
+        if hasVisibleResults {
+            tableView.tableFooterView = relatedAlbums.isEmpty ? UIView() : buildMaybeYouLikeFooter()
+            return
+        }
+        let p = theme.palette
+        let w = view.bounds.width > 100 ? view.bounds.width : UIScreen.main.bounds.width
+        let wrap = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 120))
+        wrap.backgroundColor = .clear
+
+        let tLbl = UILabel()
+        tLbl.text = "Không tìm thấy kết quả phù hợp"
+        tLbl.textColor = p.text
+        tLbl.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
+        tLbl.textAlignment = .center
+
+        let sLbl = UILabel()
+        sLbl.text = "Thử tìm với từ khóa khác hoặc chuyển sang tab \"Tất cả\"."
+        sLbl.textColor = p.subText
+        sLbl.font = UIFont.systemFont(ofSize: 13.5)
+        sLbl.textAlignment = .center
+        sLbl.numberOfLines = 0
+
+        let stack = UIStackView(arrangedSubviews: [tLbl, sLbl])
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 34),
+            stack.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -28),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: wrap.bottomAnchor, constant: -16)
+        ])
+
+        if relatedAlbums.isEmpty {
+            tableView.tableFooterView = wrap
+            return
+        }
+        let recFooter = buildMaybeYouLikeFooter()
+        let combined = UIView(frame: CGRect(x: 0, y: 0, width: w, height: wrap.bounds.height + recFooter.bounds.height))
+        combined.addSubview(wrap)
+        recFooter.frame = CGRect(x: 0, y: wrap.bounds.height, width: w, height: recFooter.bounds.height)
+        combined.addSubview(recFooter)
+        tableView.tableFooterView = combined
     }
 
     private func buildMaybeYouLikeFooter() -> UIView {
@@ -963,15 +1018,18 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             return
         }
         if indexPath.section == 1 {
+            guard indexPath.row < albumHits.count else { return }
             let alb = albumHits[indexPath.row]
             openAlbum(name: alb.name, artist: alb.artist, repId: alb.representativeId, songs: alb.songs)
             return
         }
         if indexPath.section == 2 {
+            guard indexPath.row < artistHits.count else { return }
             let art = artistHits[indexPath.row]
             openArtist(name: art.name, repId: art.representativeId, songs: art.songs)
             return
         }
+        guard indexPath.row < songHits.count else { return }
         let s = songHits[indexPath.row]
         svc.loadAndPlay(videoId: s.video_id)
         if asTabRoot { onSelectSong?() }
@@ -979,7 +1037,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard mode == .results && indexPath.section == 3 else { return nil }
+        guard mode == .results && indexPath.section == 3 && indexPath.row < songHits.count else { return nil }
         let s = songHits[indexPath.row]
         let act = UIContextualAction(style: .normal, title: "Thêm chờ") { [weak self] _, _, done in
             self?.svc.addToQueue(s, playNext: false)
@@ -993,7 +1051,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard mode == .results && indexPath.section == 3 else { return nil }
+        guard mode == .results && indexPath.section == 3 && indexPath.row < songHits.count else { return nil }
         let s = songHits[indexPath.row]
         let isCached = cache.isCached(videoId: s.video_id)
         let act = UIContextualAction(style: .destructive, title: isCached ? "Xóa tải" : "Ẩn") { [weak self] _, _, done in

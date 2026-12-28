@@ -16,7 +16,12 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let topScrim = CAGradientLayer()
     private let panelFadeMask = CAGradientLayer()
     private let transitionBlurVeil = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
-    private var ambientBlurCache: [String: UIImage] = [:]
+    private let ambientBlurCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 12
+        c.totalCostLimit = 6 * 1024 * 1024
+        return c
+    }()
 
     // Tiny grabber pill + station kicker at very top (BitChord style)
     private let grabberBtn = UIButton(type: .custom)
@@ -35,7 +40,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let panelHost = UIView()
     private var lyricsVC: LyricsViewController?
     private var queueVC: QueueViewController?
-    private var backdropColorCache: [String: UIColor] = [:]
+    private let backdropColorCache: NSCache<NSString, UIColor> = {
+        let c = NSCache<NSString, UIColor>()
+        c.countLimit = 60
+        return c
+    }()
 
     // Mode 0 metadata + inline lyric teaser
     private let playerMetaBlock = UIStackView()
@@ -67,6 +76,8 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private var lyricDisplayLink: CADisplayLink?
     private var isVisible = false
     private var isDraggingSlider = false
+    private var lastRenderedArtworkId: String?
+    private weak var lastRenderedArtwork: UIImage?
 
     var onDismissPanProgress: ((CGFloat) -> Void)?
     var isShowingHeroArtwork: Bool { return mode == 0 && svc.currentArtwork != nil }
@@ -193,10 +204,10 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
 
     private func updateAmbientGradient() {
         let top: UIColor
-        if let vid = svc.currentSong?.video_id, let cached = backdropColorCache[vid] {
+        if let vid = svc.currentSong?.video_id, let cached = backdropColorCache.object(forKey: vid as NSString) {
             top = cached
         } else if let vid = svc.currentSong?.video_id, let extracted = svc.currentArtwork?.tintedBackdropColor(dark: true) {
-            backdropColorCache[vid] = extracted
+            backdropColorCache.setObject(extracted, forKey: vid as NSString)
             top = extracted
         } else {
             top = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 1.0)
@@ -208,7 +219,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             UIView.animate(withDuration: 0.35) { self.ambientArtView.alpha = 0.0 }
             return
         }
-        if let cachedBlur = ambientBlurCache[vid] {
+        if let cachedBlur = ambientBlurCache.object(forKey: vid as NSString) {
             UIView.transition(with: ambientArtView, duration: 0.48, options: .transitionCrossDissolve, animations: {
                 self.ambientArtView.image = cachedBlur
                 self.ambientArtView.alpha = 0.92
@@ -219,7 +230,8 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             let blurred = art.blurredAmbientBackdrop()
             DispatchQueue.main.async {
                 guard let self = self, let blurred = blurred else { return }
-                self.ambientBlurCache[vid] = blurred
+                let cost = Int(blurred.size.width * blurred.size.height * blurred.scale * blurred.scale * 4)
+                self.ambientBlurCache.setObject(blurred, forKey: vid as NSString, cost: cost)
                 guard self.svc.currentSong?.video_id == vid else { return }
                 UIView.transition(with: self.ambientArtView, duration: 0.55, options: .transitionCrossDissolve, animations: {
                     self.ambientArtView.image = blurred
@@ -272,6 +284,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+        if isDraggingSlider { return false }
+        let sliderPoint = pan.location(in: seekSlider)
+        if seekSlider.bounds.insetBy(dx: -12, dy: -20).contains(sliderPoint) {
+            return false
+        }
         let vel = pan.velocity(in: view)
         // Only start vertical downward drag
         guard vel.y > 0 && abs(vel.y) > abs(vel.x) * 1.15 else { return false }
@@ -284,18 +301,21 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     }
 
     @objc private func handleDismissPan(_ pan: UIPanGestureRecognizer) {
-        let dy = max(0, pan.translation(in: view).y)
+        let rawDy = pan.translation(in: view).y
+        let dy = rawDy < 0 ? rawDy * 0.12 : rawDy
+        let posDy = max(0, rawDy)
         let vy = pan.velocity(in: view).y
-        let frac = max(0.0, 1.0 - dy / max(1, view.bounds.height))
+        let frac = max(0.0, 1.0 - posDy / max(1, view.bounds.height))
+        let subtleScale = 1.0 - min(0.028, posDy / 4200.0)
         switch pan.state {
         case .changed:
-            view.transform = CGAffineTransform(translationX: 0, y: dy)
+            view.transform = CGAffineTransform(translationX: 0, y: dy).scaledBy(x: subtleScale, y: subtleScale)
             onDismissPanProgress?(frac)
         case .ended, .cancelled:
-            if dy > 130 || vy > 650 {
+            if posDy > 125 || vy > 620 {
                 dismiss(animated: true)
             } else {
-                UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.4, options: [.allowUserInteraction], animations: {
+                UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.45, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
                     self.view.transform = .identity
                     self.onDismissPanProgress?(1.0)
                 }, completion: nil)
@@ -545,6 +565,10 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         lyricsIconBtn.enableSpringTap()
 
         instToggleBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        instToggleBtn.titleLabel?.adjustsFontSizeToFitWidth = true
+        instToggleBtn.titleLabel?.minimumScaleFactor = 0.85
+        instToggleBtn.setContentHuggingPriority(.required, for: .horizontal)
+        instToggleBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         instToggleBtn.layer.cornerRadius = 15
         instToggleBtn.layer.borderWidth = 0.6
         instToggleBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 14, bottom: 5, right: 14)
@@ -652,7 +676,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             self.artworkView.transform = .identity
             self.ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: isPlayer ? 0.30 : 0.44)
             self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
-            self.statusLabel.isHidden = !isPlayer || (self.svc.statusMessage.isEmpty && !self.svc.isBuffering)
+            self.syncStatus()
             self.topScrim.opacity = isPlayer ? 1.0 : 0.0
             updateLyricDisplayLinkState()
             return
@@ -666,31 +690,31 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         view.bringSubviewToFront(bottomControls)
 
         transitionBlurVeil.alpha = 0.0
-        UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseIn], animations: {
-            self.transitionBlurVeil.alpha = 0.38
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseIn, .beginFromCurrentState, .allowUserInteraction], animations: {
+            self.transitionBlurVeil.alpha = 0.28
         }, completion: { _ in
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut], animations: {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction], animations: {
                 self.transitionBlurVeil.alpha = 0.0
             }, completion: nil)
         })
 
         self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
-        self.statusLabel.isHidden = !isPlayer || (self.svc.statusMessage.isEmpty && !self.svc.isBuffering)
+        self.syncStatus()
 
         if isPlayer {
             self.playerMetaBlock.isHidden = false
             self.playerMetaBlock.alpha = 0.0
             self.artworkView.isHidden = false
             self.artworkView.alpha = 0.0
-            self.artworkView.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+            self.artworkView.transform = CGAffineTransform(scaleX: 1.03, y: 1.03)
             self.topScrim.opacity = 1.0
-            UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction], animations: {
                 self.artworkView.alpha = 1.0
                 self.artworkView.transform = .identity
                 self.playerMetaBlock.alpha = 1.0
                 self.miniHeader.alpha = 0.0
                 self.panelHost.alpha = 0.0
-                self.panelHost.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+                self.panelHost.transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
                 self.ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.30)
             }, completion: { _ in
                 if self.mode == 0 {
@@ -705,14 +729,14 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             self.miniThumb.isHidden = false
             self.miniHeader.isHidden = false
             self.miniHeader.alpha = 0.0
-            self.miniHeader.transform = CGAffineTransform(translationX: 0, y: 8)
+            self.miniHeader.transform = CGAffineTransform(translationX: 0, y: 6)
             self.panelHost.isHidden = false
             self.panelHost.alpha = 0.0
-            self.panelHost.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+            self.panelHost.transform = CGAffineTransform(scaleX: 0.975, y: 0.975)
             self.topScrim.opacity = 0.0
-            UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction], animations: {
                 self.artworkView.alpha = 0.0
-                self.artworkView.transform = CGAffineTransform(scaleX: 1.05, y: 1.05)
+                self.artworkView.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
                 self.playerMetaBlock.alpha = 0.0
                 self.miniHeader.alpha = 1.0
                 self.miniHeader.transform = .identity
@@ -860,10 +884,17 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     }
 
     @objc private func syncArtwork() {
+        let vid = svc.currentSong?.video_id
+        let art = svc.currentArtwork
+        if vid == lastRenderedArtworkId && art === lastRenderedArtwork {
+            return
+        }
+        lastRenderedArtworkId = vid
+        lastRenderedArtwork = art
         UIView.transition(with: artworkView, duration: 0.35, options: .transitionCrossDissolve, animations: {
-            self.artworkView.image = self.svc.currentArtwork
+            self.artworkView.image = art
         }, completion: nil)
-        miniThumb.image = svc.currentArtwork
+        miniThumb.image = art
         updateAmbientGradient()
     }
 
@@ -940,15 +971,26 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     @objc private func onDismiss() { dismiss(animated: true) }
     @objc private func onToggleFav() {
         guard let vid = svc.currentSong?.video_id else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         svc.toggleFavorite(vid)
+        if svc.isFavorite(vid) {
+            favBtn.zmPopBounce(scale: 1.24)
+            miniFavBtn.zmPopBounce(scale: 1.24)
+        }
     }
-    @objc private func onPlayPause() { svc.togglePlayPause() }
+    @objc private func onPlayPause() {
+        playBtn.zmPopBounce(scale: 1.12)
+        svc.togglePlayPause()
+    }
     @objc private func onPrev() { svc.playPrevious() }
     @objc private func onNext() { svc.playNext() }
     @objc private func onToggleInstrumental() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         svc.instrumentalMode.toggle()
-        syncBottomIcons()
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.syncBottomIcons()
+        }, completion: nil)
+        instToggleBtn.zmPopBounce(scale: 1.08)
     }
 
     @objc private func onOpenArtist() {
@@ -1054,7 +1096,12 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         present(sheet, animated: true)
     }
 
-    @objc private func onSeekDown() { isDraggingSlider = true }
+    @objc private func onSeekDown() {
+        isDraggingSlider = true
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.seekSlider.transform = CGAffineTransform(scaleX: 1.0, y: 1.35)
+        }, completion: nil)
+    }
     @objc private func onSeekChanged() {
         let cur = Double(seekSlider.value)
         curTimeLabel.text = MusicPlayerService.formatTime(cur)
@@ -1064,6 +1111,9 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     }
     @objc private func onSeekUp() {
         isDraggingSlider = false
+        UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+            self.seekSlider.transform = .identity
+        }, completion: nil)
         svc.seek(to: Double(seekSlider.value))
     }
 }

@@ -11,6 +11,7 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
     private let autoplayPill = UIButton(type: .system)
     private let crossfadePill = UIButton(type: .system)
     private let tableView = UITableView(frame: .zero, style: .plain)
+    private let emptyLabel = UILabel()
     private var autoplayPreview: [SongSummary] = []
 
     deinit {
@@ -42,6 +43,14 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
 
+        emptyLabel.text = "Hàng chờ đang trống\nBật ∞ Tự động phát hoặc vuốt bài hát để thêm"
+        emptyLabel.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+        emptyLabel.textAlignment = .center
+        emptyLabel.numberOfLines = 0
+        emptyLabel.isHidden = true
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(emptyLabel)
+
         NSLayoutConstraint.activate([
             pillRow.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
             pillRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
@@ -51,7 +60,11 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
             tableView.topAnchor.constraint(equalTo: pillRow.bottomAnchor, constant: 10),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            emptyLabel.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
+            emptyLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            emptyLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32)
         ])
 
         let nc = NotificationCenter.default
@@ -98,9 +111,18 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
 
         apply(shufflePill, on: svc.shuffleEnabled)
         apply(repeatPill, on: svc.repeatMode != .off)
+        if svc.repeatMode == .one {
+            repeatPill.setTitle(" 1", for: .normal)
+            repeatPill.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+            repeatPill.setTitleColor(.white, for: .normal)
+        } else {
+            repeatPill.setTitle(nil, for: .normal)
+        }
         apply(autoplayPill, on: svc.autoplayEnabled)
         apply(crossfadePill, on: svc.shouldUseCrossfadeNow)
         crossfadePill.alpha = svc.isCrossfadeSuppressedForAlbum ? 0.45 : 1.0
+        emptyLabel.textColor = p.subText
+        emptyLabel.isHidden = !(svc.queue.isEmpty && !svc.autoplayEnabled)
     }
 
     @objc private func onPlaybackState() {
@@ -128,25 +150,36 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     @objc private func onToggleShuffle() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         svc.shuffleEnabled.toggle()
-        syncPills()
+        animatePillSync(shufflePill)
     }
 
     @objc private func onCycleRepeat() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let nextRaw = (svc.repeatMode.rawValue + 1) % 3
         svc.repeatMode = RepeatMode(rawValue: nextRaw) ?? .all
-        syncPills()
+        animatePillSync(repeatPill)
     }
 
     @objc private func onToggleAutoplay() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         svc.autoplayEnabled.toggle()
-        syncPills()
+        animatePillSync(autoplayPill)
         tableView.reloadData()
     }
 
     @objc private func onToggleCrossfade() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         svc.crossfadeSeconds = svc.crossfadeSeconds > 0 ? 0 : 3
-        syncPills()
+        animatePillSync(crossfadePill)
+    }
+
+    private func animatePillSync(_ btn: UIButton) {
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.syncPills()
+        }, completion: nil)
+        btn.zmPopBounce(scale: 1.08)
     }
 
     @objc private func onClearQueue() {
@@ -222,7 +255,14 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
         guard let cell = tableView.dequeueReusableCell(withIdentifier: ArtworkSongCell.reuseId, for: indexPath) as? ArtworkSongCell else {
             return UITableViewCell()
         }
-        let s = indexPath.section == 0 ? svc.queue[indexPath.row] : autoplayPreview[indexPath.row]
+        let s: SongSummary
+        if indexPath.section == 0 {
+            guard indexPath.row < svc.queue.count else { return cell }
+            s = svc.queue[indexPath.row]
+        } else {
+            guard indexPath.row < autoplayPreview.count else { return cell }
+            s = autoplayPreview[indexPath.row]
+        }
         cell.configure(
             song: s,
             palette: activePalette,
@@ -242,7 +282,7 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
                 guard let self = self else { return }
                 let sheet = UIAlertController(title: s.displayTitle, message: nil, preferredStyle: .actionSheet)
                 sheet.addAction(UIAlertAction(title: "Bỏ khỏi hàng chờ", style: .destructive) { _ in
-                    self.svc.removeFromQueue(at: indexPath.row)
+                    self.svc.removeFromQueue(videoId: s.video_id)
                 })
                 sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
                 self.present(sheet, animated: true)
@@ -254,10 +294,20 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 {
+            guard indexPath.row < svc.queue.count else { return }
             svc.playQueueItem(at: indexPath.row)
         } else {
+            guard indexPath.row < autoplayPreview.count else { return }
             svc.loadAndPlay(videoId: autoplayPreview[indexPath.row].video_id)
         }
+    }
+
+    func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+        return .none
+    }
+
+    func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
+        return false
     }
 
     func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
@@ -278,7 +328,14 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let s = indexPath.section == 0 ? svc.queue[indexPath.row] : autoplayPreview[indexPath.row]
+        let s: SongSummary
+        if indexPath.section == 0 {
+            guard indexPath.row < svc.queue.count else { return nil }
+            s = svc.queue[indexPath.row]
+        } else {
+            guard indexPath.row < autoplayPreview.count else { return nil }
+            s = autoplayPreview[indexPath.row]
+        }
         let title = indexPath.section == 0 ? "Phát tiếp" : "Thêm chờ"
         let act = UIContextualAction(style: .normal, title: title) { [weak self] _, _, done in
             self?.svc.addToQueue(s, playNext: indexPath.section == 0)
@@ -293,14 +350,21 @@ final class QueueViewController: UIViewController, UITableViewDataSource, UITabl
 
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         let isQueue = (indexPath.section == 0)
+        let targetVideoId: String
+        if isQueue {
+            guard indexPath.row < svc.queue.count else { return nil }
+            targetVideoId = svc.queue[indexPath.row].video_id
+        } else {
+            guard indexPath.row < autoplayPreview.count else { return nil }
+            targetVideoId = autoplayPreview[indexPath.row].video_id
+        }
         let title = isQueue ? "Xóa" : "Ẩn"
         let act = UIContextualAction(style: .destructive, title: title) { [weak self] _, _, done in
             guard let self = self else { done(false); return }
             if isQueue {
-                self.svc.removeFromQueue(at: indexPath.row)
+                self.svc.removeFromQueue(videoId: targetVideoId)
             } else {
-                let s = self.autoplayPreview[indexPath.row]
-                self.svc.toggleDislike(s.video_id)
+                self.svc.toggleDislike(targetVideoId)
                 self.reloadAll()
             }
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()

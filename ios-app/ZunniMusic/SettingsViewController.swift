@@ -196,7 +196,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         case 2:
             if indexPath.row == 0 {
                 cell.textLabel?.text = "Đã lưu trên máy"
-                cell.detailTextLabel?.text = "\(cacheStats.files) bài · \(CacheManager.formatBytes(cacheStats.bytes))"
+                cell.detailTextLabel?.text = "\(cacheStats.files) file · \(CacheManager.formatBytes(cacheStats.bytes))"
                 cell.selectionStyle = .none
             } else if indexPath.row == 1 {
                 cell.textLabel?.text = "Giới hạn bộ nhớ đệm"
@@ -219,7 +219,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.5.4"
+                cell.detailTextLabel?.text = "v0.5.4.1"
                 cell.selectionStyle = .none
             }
         }

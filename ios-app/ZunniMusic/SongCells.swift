@@ -109,9 +109,26 @@ final class ArtworkSongCell: UITableViewCell {
         super.prepareForReuse()
         boundVideoId = nil
         artView.image = nil
+        contentView.transform = .identity
+        contentView.alpha = 1.0
         moreBtn.isHidden = false
         moreBtn.setImage(TabIcons.more(), for: .normal)
         onTapMore = nil
+    }
+
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        let targetScale: CGFloat = highlighted ? 0.985 : 1.0
+        let targetAlpha: CGFloat = highlighted ? 0.78 : 1.0
+        let block = {
+            self.contentView.transform = highlighted ? CGAffineTransform(scaleX: targetScale, y: targetScale) : .identity
+            self.contentView.alpha = targetAlpha
+        }
+        if animated {
+            UIView.animate(withDuration: highlighted ? 0.08 : 0.24, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: block, completion: nil)
+        } else {
+            block()
+        }
     }
 
     func configure(
@@ -208,6 +225,17 @@ final class ArtworkGridCell: UICollectionViewCell {
         super.prepareForReuse()
         boundVideoId = nil
         imgView.image = nil
+        contentView.transform = .identity
+        contentView.alpha = 1.0
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: isHighlighted ? 0.09 : 0.30, delay: 0, usingSpringWithDamping: isHighlighted ? 1.0 : 0.68, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+                self.contentView.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.955, y: 0.955) : .identity
+                self.contentView.alpha = self.isHighlighted ? 0.88 : 1.0
+            }, completion: nil)
+        }
     }
 
     func configure(title: String, subtitle: String, videoId: String?, palette: ThemePalette, placeholderIcon: UIImage? = nil) {
@@ -244,6 +272,10 @@ final class AlbumGridViewController: UIViewController, UICollectionViewDataSourc
     private var albums: [(name: String, artist: String, representativeId: String, songs: [SongSummary])] = []
     private let collectionView: UICollectionView
     private let savedOnly: Bool
+    private let emptyBox = UIStackView()
+    private let emptyTitleLbl = UILabel()
+    private let emptySubLbl = UILabel()
+    private let browseAllBtn = UIButton(type: .system)
 
     var onOpenNowPlaying: (() -> Void)?
 
@@ -268,22 +300,73 @@ final class AlbumGridViewController: UIViewController, UICollectionViewDataSourc
         super.viewDidLoad()
         title = savedOnly ? "Album đã lưu" : "Album"
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Sắp xếp", style: .plain, target: self, action: #selector(onTapSortAlbums))
-        albums = savedOnly ? svc.savedAlbumsList() : svc.allAlbums()
-        applyAlbumSort()
 
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(ArtworkGridCell.self, forCellWithReuseIdentifier: ArtworkGridCell.reuseId)
         view.addSubview(collectionView)
+
+        emptyBox.axis = .vertical
+        emptyBox.alignment = .center
+        emptyBox.spacing = 10
+        emptyBox.isHidden = true
+        emptyBox.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyTitleLbl.text = "Chưa có Album đã lưu"
+        emptyTitleLbl.font = UIFont.systemFont(ofSize: 18, weight: .bold)
+        emptyTitleLbl.textAlignment = .center
+
+        emptySubLbl.text = "Mở một Album và bấm \"+ Thêm vào Thư viện\" để lưu vào đây."
+        emptySubLbl.font = UIFont.systemFont(ofSize: 14)
+        emptySubLbl.textAlignment = .center
+        emptySubLbl.numberOfLines = 0
+
+        browseAllBtn.setTitle("Xem tất cả Album trong kho", for: .normal)
+        browseAllBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        browseAllBtn.isHidden = !savedOnly
+        browseAllBtn.addTarget(self, action: #selector(onTapBrowseAllAlbums), for: .touchUpInside)
+
+        emptyBox.addArrangedSubview(emptyTitleLbl)
+        emptyBox.addArrangedSubview(emptySubLbl)
+        emptyBox.addArrangedSubview(browseAllBtn)
+        emptyBox.setCustomSpacing(16, after: emptySubLbl)
+        view.addSubview(emptyBox)
+
         NSLayoutConstraint.activate([
             collectionView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            emptyBox.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -24),
+            emptyBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
+            emptyBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28)
         ])
+        reloadDataSource()
         applyTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onDataChanged), name: .zmPersonalLibraryChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onDataChanged), name: .zmLibraryUpdated, object: nil)
+    }
+
+    @objc private func onDataChanged() {
+        reloadDataSource()
+    }
+
+    private func reloadDataSource() {
+        albums = savedOnly ? svc.savedAlbumsList() : svc.allAlbums()
+        applyAlbumSort()
+        let isEmpty = albums.isEmpty
+        emptyBox.isHidden = !isEmpty
+        collectionView.isHidden = isEmpty
+        collectionView.reloadData()
+    }
+
+    @objc private func onTapBrowseAllAlbums() {
+        let vc = AlbumGridViewController(savedOnly: false)
+        vc.onOpenNowPlaying = onOpenNowPlaying
+        navigationController?.pushViewController(vc, animated: true)
     }
 
     private func applyAlbumSort() {
@@ -332,6 +415,9 @@ final class AlbumGridViewController: UIViewController, UICollectionViewDataSourc
         let p = theme.palette
         view.backgroundColor = p.bg
         collectionView.backgroundColor = p.bg
+        emptyTitleLbl.textColor = p.text
+        emptySubLbl.textColor = p.subText
+        browseAllBtn.setTitleColor(p.accent, for: .normal)
         collectionView.reloadData()
     }
 
@@ -412,6 +498,21 @@ final class ArtistRowCell: UITableViewCell {
         super.prepareForReuse()
         boundVid = nil
         artView.image = nil
+        contentView.transform = .identity
+        contentView.alpha = 1.0
+    }
+
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        let block = {
+            self.contentView.transform = highlighted ? CGAffineTransform(scaleX: 0.985, y: 0.985) : .identity
+            self.contentView.alpha = highlighted ? 0.78 : 1.0
+        }
+        if animated {
+            UIView.animate(withDuration: highlighted ? 0.08 : 0.24, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: block, completion: nil)
+        } else {
+            block()
+        }
     }
 
     func configure(name: String, count: Int, repId: String, palette: ThemePalette) {
@@ -449,6 +550,10 @@ final class ArtistListViewController: UIViewController, UITableViewDataSource, U
     private var sectionKeys: [String] = []
     private var grouped: [String: [(name: String, representativeId: String, songs: [SongSummary])]] = [:]
     private let savedOnly: Bool
+    private let emptyBox = UIStackView()
+    private let emptyTitleLbl = UILabel()
+    private let emptySubLbl = UILabel()
+    private let browseAllBtn = UIButton(type: .system)
     var onOpenNowPlaying: (() -> Void)?
 
     init(savedOnly: Bool = false) {
@@ -461,6 +566,65 @@ final class ArtistListViewController: UIViewController, UITableViewDataSource, U
     override func viewDidLoad() {
         super.viewDidLoad()
         title = savedOnly ? "Nghệ sĩ đã lưu" : "Nghệ sĩ"
+
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.rowHeight = 56
+        tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 86, right: 0)
+        tableView.register(ArtistRowCell.self, forCellReuseIdentifier: ArtistRowCell.reuseId)
+        tableView.tableFooterView = UIView()
+        view.addSubview(tableView)
+
+        emptyBox.axis = .vertical
+        emptyBox.alignment = .center
+        emptyBox.spacing = 10
+        emptyBox.isHidden = true
+        emptyBox.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyTitleLbl.text = "Chưa có Nghệ sĩ đã lưu"
+        emptyTitleLbl.font = UIFont.systemFont(ofSize: 18, weight: .bold)
+        emptyTitleLbl.textAlignment = .center
+
+        emptySubLbl.text = "Mở trang Nghệ sĩ và bấm \"+ Thư viện\" để theo dõi tại đây."
+        emptySubLbl.font = UIFont.systemFont(ofSize: 14)
+        emptySubLbl.textAlignment = .center
+        emptySubLbl.numberOfLines = 0
+
+        browseAllBtn.setTitle("Xem tất cả Nghệ sĩ trong kho", for: .normal)
+        browseAllBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        browseAllBtn.isHidden = !savedOnly
+        browseAllBtn.addTarget(self, action: #selector(onTapBrowseAllArtists), for: .touchUpInside)
+
+        emptyBox.addArrangedSubview(emptyTitleLbl)
+        emptyBox.addArrangedSubview(emptySubLbl)
+        emptyBox.addArrangedSubview(browseAllBtn)
+        emptyBox.setCustomSpacing(16, after: emptySubLbl)
+        view.addSubview(emptyBox)
+
+        NSLayoutConstraint.activate([
+            tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            emptyBox.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -24),
+            emptyBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
+            emptyBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28)
+        ])
+        reloadDataSource()
+        applyTheme()
+        NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onDataChanged), name: .zmPersonalLibraryChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onDataChanged), name: .zmLibraryUpdated, object: nil)
+    }
+
+    @objc private func onDataChanged() {
+        reloadDataSource()
+    }
+
+    private func reloadDataSource() {
+        grouped = [:]
         let source = savedOnly ? svc.savedArtistsList() : svc.allArtists()
         let artists = source.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         for a in artists {
@@ -472,23 +636,16 @@ final class ArtistListViewController: UIViewController, UITableViewDataSource, U
             if $1 == "#" { return true }
             return $0 < $1
         }
+        let isEmpty = sectionKeys.isEmpty
+        emptyBox.isHidden = !isEmpty
+        tableView.isHidden = isEmpty
+        tableView.reloadData()
+    }
 
-        tableView.translatesAutoresizingMaskIntoConstraints = false
-        tableView.dataSource = self
-        tableView.delegate = self
-        tableView.rowHeight = 56
-        tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 86, right: 0)
-        tableView.register(ArtistRowCell.self, forCellReuseIdentifier: ArtistRowCell.reuseId)
-        tableView.tableFooterView = UIView()
-        view.addSubview(tableView)
-        NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
-        applyTheme()
-        NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+    @objc private func onTapBrowseAllArtists() {
+        let vc = ArtistListViewController(savedOnly: false)
+        vc.onOpenNowPlaying = onOpenNowPlaying
+        navigationController?.pushViewController(vc, animated: true)
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
@@ -499,6 +656,9 @@ final class ArtistListViewController: UIViewController, UITableViewDataSource, U
         tableView.backgroundColor = p.bg
         tableView.separatorColor = p.border
         tableView.sectionIndexColor = p.accent
+        emptyTitleLbl.textColor = p.text
+        emptySubLbl.textColor = p.subText
+        browseAllBtn.setTitleColor(p.accent, for: .normal)
         tableView.reloadData()
     }
 
@@ -641,6 +801,7 @@ final class PlaylistListViewController: UIViewController, UITableViewDataSource,
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: .zmPlaylistsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(reload), name: .zmLibraryUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: .zmThemeChanged, object: nil)
         reload()
     }
@@ -868,8 +1029,32 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         tableView.addGestureRecognizer(lp)
         applyTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(onChanged), name: .zmSongChanged, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(onChanged), name: .zmCacheUpdated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onCacheUpdated), name: .zmCacheUpdated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onLibraryUpdated), name: .zmLibraryUpdated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onPersonalLibraryChanged), name: .zmPersonalLibraryChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
+    }
+
+    @objc private func onCacheUpdated() {
+        if kind == .songs && pageTitle == "Đã tải" {
+            songs = svc.cachedSongs()
+            rebuildSections()
+        }
+        tableView.reloadData()
+    }
+
+    @objc private func onLibraryUpdated() {
+        if kind == .playlist && playlistId == nil && (pageTitle == "Yêu thích" || pageTitle == "Nhạc đã thích") {
+            songs = svc.favoriteSongs()
+            tableView.tableHeaderView = buildHeader()
+        }
+        tableView.reloadData()
+    }
+
+    @objc private func onPersonalLibraryChanged() {
+        if kind == .album || kind == .artist {
+            syncSaveLibButton(palette: theme.palette)
+        }
     }
 
     @objc private func onTapSort() {
@@ -894,7 +1079,8 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     }
 
     @objc private func onDownloadAll() {
-        let missing = songs.filter { !cache.isCached(videoId: $0.video_id) }
+        let targetSongs = (kind == .artist && !artistAllSongs.isEmpty) ? artistAllSongs : songs
+        let missing = targetSongs.filter { !cache.isCached(videoId: $0.video_id) }
         guard !missing.isEmpty else {
             let a = UIAlertController(title: "Đã tải xong", message: "Tất cả bài hát trong danh sách này đều đã lưu trên máy.", preferredStyle: .alert)
             a.addAction(UIAlertAction(title: "OK", style: .default))
@@ -938,8 +1124,8 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     @objc private func onLongPressRow(_ gr: UILongPressGestureRecognizer) {
         guard gr.state == .began else { return }
         let pt = gr.location(in: tableView)
-        guard let ip = tableView.indexPathForRow(at: pt) else { return }
-        let s = song(at: ip)
+        guard let ip = tableView.indexPathForRow(at: pt),
+              let s = song(at: ip) else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         presentSongActionSheet(from: self, song: s)
     }
@@ -1016,8 +1202,9 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
             if let g = topGenre { metaParts.append(g) }
             if maxYr > 0 { metaParts.append("\(maxYr)") }
         }
-        metaParts.append("\(songs.count) bài")
-        metaParts.append(MusicPlayerService.formatTotalDuration(songs))
+        let statSongs = (kind == .artist && !artistAllSongs.isEmpty) ? artistAllSongs : songs
+        metaParts.append("\(statSongs.count) bài")
+        metaParts.append(MusicPlayerService.formatTotalDuration(statSongs))
         countMetaLbl.text = metaParts.joined(separator: " · ")
         countMetaLbl.textColor = p.subText
         countMetaLbl.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
@@ -1054,6 +1241,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
             }
         }
 
+        saveLibBtn.enableSpringTap()
         let topRow = UIStackView(arrangedSubviews: [artWrap, metaStack])
         topRow.axis = .horizontal
         topRow.alignment = .center
@@ -1141,7 +1329,10 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
             svc.toggleSaveArtist(pageTitle)
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        syncSaveLibButton(palette: theme.palette)
+        UIView.animate(withDuration: 0.20, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            self.syncSaveLibButton(palette: self.theme.palette)
+        }, completion: nil)
+        saveLibBtn.zmPopBounce(scale: 1.12)
     }
 
     @objc private func onToggleExpandArtistSongs() {
@@ -1469,7 +1660,8 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
             onOpenNowPlaying?()
             return
         }
-        startSongs(songs)
+        let targetSongs = (kind == .artist && !artistAllSongs.isEmpty) ? artistAllSongs : songs
+        startSongs(targetSongs)
     }
 
     @objc private func onShufflePlay() {
@@ -1478,7 +1670,8 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
             onOpenNowPlaying?()
             return
         }
-        startSongs(songs.shuffled())
+        let targetSongs = (kind == .artist && !artistAllSongs.isEmpty) ? artistAllSongs : songs
+        startSongs(targetSongs.shuffled())
     }
 
     private func startSongs(_ list: [SongSummary]) {
@@ -1491,13 +1684,20 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         onOpenNowPlaying?()
     }
 
-    private func song(at indexPath: IndexPath) -> SongSummary {
+    private func song(at indexPath: IndexPath) -> SongSummary? {
         if useAZSections {
-            return groupedSongs[sectionKeys[indexPath.section]]![indexPath.row]
+            guard indexPath.section < sectionKeys.count,
+                  let rows = groupedSongs[sectionKeys[indexPath.section]],
+                  indexPath.row < rows.count else { return nil }
+            return rows[indexPath.row]
         }
         if useDiscSections {
-            return discGroups[discKeys[indexPath.section]]![indexPath.row]
+            guard indexPath.section < discKeys.count,
+                  let rows = discGroups[discKeys[indexPath.section]],
+                  indexPath.row < rows.count else { return nil }
+            return rows[indexPath.row]
         }
+        guard indexPath.row < songs.count else { return nil }
         return songs[indexPath.row]
     }
 
@@ -1535,10 +1735,10 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        guard let cell = tableView.dequeueReusableCell(withIdentifier: ArtworkSongCell.reuseId, for: indexPath) as? ArtworkSongCell else {
+        guard let cell = tableView.dequeueReusableCell(withIdentifier: ArtworkSongCell.reuseId, for: indexPath) as? ArtworkSongCell,
+              let s = song(at: indexPath) else {
             return UITableViewCell()
         }
-        let s = song(at: indexPath)
         let isCur = (svc.currentSong?.video_id == s.video_id)
         cell.configure(
             song: s,
@@ -1557,7 +1757,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let s = song(at: indexPath)
+        guard let s = song(at: indexPath) else { return }
         if kind == .album, let idx = songs.firstIndex(where: { $0.video_id == s.video_id }) {
             svc.playAlbumTracks(songs, startAt: idx, albumName: pageTitle, shuffled: false)
         } else {
@@ -1567,7 +1767,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     }
 
     func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let s = song(at: indexPath)
+        guard let s = song(at: indexPath) else { return nil }
         let addAct = UIContextualAction(style: .normal, title: "Thêm chờ") { [weak self] _, _, done in
             self?.svc.addToQueue(s, playNext: false)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1580,7 +1780,7 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
     }
 
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let s = song(at: indexPath)
+        guard let s = song(at: indexPath) else { return nil }
         let title: String
         if playlistId != nil {
             title = "Xóa"
@@ -1666,10 +1866,16 @@ final class CategoryHubViewController: UIViewController, UITableViewDataSource, 
         lp.minimumPressDuration = 0.42
         tableView.addGestureRecognizer(lp)
         applyTheme()
+        NotificationCenter.default.addObserver(self, selector: #selector(onHubChanged), name: .zmSongChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onHubChanged), name: .zmCacheUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func onHubChanged() {
+        tableView.reloadData()
+    }
 
     @objc private func applyTheme() {
         let p = theme.palette
@@ -1922,7 +2128,42 @@ final class CategoryHubViewController: UIViewController, UITableViewDataSource, 
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.row < songs.count else { return }
         svc.loadAndPlay(videoId: songs[indexPath.row].video_id)
         onOpenNowPlaying?()
+    }
+
+    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard indexPath.row < songs.count else { return nil }
+        let s = songs[indexPath.row]
+        let act = UIContextualAction(style: .normal, title: "Thêm chờ") { [weak self] _, _, done in
+            self?.svc.addToQueue(s, playNext: false)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            done(true)
+        }
+        act.backgroundColor = theme.palette.accent
+        let cfg = UISwipeActionsConfiguration(actions: [act])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
+    }
+
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard indexPath.row < songs.count else { return nil }
+        let s = songs[indexPath.row]
+        let isCached = cache.isCached(videoId: s.video_id)
+        let act = UIContextualAction(style: .destructive, title: isCached ? "Xóa tải" : "Ẩn") { [weak self] _, _, done in
+            guard let self = self else { done(false); return }
+            if isCached {
+                self.cache.removeCached(videoId: s.video_id)
+                tableView.reloadRows(at: [indexPath], with: .fade)
+            } else {
+                self.svc.toggleDislike(s.video_id)
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            done(true)
+        }
+        let cfg = UISwipeActionsConfiguration(actions: [act])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
     }
 }

@@ -61,6 +61,8 @@ final class HomeViewController: UIViewController {
         nc.addObserver(self, selector: #selector(onCatalogUpdated), name: .zmLibraryUpdated, object: nil)
         nc.addObserver(self, selector: #selector(onTrendingUpdated), name: .zmTrendingUpdated, object: nil)
         nc.addObserver(self, selector: #selector(onSongChanged), name: .zmSongChanged, object: nil)
+        nc.addObserver(self, selector: #selector(onStationChanged), name: .zmStationChanged, object: nil)
+        nc.addObserver(self, selector: #selector(onCacheUpdated), name: .zmCacheUpdated, object: nil)
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
 
         applyTheme()
@@ -206,8 +208,9 @@ final class HomeViewController: UIViewController {
         }
 
         // Apple Music editorial sections with red uppercase micro-labels (like Radio screenshot)
-        buildEditorialSection(container: mixSection, kicker: "DÀNH RIÊNG CHO BẠN", title: "Mix cho bạn", subtitleLabel: nil, scroll: mixScroll, stack: mixStack)
+        buildEditorialSection(container: mixSection, kicker: "DÀNH RIÊNG CHO BẠN", title: "Mix cho bạn", subtitleLabel: nil, scroll: mixScroll, stack: mixStack, height: 162)
         buildEditorialSection(container: chartsSection, kicker: "BẢNG XẾP HẠNG", title: "Thịnh hành hôm nay", subtitleLabel: chartsSubLbl, scroll: chartsScroll, stack: chartsStack)
+        chartsSection.isHidden = true
         buildEditorialSection(container: recentSection, kicker: "NGHE GẦN ĐÂY", title: "Tiếp tục nghe", subtitleLabel: nil, scroll: recentScroll, stack: recentStack)
         buildEditorialSection(container: recSection, kicker: "DÀNH CHO BẠN", title: "Gợi ý theo xu hướng", subtitleLabel: recReasonLbl, scroll: recScroll, stack: recStack)
         buildEditorialSection(container: albumSection, kicker: "ALBUM NỔI BẬT", title: "Mới cập nhật", subtitleLabel: nil, scroll: albumScroll, stack: albumStack)
@@ -229,7 +232,7 @@ final class HomeViewController: UIViewController {
         return wrap
     }
 
-    private func buildEditorialSection(container: UIStackView, kicker: String, title: String, subtitleLabel: UILabel?, scroll: UIScrollView, stack: UIStackView) {
+    private func buildEditorialSection(container: UIStackView, kicker: String, title: String, subtitleLabel: UILabel?, scroll: UIScrollView, stack: UIStackView, height: CGFloat = 176) {
         container.axis = .vertical
         container.spacing = 6
         container.addArrangedSubview(makeDivider())
@@ -262,6 +265,7 @@ final class HomeViewController: UIViewController {
         container.setCustomSpacing(10, after: headerBox)
 
         scroll.showsHorizontalScrollIndicator = false
+        scroll.alwaysBounceHorizontal = true
         scroll.contentInset = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
@@ -270,7 +274,7 @@ final class HomeViewController: UIViewController {
         scroll.addSubview(stack)
         container.addArrangedSubview(scroll)
         NSLayoutConstraint.activate([
-            scroll.heightAnchor.constraint(equalToConstant: 176),
+            scroll.heightAnchor.constraint(equalToConstant: height),
             stack.topAnchor.constraint(equalTo: scroll.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
@@ -296,6 +300,17 @@ final class HomeViewController: UIViewController {
     @objc private func onSongChanged() {
         refreshRecent()
         recReasonLbl.text = svc.recommendationReasonText()
+    }
+    @objc private func onStationChanged() {
+        styleMoodCards()
+    }
+    @objc private func onCacheUpdated() {
+        refreshRecent()
+        let chartSongs = svc.trendingChartSongs(limit: 16)
+        populateSongCarousel(stack: chartsStack, songs: chartSongs, section: chartsSection)
+        if !recSongsCache.isEmpty {
+            populateSongCarousel(stack: recStack, songs: recSongsCache, section: recSection)
+        }
     }
     @objc private func onTapSettings() { onOpenSettings?() }
 
@@ -332,14 +347,16 @@ final class HomeViewController: UIViewController {
 
     private func styleMoodCards() {
         let p = theme.palette
-        for (mood, card) in moodCards {
-            let active = (mood == svc.currentMood)
-            card.backgroundColor = active ? p.accent : p.surface
-            card.layer.borderColor = (active ? p.accent : p.border).cgColor
-            (card.viewWithTag(101) as? UIImageView)?.tintColor = active ? .white : p.text
-            (card.viewWithTag(102) as? UILabel)?.textColor = active ? .white : p.text
-            (card.viewWithTag(103) as? UILabel)?.textColor = active ? UIColor(white: 1.0, alpha: 0.85) : p.subText
-        }
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: {
+            for (mood, card) in self.moodCards {
+                let active = (mood == self.svc.currentMood)
+                card.backgroundColor = active ? p.accent : p.surface
+                card.layer.borderColor = (active ? p.accent : p.border).cgColor
+                (card.viewWithTag(101) as? UIImageView)?.tintColor = active ? .white : p.text
+                (card.viewWithTag(102) as? UILabel)?.textColor = active ? .white : p.text
+                (card.viewWithTag(103) as? UILabel)?.textColor = active ? UIColor(white: 1.0, alpha: 0.85) : p.subText
+            }
+        }, completion: nil)
     }
 
     private var recSongsCache: [SongSummary] = []
@@ -392,6 +409,8 @@ final class HomeViewController: UIViewController {
             card.heightAnchor.constraint(equalToConstant: 162).isActive = true
             card.backgroundColor = item.color
             card.layer.cornerRadius = 10
+            card.layer.borderWidth = 0.5
+            card.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
             card.clipsToBounds = true
             card.tag = idx
             card.addTarget(self, action: #selector(onTapDailyMix(_:)), for: .touchUpInside)
@@ -452,6 +471,7 @@ final class HomeViewController: UIViewController {
         } else {
             svc.startCategoryStation(langCode: mix.langCode, label: mix.title)
         }
+        styleMoodCards()
         onOpenNowPlaying?()
     }
 

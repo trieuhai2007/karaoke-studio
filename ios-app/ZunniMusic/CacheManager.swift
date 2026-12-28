@@ -112,9 +112,9 @@ final class CacheManager {
 
     func cachedVideoIdsCount() -> Int {
         keysLock.lock()
-        let n = cachedKeys.count
+        let uniqueCount = Set(cachedKeys.map { $0.hasSuffix("__inst") ? String($0.dropLast(6)) : $0 }).count
         keysLock.unlock()
-        return n
+        return uniqueCount
     }
 
     func cacheInBackground(videoId: String, remoteURL: URL) {
@@ -267,6 +267,12 @@ final class CacheManager {
                     try? fm.removeItem(at: u)
                 }
             }
+            keysLock.lock()
+            cachedKeys.removeAll()
+            keysLock.unlock()
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .zmCacheUpdated, object: nil)
+            }
             return
         }
         let limitBytes = Int64(maxCacheMB) * 1024 * 1024
@@ -287,6 +293,7 @@ final class CacheManager {
         }
         if total <= limitBytes { return }
 
+        var didEvict = false
         entries.sort { $0.mtime < $1.mtime }
         for e in entries {
             if total <= limitBytes { break }
@@ -296,6 +303,12 @@ final class CacheManager {
             cachedKeys.remove(safeKey)
             keysLock.unlock()
             total -= e.size
+            didEvict = true
+        }
+        if didEvict {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .zmCacheUpdated, object: nil)
+            }
         }
     }
 
