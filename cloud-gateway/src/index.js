@@ -315,7 +315,8 @@ export default {
         try {
           const adapter = createAdapter(env);
           indexData = await adapter.getLibraryIndex();
-          if (edgeCache) {
+          const isFallback = indexData?.source === "hf_tree_fallback";
+          if (edgeCache && !isFallback && Array.isArray(indexData?.songs) && indexData.songs.length > 0) {
             const toStore = jsonResponse(indexData, 200, {
               "Cache-Control": `public, max-age=${ttl}, s-maxage=${ttl}`,
             });
@@ -329,6 +330,11 @@ export default {
           return jsonResponse({ error: `Library unavailable: ${err.message}` }, 502, cors);
         }
       }
+
+      const isLibraryFallback = indexData?.source === "hf_tree_fallback";
+      const libCacheHeader = isLibraryFallback
+        ? "no-store"
+        : `public, max-age=${Math.min(ttl, 120)}`;
 
       const q = normSearch(url.searchParams.get("q") || "");
       const category = String(url.searchParams.get("category") || "").trim().toLowerCase();
@@ -360,7 +366,7 @@ export default {
             total_size_mb: Number(indexData.total_size_mb || 0),
           },
           200,
-          { "Cache-Control": `public, max-age=${Math.min(ttl, 120)}`, ...cors }
+          { "Cache-Control": libCacheHeader, ...cors }
         );
       }
 
@@ -370,7 +376,7 @@ export default {
           total_size_mb: Number(indexData.total_size_mb || 0),
         },
         200,
-        { "Cache-Control": `public, max-age=${Math.min(ttl, 120)}`, ...cors }
+        { "Cache-Control": libCacheHeader, ...cors }
       );
     }
 
@@ -392,7 +398,8 @@ export default {
         try {
           const adapter = createAdapter(env);
           indexData = await adapter.getLibraryIndex();
-          if (edgeCache) {
+          const isFallback = indexData?.source === "hf_tree_fallback";
+          if (edgeCache && !isFallback && Array.isArray(indexData?.songs) && indexData.songs.length > 0) {
             const toStore = jsonResponse(indexData, 200, {
               "Cache-Control": `public, max-age=${ttl}, s-maxage=${ttl}`,
             });
@@ -491,6 +498,55 @@ export default {
         "Cache-Control": "public, max-age=180",
         ...cors,
       });
+    }
+
+    // 1c-2) GET /api/featured-playlists — Server-driven editorial playlists backed by HF featured_playlists.json
+    if (path === "/api/featured-playlists" && request.method === "GET") {
+      const ttl = Math.max(30, Number(env.LIBRARY_CACHE_TTL_SEC || 300));
+      const forceRefresh = url.searchParams.get("refresh") === "1";
+      const cacheKey = new Request(`${url.origin}/__cache/featured_playlists_v1`, { method: "GET" });
+      if (!forceRefresh && edgeCache) {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) {
+          const data = await hit.json();
+          return jsonResponse(data, 200, { "Cache-Control": `public, max-age=${Math.min(ttl, 120)}`, ...cors });
+        }
+      }
+      const emptyPayload = {
+        version: 1,
+        updated_at: 0,
+        section_kicker: "PLAYLIST NỔI BẬT",
+        section_title: "Tuyển chọn theo mùa",
+        playlists: [],
+      };
+      const repo = String(env.HF_DATASET_REPO || "").trim();
+      const rev = String(env.HF_REVISION || "main").trim() || "main";
+      const hfToken = String(env.HF_TOKEN || "").trim();
+      if (!repo || !hfToken) {
+        return jsonResponse(emptyPayload, 200, { "Cache-Control": "no-store", ...cors });
+      }
+      try {
+        const resp = await fetch(`https://huggingface.co/datasets/${repo}/resolve/${rev}/featured_playlists.json`, {
+          headers: { Authorization: `Bearer ${hfToken}` },
+        });
+        if (!resp.ok) {
+          return jsonResponse(emptyPayload, 200, { "Cache-Control": "no-store", ...cors });
+        }
+        const parsed = await resp.json();
+        if (!parsed || !Array.isArray(parsed.playlists)) {
+          return jsonResponse(emptyPayload, 200, { "Cache-Control": "no-store", ...cors });
+        }
+        if (edgeCache) {
+          const toStore = jsonResponse(parsed, 200, {
+            "Cache-Control": `public, max-age=${ttl}, s-maxage=${ttl}`,
+          });
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(edgeCache.put(cacheKey, toStore));
+          else await edgeCache.put(cacheKey, toStore);
+        }
+        return jsonResponse(parsed, 200, { "Cache-Control": `public, max-age=${Math.min(ttl, 120)}`, ...cors });
+      } catch (_) {
+        return jsonResponse(emptyPayload, 200, { "Cache-Control": "no-store", ...cors });
+      }
     }
 
     // 1d) Quiet empty responses for non-cloud-storage optional endpoints so console stays clean
