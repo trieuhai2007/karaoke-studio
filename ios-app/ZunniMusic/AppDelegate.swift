@@ -226,6 +226,12 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
         miniBar.translatesAutoresizingMaskIntoConstraints = false
         miniBar.backgroundColor = .clear
         miniBar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onTapMiniBar)))
+        let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(onSwipeMiniNext))
+        swipeLeft.direction = .left
+        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(onSwipeMiniPrev))
+        swipeRight.direction = .right
+        miniBar.addGestureRecognizer(swipeLeft)
+        miniBar.addGestureRecognizer(swipeRight)
         view.addSubview(miniBar)
 
         miniBlur.translatesAutoresizingMaskIntoConstraints = false
@@ -373,6 +379,30 @@ final class MainTabBarController: UITabBarController, UIViewControllerTransition
     @objc private func onTapMiniBar() { presentNowPlaying() }
     @objc private func onTapPlay() { svc.togglePlayPause() }
     @objc private func onTapNext() { svc.playNext() }
+
+    @objc private func onSwipeMiniNext() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        nudgeMiniTitle(dx: -16)
+        svc.playNext()
+    }
+
+    @objc private func onSwipeMiniPrev() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        nudgeMiniTitle(dx: 16)
+        svc.playPrevious()
+    }
+
+    private func nudgeMiniTitle(dx: CGFloat) {
+        UIView.animate(withDuration: 0.10, animations: {
+            self.miniTitle.transform = CGAffineTransform(translationX: dx, y: 0)
+            self.miniTitle.alpha = 0.55
+        }, completion: { _ in
+            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.3, options: [], animations: {
+                self.miniTitle.transform = .identity
+                self.miniTitle.alpha = 1.0
+            }, completion: nil)
+        })
+    }
 
     func applyBackdropProgress(_ p: CGFloat) {
         let clamped = min(1.0, max(0.0, p))

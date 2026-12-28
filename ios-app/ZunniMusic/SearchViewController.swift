@@ -166,7 +166,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         ])
 
         NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(onCatalogUpdated), name: .zmCacheUpdated, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onCacheUpdatedOnly), name: .zmCacheUpdated, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(onCatalogUpdated), name: .zmLibraryUpdated, object: nil)
         applyTheme()
         showBrowseState()
@@ -189,6 +189,12 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !asTabRoot { searchBar.becomeFirstResponder() }
+    }
+
+    @objc private func onCacheUpdatedOnly() {
+        if mode == .results {
+            tableView.reloadData()
+        }
     }
 
     @objc private func onCatalogUpdated() {
@@ -511,6 +517,10 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             let related: [(name: String, artist: String, representativeId: String, songs: [SongSummary])]
             if let alb = albHits.first {
                 related = self.svc.relatedAlbums(forAlbumName: alb.0, artist: alb.1, songs: alb.3, limit: 8)
+            } else if let art = artHits.first {
+                related = self.svc.relatedAlbums(forAlbumName: "", artist: art.0, songs: art.2, limit: 8)
+            } else if let song = sHits.first {
+                related = self.svc.relatedAlbums(forAlbumName: song.displayAlbum, artist: song.displayArtist, songs: [song], limit: 8)
             } else {
                 related = []
             }

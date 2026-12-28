@@ -30,6 +30,8 @@ extension Notification.Name {
     static let zmPlaylistsChanged = Notification.Name("zmPlaylistsChanged")
     static let zmBufferingChanged = Notification.Name("zmBufferingChanged")
     static let zmStationChanged = Notification.Name("zmStationChanged")
+    static let zmPersonalLibraryChanged = Notification.Name("zmPersonalLibraryChanged")
+    static let zmTrendingUpdated = Notification.Name("zmTrendingUpdated")
 }
 
 final class MusicPlayerService: NSObject {
@@ -68,6 +70,7 @@ final class MusicPlayerService: NSObject {
     private let artworkCache = NSCache<NSString, UIImage>()
 
     private var sleepTimer: Timer?
+    private var sleepFadeTimer: Timer?
     private var sleepEndAt: Date?
     private var sleepEndOfSong: Bool = false
 
@@ -84,6 +87,11 @@ final class MusicPlayerService: NSObject {
     private(set) var playbackContext: PlaybackContext = .generic
     private var requestedLyricsIds: Set<String> = []
     private var recentSongBag: [String] = []
+    private var savedAlbumKeys: Set<String> = []
+    private var savedArtistKeys: Set<String> = []
+    private var bgCacheWorkItem: DispatchWorkItem?
+    private(set) var trendingChartIds: [String] = []
+    private(set) var trendingSourceLabel: String = "Apple Music VN Charts"
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
     private(set) var statusMessage: String = ""
@@ -189,7 +197,7 @@ final class MusicPlayerService: NSObject {
         }
         if let urlStr = cur.playableURLString(preferredFormat: availableFormats[cur.video_id], instrumental: useInst),
            let remoteURL = URL(string: urlStr) {
-            CacheManager.shared.cacheInBackground(videoId: cKey, remoteURL: remoteURL)
+            scheduleDeferredBackgroundCache(cacheKey: cKey, remoteURL: remoteURL, delaySec: 3.5)
             hotSwapStream(url: remoteURL, resumeAt: resumeAt, shouldPlay: wasPlaying, statusText: useInst ? "Đang phát bản Instrumental (Beat)" : "")
             return
         }
@@ -263,6 +271,7 @@ final class MusicPlayerService: NSObject {
     private let availCacheURL = storeDir.appendingPathComponent("zm_available_cache.json")
     private let availFormatsCacheURL = storeDir.appendingPathComponent("zm_available_formats_cache.json")
     private let tasteProfileURL = storeDir.appendingPathComponent("zm_taste_profile.json")
+    private let trendingCacheURL = storeDir.appendingPathComponent("zm_trending_cache.json")
 
     private func thumbFileURL(_ videoId: String) -> URL {
         let safe = videoId.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
@@ -273,6 +282,12 @@ final class MusicPlayerService: NSObject {
         let savedFavs = UserDefaults.standard.stringArray(forKey: "zm_favs") ?? []
         favIds = Set(savedFavs)
         requestedLyricsIds = Set(UserDefaults.standard.stringArray(forKey: "zm_requested_lyrics_ids") ?? [])
+        savedAlbumKeys = Set(UserDefaults.standard.stringArray(forKey: "zm_saved_albums") ?? [])
+        savedArtistKeys = Set(UserDefaults.standard.stringArray(forKey: "zm_saved_artists") ?? [])
+        if let raw = try? Data(contentsOf: trendingCacheURL),
+           let ids = try? JSONDecoder().decode([String].self, from: raw) {
+            trendingChartIds = ids
+        }
         recentIds = UserDefaults.standard.stringArray(forKey: "zm_recent_ids") ?? []
         if let pData = UserDefaults.standard.data(forKey: "zm_user_playlists"),
            let decoded = try? JSONDecoder().decode([UserPlaylist].self, from: pData) {
@@ -468,7 +483,16 @@ final class MusicPlayerService: NSObject {
                 let alb = s.displayAlbum
                 if !alb.isEmpty { albumGroups[alb, default: []].append(s) }
                 let rawA = s.displayArtist
-                let prim = rawA.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? rawA
+                let prim: String
+                if rawA.lowercased().hasPrefix("earth, wind & fire") {
+                    prim = "Earth, Wind & Fire"
+                } else {
+                    prim = rawA.replacingOccurrences(
+                        of: "\\s*(?:,|;|/|\\s&\\s|\\s+x\\s+|\\s+(?:feat\\.?|ft\\.?|with)\\s+).*$",
+                        with: "",
+                        options: [.regularExpression, .caseInsensitive]
+                    ).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 let cleanA = prim.isEmpty ? rawA : prim
                 let keyA = artistCanonicalKey(cleanA)
                 artistGroups[keyA, default: []].append(s)
@@ -503,6 +527,7 @@ final class MusicPlayerService: NSObject {
                 self.cachedAlbums = builtAlbums
                 self.cachedArtists = builtArtists
                 NotificationCenter.default.post(name: .zmLibraryUpdated, object: nil)
+                self.refreshTrendingCharts()
             }
         }
     }
@@ -617,22 +642,47 @@ final class MusicPlayerService: NSObject {
     func setSleepTimer(minutes: Int) {
         sleepTimer?.invalidate()
         sleepTimer = nil
+        sleepFadeTimer?.invalidate()
+        sleepFadeTimer = nil
         sleepEndAt = nil
         sleepEndOfSong = false
+        player?.volume = 1.0
 
         if minutes == -1 {
             sleepEndOfSong = true
         } else if minutes > 0 {
-            let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
+            let totalSec = TimeInterval(minutes * 60)
+            let end = Date().addingTimeInterval(totalSec)
             sleepEndAt = end
-            sleepTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(minutes * 60), repeats: false) { [weak self] _ in
-                self?.sleepTimer = nil
-                self?.sleepEndAt = nil
-                self?.pause()
-                self?.setStatus("Đã tạm dừng theo hẹn giờ ngủ.")
+            let fadeLead: TimeInterval = min(10.0, totalSec * 0.25)
+            sleepTimer = Timer.scheduledTimer(withTimeInterval: max(0.5, totalSec - fadeLead), repeats: false) { [weak self] _ in
+                self?.beginSleepFadeOut(duration: fadeLead)
             }
         }
         NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
+    }
+
+    private func beginSleepFadeOut(duration fadeSec: TimeInterval) {
+        sleepTimer = nil
+        sleepFadeTimer?.invalidate()
+        let start = Date()
+        let startVol = player?.volume ?? 1.0
+        sleepFadeTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
+            guard let self = self else {
+                timer.invalidate()
+                return
+            }
+            let p = min(1.0, max(0.0, Date().timeIntervalSince(start) / max(0.5, fadeSec)))
+            self.player?.volume = Float(Double(startVol) * (1.0 - p))
+            if p >= 1.0 {
+                timer.invalidate()
+                self.sleepFadeTimer = nil
+                self.sleepEndAt = nil
+                self.pause()
+                self.player?.volume = 1.0
+                self.setStatus("Đã tạm dừng êm dịu theo hẹn giờ ngủ.")
+            }
+        }
     }
 
     func sleepTimerLabel() -> String {
@@ -866,6 +916,57 @@ final class MusicPlayerService: NSObject {
             addToQueue(s)
         }
         loadAndPlay(videoId: first.video_id, context: .radio)
+    }
+
+    func startArtistRadio(artistName: String, songs: [SongSummary]) {
+        autoplayEnabled = true
+        playbackContext = .radio
+        activeStationName = "Đài · \(artistName)"
+        NotificationCenter.default.post(name: .zmStationChanged, object: nil)
+
+        var pool: [SongSummary] = Array(songs.shuffled().prefix(8))
+        let similars = similarArtists(to: artistName, songs: songs, limit: 8)
+        for art in similars {
+            if let pick = art.songs.shuffled().first {
+                pool.append(pick)
+            }
+            if let pick2 = art.songs.shuffled().dropFirst().first {
+                pool.append(pick2)
+            }
+        }
+        pool.shuffle()
+        guard let first = pool.first else {
+            setStatus("Chưa đủ bài hát cho đài \(artistName).")
+            return
+        }
+        clearQueue()
+        for s in pool.dropFirst().prefix(25) {
+            addToQueue(s)
+        }
+        loadAndPlay(videoId: first.video_id, context: .radio)
+    }
+
+    struct DailyMixItem {
+        let index: Int
+        let title: String
+        let subtitle: String
+        let langCode: String
+        let mood: MoodPreset?
+        let sampleVideoId: String?
+        let color: UIColor
+    }
+
+    func dailyMixItems() -> [DailyMixItem] {
+        let viVid = searchIndex.first(where: { $0.langCode == "vi" })?.song.video_id
+        let krVid = searchIndex.first(where: { $0.langCode == "kr" })?.song.video_id
+        let enVid = searchIndex.first(where: { $0.langCode == "en" })?.song.video_id
+        let chillVid = searchIndex.first(where: { $0.vibe == "night" || $0.vibe == "sad" })?.song.video_id ?? viVid
+        return [
+            DailyMixItem(index: 1, title: "Daily Mix 1", subtitle: "V-Pop chọn lọc", langCode: "vi", mood: nil, sampleVideoId: viVid, color: UIColor(red: 0.22, green: 0.46, blue: 0.58, alpha: 1.0)),
+            DailyMixItem(index: 2, title: "Daily Mix 2", subtitle: "K-Pop năng động", langCode: "kr", mood: nil, sampleVideoId: krVid, color: UIColor(red: 0.80, green: 0.16, blue: 0.28, alpha: 1.0)),
+            DailyMixItem(index: 3, title: "Daily Mix 3", subtitle: "Đêm chill & ngủ ngon", langCode: "vi", mood: .night, sampleVideoId: chillVid, color: UIColor(red: 0.28, green: 0.26, blue: 0.48, alpha: 1.0)),
+            DailyMixItem(index: 4, title: "Daily Mix 4", subtitle: "US-UK thịnh hành", langCode: "en", mood: nil, sampleVideoId: enVid, color: UIColor(red: 0.42, green: 0.32, blue: 0.62, alpha: 1.0))
+        ]
     }
 
     func startCategoryStation(langCode: String, label: String) {
@@ -1300,9 +1401,208 @@ final class MusicPlayerService: NSObject {
         return availableIds.isEmpty ? library : library.filter { availableIds.contains($0.video_id) }
     }
 
+    func scheduleDeferredBackgroundCache(cacheKey: String, remoteURL: URL, delaySec: Double = 3.5) {
+        bgCacheWorkItem?.cancel()
+        let work = DispatchWorkItem {
+            CacheManager.shared.cacheInBackground(videoId: cacheKey, remoteURL: remoteURL)
+        }
+        bgCacheWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: work)
+    }
+
+    // MARK: - Personal Library (Saved Albums & Artists — lightweight Apple Music style!)
+
+    func isAlbumSaved(_ name: String) -> Bool {
+        return savedAlbumKeys.contains(TextNorm.normalize(name))
+    }
+
+    func toggleSaveAlbum(_ name: String) {
+        let k = TextNorm.normalize(name)
+        guard !k.isEmpty else { return }
+        if savedAlbumKeys.contains(k) { savedAlbumKeys.remove(k) }
+        else { savedAlbumKeys.insert(k) }
+        UserDefaults.standard.set(Array(savedAlbumKeys), forKey: "zm_saved_albums")
+        NotificationCenter.default.post(name: .zmPersonalLibraryChanged, object: nil)
+    }
+
+    func isArtistSaved(_ name: String) -> Bool {
+        return savedArtistKeys.contains(TextNorm.normalize(name))
+    }
+
+    func toggleSaveArtist(_ name: String) {
+        let k = TextNorm.normalize(name)
+        guard !k.isEmpty else { return }
+        if savedArtistKeys.contains(k) { savedArtistKeys.remove(k) }
+        else { savedArtistKeys.insert(k) }
+        UserDefaults.standard.set(Array(savedArtistKeys), forKey: "zm_saved_artists")
+        NotificationCenter.default.post(name: .zmPersonalLibraryChanged, object: nil)
+    }
+
+    func savedAlbumsList() -> [(name: String, artist: String, representativeId: String, songs: [SongSummary])] {
+        return allAlbums().filter { savedAlbumKeys.contains(TextNorm.normalize($0.name)) }
+    }
+
+    func savedArtistsList() -> [(name: String, representativeId: String, songs: [SongSummary])] {
+        return allArtists().filter { savedArtistKeys.contains(TextNorm.normalize($0.name)) }
+    }
+
+    // MARK: - Artist Page Helpers (Top Songs / Albums / Similar Artists)
+
+    func artistTopSongs(songs: [SongSummary], limit: Int = 6) -> [SongSummary] {
+        return songs.sorted { a, b in
+            let fa = isFavorite(a.video_id) ? 3 : 0
+            let fb = isFavorite(b.video_id) ? 3 : 0
+            let ca = CacheManager.shared.isCached(videoId: a.video_id) ? 1 : 0
+            let cb = CacheManager.shared.isCached(videoId: b.video_id) ? 1 : 0
+            let ra = recentIds.contains(a.video_id) ? 1 : 0
+            let rb = recentIds.contains(b.video_id) ? 1 : 0
+            let ya = a.year ?? 0
+            let yb = b.year ?? 0
+            let sa = fa + ca + ra
+            let sb = fb + cb + rb
+            if sa != sb { return sa > sb }
+            if ya != yb { return ya > yb }
+            return a.displayTitle.localizedCaseInsensitiveCompare(b.displayTitle) == .orderedAscending
+        }.prefix(limit).map { $0 }
+    }
+
+    func artistAlbums(artistName: String, songs: [SongSummary]) -> [(name: String, artist: String, representativeId: String, songs: [SongSummary])] {
+        var groups: [String: [SongSummary]] = [:]
+        for s in songs {
+            let alb = s.displayAlbum
+            guard !alb.isEmpty else { continue }
+            groups[alb, default: []].append(s)
+        }
+        return groups.map { (name, items) in
+            let ordered = SongSummary.sortAlbumTracks(items)
+            let rep = ordered[0]
+            let maxY = ordered.reduce(0) { max($0, $1.year ?? 0) }
+            return (name: name, artist: artistName, representativeId: rep.video_id, songs: ordered, maxY: maxY)
+        }.sorted {
+            if $0.maxY != $1.maxY { return $0.maxY > $1.maxY }
+            if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
+            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }.map { (name: $0.name, artist: $0.artist, representativeId: $0.representativeId, songs: $0.songs) }
+    }
+
+    func similarArtists(to artistName: String, songs: [SongSummary], limit: Int = 10) -> [(name: String, representativeId: String, songs: [SongSummary])] {
+        let normSelf = TextNorm.normalize(artistName)
+        let seedLang = songs.first.flatMap { searchById[$0.video_id]?.langCode ?? $0.langCode } ?? "vi"
+        let seedGenre = TextNorm.normalize(songs.compactMap { $0.genre }.first(where: { !$0.isEmpty }) ?? "")
+        let seedYear = songs.reduce(0) { max($0, $1.year ?? 0) }
+
+        let scored = cachedArtists.compactMap { art -> ((String, String, [SongSummary]), Double)? in
+            if art.normKey == normSelf { return nil }
+            let aLang = art.songs.first.flatMap { searchById[$0.video_id]?.langCode ?? $0.langCode } ?? "en"
+            let aGenre = TextNorm.normalize(art.songs.compactMap { $0.genre }.first(where: { !$0.isEmpty }) ?? "")
+            let aYear = art.songs.reduce(0) { max($0, $1.year ?? 0) }
+            var score = Double.random(in: 0...0.8)
+            if aLang == seedLang { score += 5.0 }
+            else if seedLang != "vi" && aLang != "vi" { score += 1.5 }
+            else { score -= 4.0 }
+            if !seedGenre.isEmpty && !aGenre.isEmpty && (aGenre.contains(seedGenre) || seedGenre.contains(aGenre)) { score += 2.6 }
+            if seedYear > 0 && aYear > 0 && abs(aYear - seedYear) <= 4 { score += 1.2 }
+            score += min(2.5, Double(art.songs.count) * 0.08)
+            return ((art.name, art.representativeId, art.songs), score)
+        }.sorted { $0.1 > $1.1 }
+
+        return scored.prefix(limit).map { (name: $0.0.0, representativeId: $0.0.1, songs: $0.0.2) }
+    }
+
+    // MARK: - Public Streaming Charts (Apple Music RSS VN -> Deezer Chart fallback, matched to library!)
+
+    func trendingChartSongs(limit: Int = 14) -> [SongSummary] {
+        guard !trendingChartIds.isEmpty else { return [] }
+        var out: [SongSummary] = []
+        for vid in trendingChartIds {
+            if let s = searchById[vid]?.song ?? library.first(where: { $0.video_id == vid && isAvailable($0.video_id) }) {
+                out.append(s)
+                if out.count >= limit { break }
+            }
+        }
+        return out
+    }
+
+    func refreshTrendingCharts(force: Bool = false) {
+        let last = UserDefaults.standard.double(forKey: "zm_last_charts_sync_at")
+        let age = Date().timeIntervalSince1970 - last
+        if !force && !trendingChartIds.isEmpty && age < 21600 {
+            return
+        }
+        guard !searchIndex.isEmpty else { return }
+
+        // Try Apple Music RSS Top Songs VN (free, public, no API key required)
+        guard let rssURL = URL(string: "https://rss.applemarketingtools.com/api/v2/vn/music/most-played/35/songs.json") else { return }
+        let idxSnap = searchIndex
+        getWithRetry(url: rssURL, retriesLeft: 1) { [weak self] data, err in
+            guard let self = self else { return }
+            var matchedIds: [String] = []
+            if err == nil, let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let feed = obj["feed"] as? [String: Any],
+               let results = feed["results"] as? [[String: Any]] {
+                matchedIds = self.matchChartEntries(results.map {
+                    (title: ($0["name"] as? String) ?? "", artist: ($0["artistName"] as? String) ?? "")
+                }, against: idxSnap)
+            }
+            if matchedIds.count >= 6 {
+                self.saveTrending(ids: matchedIds, label: "Apple Music VN Charts")
+                return
+            }
+            // Fallback: Deezer Global Chart API (public, free)
+            guard let dzURL = URL(string: "https://api.deezer.com/chart/0/tracks?limit=50") else { return }
+            self.getWithRetry(url: dzURL, retriesLeft: 1) { [weak self] dData, dErr in
+                guard let self = self, dErr == nil, let dData = dData,
+                      let dObj = try? JSONSerialization.jsonObject(with: dData) as? [String: Any],
+                      let tracks = dObj["data"] as? [[String: Any]] else { return }
+                let pairs = tracks.map { t -> (title: String, artist: String) in
+                    let art = (t["artist"] as? [String: Any])?["name"] as? String ?? ""
+                    return (title: (t["title"] as? String) ?? "", artist: art)
+                }
+                let dzIds = self.matchChartEntries(pairs, against: idxSnap)
+                if !dzIds.isEmpty {
+                    self.saveTrending(ids: dzIds, label: "Deezer Global Charts")
+                }
+            }
+        }
+    }
+
+    private func matchChartEntries(_ pairs: [(title: String, artist: String)], against idx: [SearchEntry]) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for (rawT, rawA) in pairs {
+            let nt = TextNorm.normalize(rawT)
+            let na = TextNorm.normalize(rawA.split(separator: ",").first.map(String.init) ?? rawA)
+            guard !nt.isEmpty else { continue }
+            if let hit = idx.first(where: { $0.normTitle == nt && (na.isEmpty || $0.normArtist.contains(na) || na.contains($0.normArtist)) })
+                ?? idx.first(where: { $0.normTitle == nt }) {
+                if !seen.contains(hit.song.video_id) {
+                    seen.insert(hit.song.video_id)
+                    out.append(hit.song.video_id)
+                }
+            }
+        }
+        return out
+    }
+
+    private func saveTrending(ids: [String], label: String) {
+        let url = trendingCacheURL
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(ids) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "zm_last_charts_sync_at")
+        DispatchQueue.main.async {
+            self.trendingChartIds = ids
+            self.trendingSourceLabel = label
+            NotificationCenter.default.post(name: .zmTrendingUpdated, object: nil)
+        }
+    }
+
     func cachedSongs() -> [SongSummary] {
         let cache = CacheManager.shared
-        return library.filter { cache.isCached(videoId: $0.video_id) }
+        return library.filter { cache.isCached(videoId: $0.video_id) || cache.isCached(videoId: "\($0.video_id)__inst") }
     }
 
     func cachedThumbnail(videoId: String) -> UIImage? {
@@ -1376,6 +1676,9 @@ final class MusicPlayerService: NSObject {
     }
 
     func loadAndPlay(videoId: String, pushHistory: Bool = true, context: PlaybackContext? = nil) {
+        bgCacheWorkItem?.cancel()
+        sleepFadeTimer?.invalidate()
+        sleepFadeTimer = nil
         cancelCrossfade()
         currentTask?.cancel()
         if pushHistory {
@@ -1555,7 +1858,7 @@ final class MusicPlayerService: NSObject {
         persistLastPlayedMeta(song: detail)
 
         if !isLocalCache {
-            CacheManager.shared.cacheInBackground(videoId: audioCacheKey(for: detail.video_id), remoteURL: streamURL)
+            scheduleDeferredBackgroundCache(cacheKey: audioCacheKey(for: detail.video_id), remoteURL: streamURL, delaySec: 3.5)
         }
 
         if useFadeIn {
@@ -1660,6 +1963,12 @@ final class MusicPlayerService: NSObject {
             self.updateActiveLyric()
             self.maybePreloadNextSong()
             self.maybeStartAutoCrossfade()
+            if self.sleepEndOfSong, self.sleepFadeTimer == nil, self.duration > 15.0 {
+                let rem = self.duration - self.currentTime
+                if rem <= 10.0 && rem > 0.5 {
+                    self.beginSleepFadeOut(duration: rem)
+                }
+            }
             if Date().timeIntervalSince(self.lastSavedPosAt) > 5.0 {
                 self.lastSavedPosAt = Date()
                 self.saveLastPlayedPositionNow()
@@ -1931,6 +2240,9 @@ final class MusicPlayerService: NSObject {
     }
 
     func resume() {
+        sleepFadeTimer?.invalidate()
+        sleepFadeTimer = nil
+        player?.volume = 1.0
         if isRestoredPlaceholder, let song = currentSong, !song.video_id.hasPrefix("local:") {
             isRestoredPlaceholder = false
             pendingResumeSeek = currentTime
@@ -1945,6 +2257,7 @@ final class MusicPlayerService: NSObject {
     }
 
     func pause() {
+        bgCacheWorkItem?.cancel()
         cancelCrossfade()
         player?.pause()
         isPlaying = false

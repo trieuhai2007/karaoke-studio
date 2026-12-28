@@ -1005,6 +1005,15 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             guard let self = self else { return }
             presentPlaylistPicker(from: self, videoId: song.video_id)
         })
+        if !song.video_id.hasPrefix("local:") {
+            sheet.addAction(UIAlertAction(title: "Chia sẻ bài hát...", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                let text = "Đang nghe \(song.displayTitle) — \(song.displayArtist)\nhttps://www.youtube.com/watch?v=\(song.video_id)"
+                let av = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+                av.popoverPresentationController?.sourceView = self.view
+                self.present(av, animated: true)
+            })
+        }
         let rTitle = svc.romanizationEnabled ? "Tắt phiên âm (KR/JP/CN)" : "Bật phiên âm (KR/JP/CN)"
         sheet.addAction(UIAlertAction(title: rTitle, style: .default) { [weak self] _ in
             self?.svc.romanizationEnabled.toggle()

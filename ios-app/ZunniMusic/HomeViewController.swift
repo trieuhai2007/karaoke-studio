@@ -16,6 +16,11 @@ final class HomeViewController: UIViewController {
     private let moodStack = UIStackView()
     private var moodCards: [MoodPreset: UIButton] = [:]
 
+    private let mixSection = UIStackView()
+    private let mixScroll = UIScrollView()
+    private let mixStack = UIStackView()
+    private var dailyMixes: [MusicPlayerService.DailyMixItem] = []
+
     private let recentSection = UIStackView()
     private let recentScroll = UIScrollView()
     private let recentStack = UIStackView()
@@ -28,6 +33,11 @@ final class HomeViewController: UIViewController {
     private let albumSection = UIStackView()
     private let albumScroll = UIScrollView()
     private let albumStack = UIStackView()
+
+    private let chartsSection = UIStackView()
+    private let chartsSubLbl = UILabel()
+    private let chartsScroll = UIScrollView()
+    private let chartsStack = UIStackView()
 
     private let refreshControl = UIRefreshControl()
     var onOpenNowPlaying: (() -> Void)?
@@ -49,6 +59,7 @@ final class HomeViewController: UIViewController {
 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(onCatalogUpdated), name: .zmLibraryUpdated, object: nil)
+        nc.addObserver(self, selector: #selector(onTrendingUpdated), name: .zmTrendingUpdated, object: nil)
         nc.addObserver(self, selector: #selector(onSongChanged), name: .zmSongChanged, object: nil)
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
 
@@ -195,6 +206,8 @@ final class HomeViewController: UIViewController {
         }
 
         // Apple Music editorial sections with red uppercase micro-labels (like Radio screenshot)
+        buildEditorialSection(container: mixSection, kicker: "DÀNH RIÊNG CHO BẠN", title: "Mix cho bạn", subtitleLabel: nil, scroll: mixScroll, stack: mixStack)
+        buildEditorialSection(container: chartsSection, kicker: "BẢNG XẾP HẠNG", title: "Thịnh hành hôm nay", subtitleLabel: chartsSubLbl, scroll: chartsScroll, stack: chartsStack)
         buildEditorialSection(container: recentSection, kicker: "NGHE GẦN ĐÂY", title: "Tiếp tục nghe", subtitleLabel: nil, scroll: recentScroll, stack: recentStack)
         buildEditorialSection(container: recSection, kicker: "DÀNH CHO BẠN", title: "Gợi ý theo xu hướng", subtitleLabel: recReasonLbl, scroll: recScroll, stack: recStack)
         buildEditorialSection(container: albumSection, kicker: "ALBUM NỔI BẬT", title: "Mới cập nhật", subtitleLabel: nil, scroll: albumScroll, stack: albumStack)
@@ -267,7 +280,15 @@ final class HomeViewController: UIViewController {
         contentStack.addArrangedSubview(container)
     }
 
-    @objc private func onPullRefresh() { svc.refreshCatalog(force: true) }
+    @objc private func onPullRefresh() {
+        svc.refreshCatalog(force: true)
+        svc.refreshTrendingCharts(force: true)
+    }
+    @objc private func onTrendingUpdated() {
+        chartsSubLbl.text = "Khớp từ \(svc.trendingSourceLabel)"
+        let chartSongs = svc.trendingChartSongs(limit: 16)
+        populateSongCarousel(stack: chartsStack, songs: chartSongs, section: chartsSection)
+    }
     @objc private func onCatalogUpdated() {
         refreshControl.endRefreshing()
         refreshAll(force: true)
@@ -331,6 +352,10 @@ final class HomeViewController: UIViewController {
         lastRecKey = key
 
         recReasonLbl.text = svc.recommendationReasonText()
+        populateDailyMixes()
+        chartsSubLbl.text = "Khớp từ \(svc.trendingSourceLabel)"
+        let chartSongs = svc.trendingChartSongs(limit: 16)
+        populateSongCarousel(stack: chartsStack, songs: chartSongs, section: chartsSection)
         // Compute carousels on main run-loop slice (safe, < 2ms with precomputed searchIndex, zero data race!)
         let recents = svc.recentSongs(limit: 12)
         let recs = svc.recommendedSongs(limit: 14, forMood: .auto, useGlobalTaste: true, seedSong: nil)
@@ -353,6 +378,81 @@ final class HomeViewController: UIViewController {
         let recents = svc.recentSongs(limit: 12)
         recentSongsCache = recents
         populateSongCarousel(stack: recentStack, songs: recents, section: recentSection)
+    }
+
+    private func populateDailyMixes() {
+        clearStack(mixStack)
+        dailyMixes = svc.dailyMixItems()
+        mixSection.isHidden = svc.searchIndex.isEmpty
+        guard !mixSection.isHidden else { return }
+        for (idx, item) in dailyMixes.enumerated() {
+            let card = UIButton(type: .custom)
+            card.translatesAutoresizingMaskIntoConstraints = false
+            card.widthAnchor.constraint(equalToConstant: 146).isActive = true
+            card.heightAnchor.constraint(equalToConstant: 162).isActive = true
+            card.backgroundColor = item.color
+            card.layer.cornerRadius = 10
+            card.clipsToBounds = true
+            card.tag = idx
+            card.addTarget(self, action: #selector(onTapDailyMix(_:)), for: .touchUpInside)
+            card.enableSpringTap()
+
+            let art = UIImageView()
+            art.translatesAutoresizingMaskIntoConstraints = false
+            art.layer.cornerRadius = 6
+            art.clipsToBounds = true
+            art.contentMode = .scaleAspectFill
+            art.backgroundColor = UIColor(white: 1.0, alpha: 0.16)
+            art.transform = CGAffineTransform(rotationAngle: 0.24)
+            art.isUserInteractionEnabled = false
+            if let vid = item.sampleVideoId {
+                if let cached = svc.cachedThumbnail(videoId: vid) { art.image = cached }
+                else { svc.fetchThumbnail(videoId: vid) { img in art.image = img } }
+            }
+
+            let tLbl = UILabel()
+            tLbl.translatesAutoresizingMaskIntoConstraints = false
+            tLbl.text = item.title
+            tLbl.textColor = .white
+            tLbl.font = UIFont.systemFont(ofSize: 17, weight: .bold)
+            tLbl.isUserInteractionEnabled = false
+
+            let sLbl = UILabel()
+            sLbl.translatesAutoresizingMaskIntoConstraints = false
+            sLbl.text = item.subtitle
+            sLbl.textColor = UIColor(white: 1.0, alpha: 0.85)
+            sLbl.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+            sLbl.numberOfLines = 2
+            sLbl.isUserInteractionEnabled = false
+
+            card.addSubview(art)
+            card.addSubview(tLbl)
+            card.addSubview(sLbl)
+            NSLayoutConstraint.activate([
+                tLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+                tLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+                tLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+                sLbl.topAnchor.constraint(equalTo: tLbl.bottomAnchor, constant: 3),
+                sLbl.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+                sLbl.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+                art.widthAnchor.constraint(equalToConstant: 78),
+                art.heightAnchor.constraint(equalToConstant: 78),
+                art.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: 8),
+                art.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: 10)
+            ])
+            mixStack.addArrangedSubview(card)
+        }
+    }
+
+    @objc private func onTapDailyMix(_ sender: UIButton) {
+        guard sender.tag >= 0 && sender.tag < dailyMixes.count else { return }
+        let mix = dailyMixes[sender.tag]
+        if let m = mix.mood {
+            svc.startMoodStation(m)
+        } else {
+            svc.startCategoryStation(langCode: mix.langCode, label: mix.title)
+        }
+        onOpenNowPlaying?()
     }
 
     private func clearStack(_ stack: UIStackView) {

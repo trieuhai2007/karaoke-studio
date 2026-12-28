@@ -34,6 +34,7 @@ final class LibraryViewController: UIViewController {
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(onDataUpdated), name: .zmLibraryUpdated, object: nil)
         nc.addObserver(self, selector: #selector(onDataUpdated), name: .zmPlaylistsChanged, object: nil)
+        nc.addObserver(self, selector: #selector(onDataUpdated), name: .zmPersonalLibraryChanged, object: nil)
         nc.addObserver(self, selector: #selector(onDataUpdated), name: .zmCacheUpdated, object: nil)
         nc.addObserver(self, selector: #selector(applyTheme), name: .zmThemeChanged, object: nil)
 
@@ -96,7 +97,7 @@ final class LibraryViewController: UIViewController {
             (0, "Playlist"),
             (1, "Nghệ sĩ"),
             (2, "Album"),
-            (3, "Bài hát"),
+            (3, "Yêu thích"),
             (4, "Đã tải"),
             (5, "Nhạc trên máy")
         ]
@@ -228,9 +229,12 @@ final class LibraryViewController: UIViewController {
 
     private func refreshCounts() {
         menuCountLabels[0]?.text = "\(1 + svc.playlists.count)"
-        menuCountLabels[1]?.text = "\(svc.allArtists().count)"
-        menuCountLabels[2]?.text = "\(svc.allAlbums().count)"
-        menuCountLabels[3]?.text = "\(svc.playableSongs().count)"
+        let sa = svc.savedArtistsList().count
+        let salb = svc.savedAlbumsList().count
+        let fav = svc.favoriteSongs().count
+        menuCountLabels[1]?.text = sa > 0 ? "\(sa)" : ""
+        menuCountLabels[2]?.text = salb > 0 ? "\(salb)" : ""
+        menuCountLabels[3]?.text = fav > 0 ? "\(fav)" : ""
         let cCount = CacheManager.shared.cachedVideoIdsCount()
         menuCountLabels[4]?.text = cCount > 0 ? "\(cCount)" : ""
         menuCountLabels[5]?.text = ""
@@ -238,7 +242,9 @@ final class LibraryViewController: UIViewController {
 
     private func refreshContent() {
         refreshCounts()
-        recentAlbums = svc.recentlyAddedAlbums(limit: 12)
+        let saved = svc.savedAlbumsList()
+        recentAlbums = saved
+        recentHeaderLbl.text = saved.isEmpty ? "Album đã lưu" : "Mới thêm gần đây"
         renderRecentGrid()
     }
 
@@ -248,6 +254,32 @@ final class LibraryViewController: UIViewController {
             v.removeFromSuperview()
         }
         let p = theme.palette
+        if recentAlbums.isEmpty {
+            let emptyBox = UIStackView()
+            emptyBox.axis = .vertical
+            emptyBox.alignment = .center
+            emptyBox.spacing = 10
+            emptyBox.layoutMargins = UIEdgeInsets(top: 18, left: 8, bottom: 10, right: 8)
+            emptyBox.isLayoutMarginsRelativeArrangement = true
+
+            let hint = UILabel()
+            hint.text = "Thư viện cá nhân đang trống.\nBấm \"+ Thêm vào Thư viện\" ở trang Album hoặc Nghệ sĩ để lưu vào đây."
+            hint.textColor = p.subText
+            hint.font = UIFont.systemFont(ofSize: 14)
+            hint.textAlignment = .center
+            hint.numberOfLines = 0
+
+            let browseAllBtn = UIButton(type: .system)
+            browseAllBtn.setTitle("Duyệt toàn bộ kho nhạc (\(svc.playableSongs().count) bài)", for: .normal)
+            browseAllBtn.setTitleColor(p.accent, for: .normal)
+            browseAllBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+            browseAllBtn.addTarget(self, action: #selector(onTapBrowseGlobal), for: .touchUpInside)
+
+            emptyBox.addArrangedSubview(hint)
+            emptyBox.addArrangedSubview(browseAllBtn)
+            recentGridStack.addArrangedSubview(emptyBox)
+            return
+        }
         var idx = 0
         while idx < recentAlbums.count {
             let row = UIStackView()
@@ -330,6 +362,12 @@ final class LibraryViewController: UIViewController {
 
     @objc private func onTapSettings() { onOpenSettings?() }
 
+    @objc private func onTapBrowseGlobal() {
+        let vc = MediaDetailViewController(kind: .songs, title: "Kho nhạc chung", subtitle: "Sẵn sàng", representativeId: nil, songs: svc.playableSongs())
+        vc.onOpenNowPlaying = onOpenNowPlaying
+        navigationController?.pushViewController(vc, animated: true)
+    }
+
     @objc private func onTapMenuRow(_ sender: UIButton) {
         switch sender.tag {
         case 0:
@@ -337,15 +375,16 @@ final class LibraryViewController: UIViewController {
             vc.onOpenNowPlaying = onOpenNowPlaying
             navigationController?.pushViewController(vc, animated: true)
         case 1:
-            let vc = ArtistListViewController()
+            let vc = ArtistListViewController(savedOnly: true)
             vc.onOpenNowPlaying = onOpenNowPlaying
             navigationController?.pushViewController(vc, animated: true)
         case 2:
-            let vc = AlbumGridViewController()
+            let vc = AlbumGridViewController(savedOnly: true)
             vc.onOpenNowPlaying = onOpenNowPlaying
             navigationController?.pushViewController(vc, animated: true)
         case 3:
-            let vc = MediaDetailViewController(kind: .songs, title: "Bài hát", subtitle: "Sẵn sàng", representativeId: nil, songs: svc.playableSongs())
+            let favs = svc.favoriteSongs()
+            let vc = MediaDetailViewController(kind: .playlist, title: "Yêu thích", subtitle: "Nhạc đã thả tim", representativeId: favs.first?.video_id, songs: favs)
             vc.onOpenNowPlaying = onOpenNowPlaying
             navigationController?.pushViewController(vc, animated: true)
         case 4:
