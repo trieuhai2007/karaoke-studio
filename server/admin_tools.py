@@ -87,28 +87,35 @@ def detect_song_category(
     if by_genre:
         return by_genre
 
-    # Loại bỏ '(cùng với ...)' / '(feat. ...)' trước khi dò dấu tiếng Việt (tránh bài US-UK bị nhận nhầm là 'vi'!)
+    # Loại bỏ '(cùng với ...)' / '(feat. ...)' khỏi title & album trước khi dò ký tự đặc trưng
     t_no_feat, a_with_feat = extract_featured_artists(title or "", artist or "")
+    al_no_feat = re.sub(r"(?i)[\(\[]\s*(?:feat\.?|ft\.?|cùng với)\s+[^\)\]]+[\)\]]", "", album or "").strip()
     t_nfc = unicodedata.normalize("NFC", t_no_feat)
     a_nfc = unicodedata.normalize("NFC", a_with_feat)
-    al_nfc = unicodedata.normalize("NFC", album or "")
+    al_nfc = unicodedata.normalize("NFC", al_no_feat)
+    ta_sample = f"{t_nfc} {a_nfc}"
     head_sample = f"{t_nfc} {a_nfc} {al_nfc}"
     plain_lyrics = _strip_lyrics_markup(lrc_sample)
 
-    # 1) Chữ đặc trưng rõ ràng trên tên bài / ca sĩ / album
-    if _CAT_HANGUL_RE.search(head_sample):
+    # 1) Chữ Hangul/Kana trên title hoặc artist (độ tin cậy cao nhất)
+    if _CAT_HANGUL_RE.search(ta_sample):
         return "kr"
-    if _CAT_KANA_RE.search(head_sample):
+    if _CAT_KANA_RE.search(ta_sample):
         return "jp"
 
-    # 2) Tiếng Việt rõ ràng ở tiêu đề / ca sĩ / album (sau khi đã gỡ 'cùng với')
+    # 2) Tiếng Việt rõ ràng ở title / artist / album (trước _KPOP_ARTIST_RE để Kai Đinh, Wendy Thảo không bị dính "kai"/"wendy"!)
     vi_hits_head = len(_VI_UNIQUE_RE.findall(head_sample))
     if vi_hits_head >= 1 or is_vietnamese_song(t_nfc, a_nfc):
         return "vi"
 
-    # 3) Nhận diện K-Pop hát tiếng Anh TRƯỚC chữ Hán trong album (VD: BTS "Love Yourself 結 'Answer'")
+    # 3) Nhận diện K-Pop hát tiếng Anh TRƯỚC chữ Kana/Hán trong tên album (VD: ROSÉ APT. album karaoke Nhật, BTS Love Yourself 結)
     if _KPOP_ARTIST_RE.search(a_nfc):
         return "kr"
+
+    if _CAT_HANGUL_RE.search(al_nfc):
+        return "kr"
+    if _CAT_KANA_RE.search(al_nfc):
+        return "jp"
 
     if _CAT_HANZI_RE.search(head_sample):
         # Phân biệt Kanji Nhật và Hán Trung bằng Kana trong lời
@@ -116,13 +123,13 @@ def detect_song_category(
             return "jp"
         return "cn"
 
-    # 4) Fallback theo nội dung lời (yêu cầu >= 2 ký tự để tránh nhiễu 1 từ ngoại ngữ)
+    # 4) Fallback theo nội dung lời (kiểm tra tiếng Việt >= 4 trước để 2 chữ Hangul/Kana lẻ không ghi đè!)
+    if len(_VI_UNIQUE_RE.findall(plain_lyrics)) >= 4 or is_vietnamese_song(plain_lyrics[:1200], ""):
+        return "vi"
     if len(_CAT_HANGUL_RE.findall(plain_lyrics)) >= 2:
         return "kr"
     if len(_CAT_KANA_RE.findall(plain_lyrics)) >= 2:
         return "jp"
-    if len(_VI_UNIQUE_RE.findall(plain_lyrics)) >= 4 or is_vietnamese_song(plain_lyrics[:1200], ""):
-        return "vi"
     if len(_CAT_HANZI_RE.findall(plain_lyrics)) >= 3:
         return "cn"
 

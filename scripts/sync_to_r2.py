@@ -74,7 +74,14 @@ def build_index(cache_dir: Path) -> dict:
             "pitch": int(data.get("pitch") or 0),
             "karaoke_mode": str(data.get("karaoke_mode") or ""),
             "updated_at": float(data.get("updated_at") or 0.0),
-            "category": detect_song_category(title, artist, lrc_sample=lrc_sample, saved_category=str(data.get("category") or "")),
+            "category": detect_song_category(
+                title,
+                artist,
+                lrc_sample=lrc_sample,
+                saved_category=str(data.get("category") or ""),
+                genre=str(data.get("genre") or ""),
+                album=str(data.get("album") or ""),
+            ),
         })
     return {
         "songs": songs,

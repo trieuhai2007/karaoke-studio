@@ -158,6 +158,88 @@ final class MusicPlayerService: NSObject {
         }
     }
 
+    /// Plays karaoke instrumental.mp3 (no vocals — great for sleep & shower!) while preserving separate cache key (`__inst`).
+    var instrumentalMode: Bool {
+        didSet {
+            guard oldValue != instrumentalMode else { return }
+            UserDefaults.standard.set(instrumentalMode, forKey: "zm_instrumental_mode")
+            invalidatePreloadedNext()
+            switchCurrentTrackAudioMode()
+            NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
+        }
+    }
+
+    private func audioCacheKey(for videoId: String, instrumental: Bool? = nil) -> String {
+        let useInst = instrumental ?? instrumentalMode
+        return useInst ? "\(videoId)__inst" : videoId
+    }
+
+    private func switchCurrentTrackAudioMode() {
+        guard let cur = currentSong, !cur.video_id.hasPrefix("local:") else { return }
+        if isRestoredPlaceholder {
+            return
+        }
+        let resumeAt = currentTime
+        let wasPlaying = isPlaying
+        let useInst = instrumentalMode
+        let cKey = audioCacheKey(for: cur.video_id, instrumental: useInst)
+        if let localURL = CacheManager.shared.localFileIfCached(videoId: cKey) {
+            hotSwapStream(url: localURL, resumeAt: resumeAt, shouldPlay: wasPlaying, statusText: useInst ? "Đang phát Instrumental (offline)" : "Đang phát bản gốc (offline)")
+            return
+        }
+        if let urlStr = cur.playableURLString(preferredFormat: availableFormats[cur.video_id], instrumental: useInst),
+           let remoteURL = URL(string: urlStr) {
+            CacheManager.shared.cacheInBackground(videoId: cKey, remoteURL: remoteURL)
+            hotSwapStream(url: remoteURL, resumeAt: resumeAt, shouldPlay: wasPlaying, statusText: useInst ? "Đang phát bản Instrumental (Beat)" : "")
+            return
+        }
+        isLoadingTrack = true
+        setBuffering(true)
+        fetchSongDetail(videoId: cur.video_id, retriesLeft: 1) { [weak self] result in
+            guard let self = self, self.currentSong?.video_id == cur.video_id else { return }
+            self.isLoadingTrack = false
+            switch result {
+            case .failure(let err):
+                self.setBuffering(false)
+                self.setStatus(err.localizedDescription)
+            case .success(let (detail, streamURL, isLocal)):
+                self.currentSong = detail
+                self.hotSwapStream(url: streamURL, resumeAt: resumeAt, shouldPlay: wasPlaying, statusText: self.instrumentalMode ? (isLocal ? "Đang phát Instrumental (offline)" : "Đang phát bản Instrumental (Beat)") : (isLocal ? "Đang phát từ bộ nhớ máy (0 KB 4G)" : ""))
+            }
+        }
+    }
+
+    private func hotSwapStream(url: URL, resumeAt: Double, shouldPlay: Bool, statusText: String) {
+        cancelCrossfade()
+        detachPlayerObservers()
+        let item = AVPlayerItem(url: url)
+        if let existing = player {
+            existing.volume = 1.0
+            existing.replaceCurrentItem(with: item)
+        } else {
+            player = AVPlayer(playerItem: item)
+        }
+        setStatus(statusText)
+        if let p = player {
+            attachObservers(to: p, item: item)
+        }
+        if resumeAt > 1.0 {
+            let target = CMTime(seconds: resumeAt, preferredTimescale: 600)
+            player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        if shouldPlay {
+            configureAudioSession()
+            player?.play()
+            isPlaying = true
+        } else {
+            player?.pause()
+            isPlaying = false
+        }
+        setBuffering(false)
+        NotificationCenter.default.post(name: .zmPlaybackStateChanged, object: nil)
+        pushNowPlayingInfo()
+    }
+
     private static let storeDir: URL = {
         let fm = FileManager.default
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -199,6 +281,7 @@ final class MusicPlayerService: NSObject {
         let savedMoodRaw = UserDefaults.standard.string(forKey: "zm_mood") ?? "auto"
         currentMood = MoodPreset(rawValue: savedMoodRaw) ?? .auto
         lockLyricsEnabled = UserDefaults.standard.object(forKey: "zm_lock_lyrics") == nil ? true : UserDefaults.standard.bool(forKey: "zm_lock_lyrics")
+        instrumentalMode = UserDefaults.standard.bool(forKey: "zm_instrumental_mode")
         autoplayEnabled = UserDefaults.standard.object(forKey: "zm_autoplay") == nil ? true : UserDefaults.standard.bool(forKey: "zm_autoplay")
         romanizationEnabled = UserDefaults.standard.object(forKey: "zm_romanization") == nil ? true : UserDefaults.standard.bool(forKey: "zm_romanization")
         crossfadeSeconds = UserDefaults.standard.object(forKey: "zm_crossfade_sec") == nil ? 3 : UserDefaults.standard.integer(forKey: "zm_crossfade_sec")
@@ -366,16 +449,30 @@ final class MusicPlayerService: NSObject {
             }
             var albumGroups: [String: [SongSummary]] = [:]
             var artistGroups: [String: [SongSummary]] = [:]
-            var artistDisplay: [String: String] = [:]
+            var artistVariants: [String: [String: Int]] = [:]
+            func artistCanonicalKey(_ raw: String) -> String {
+                var s = raw.replacingOccurrences(of: "\\s*-\\s*topic\\b", with: "", options: [.regularExpression, .caseInsensitive])
+                s = s.replacingOccurrences(of: "\\b(official|music|channel|vevo|production|productions|entertainment|ent|studio|studios|records|record|audio|media|tv)\\b", with: "", options: [.regularExpression, .caseInsensitive])
+                let norm = TextNorm.normalize(s).replacingOccurrences(of: " ", with: "")
+                return norm.isEmpty ? TextNorm.normalize(raw).replacingOccurrences(of: " ", with: "") : norm
+            }
+            func hasDiacritic(_ s: String) -> Bool {
+                return s.folding(options: .diacriticInsensitive, locale: Locale(identifier: "vi_VN")) != s
+            }
+            func isAllUpper(_ s: String) -> Bool {
+                let letters = s.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+                guard letters.count >= 4 else { return false }
+                return letters.allSatisfy { CharacterSet.uppercaseLetters.contains($0) }
+            }
             for s in playable {
                 let alb = s.displayAlbum
                 if !alb.isEmpty { albumGroups[alb, default: []].append(s) }
                 let rawA = s.displayArtist
                 let prim = rawA.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? rawA
                 let cleanA = prim.isEmpty ? rawA : prim
-                let keyA = cleanA.lowercased()
-                if artistDisplay[keyA] == nil { artistDisplay[keyA] = cleanA }
+                let keyA = artistCanonicalKey(cleanA)
                 artistGroups[keyA, default: []].append(s)
+                artistVariants[keyA, default: [:]][cleanA, default: 0] += 1
             }
             let builtAlbums = albumGroups.map { (name, items) in
                 let ordered = SongSummary.sortAlbumTracks(items)
@@ -388,8 +485,13 @@ final class MusicPlayerService: NSObject {
                 return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }.map { (name: $0.name, artist: $0.artist, representativeId: $0.representativeId, songs: $0.songs, normKey: $0.normKey) }
             let builtArtists = artistGroups.map { (key, items) in
-                let name = artistDisplay[key] ?? items[0].displayArtist
-                return (name: name, representativeId: items[0].video_id, songs: items, normKey: TextNorm.normalize(name))
+                let variants = artistVariants[key] ?? [:]
+                let bestName = variants.sorted { a, b in
+                    let aScore = (hasDiacritic(a.key) ? 1000 : 0) + (isAllUpper(a.key) ? -120 : 0) + a.value
+                    let bScore = (hasDiacritic(b.key) ? 1000 : 0) + (isAllUpper(b.key) ? -120 : 0) + b.value
+                    return aScore > bScore
+                }.first?.key ?? items[0].displayArtist
+                return (name: bestName, representativeId: items[0].video_id, songs: items, normKey: TextNorm.normalize(bestName))
             }.sorted {
                 if $0.songs.count != $1.songs.count { return $0.songs.count > $1.songs.count }
                 return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
@@ -1310,7 +1412,7 @@ final class MusicPlayerService: NSObject {
     }
 
     private func cachedStubDetail(videoId: String) -> (SongDetail, URL, Bool)? {
-        guard let cachedURL = CacheManager.shared.localFileIfCached(videoId: videoId) else { return nil }
+        guard let cachedURL = CacheManager.shared.localFileIfCached(videoId: audioCacheKey(for: videoId)) else { return nil }
         let summary = library.first(where: { $0.video_id == videoId })
         let stub = SongDetail(
             video_id: videoId,
@@ -1395,13 +1497,13 @@ final class MusicPlayerService: NSObject {
                     self.serverStatusText = "Đã kết nối"
                     NotificationCenter.default.post(name: .zmServerStatusChanged, object: nil)
                 }
-                if let cachedURL = CacheManager.shared.localFileIfCached(videoId: detail.video_id) {
+                if let cachedURL = CacheManager.shared.localFileIfCached(videoId: self.audioCacheKey(for: detail.video_id)) {
                     completion(.success((detail, cachedURL, true)))
                     return
                 }
-                guard let streamStr = detail.playableURLString(preferredFormat: self.availableFormats[detail.video_id]),
+                guard let streamStr = detail.playableURLString(preferredFormat: self.availableFormats[detail.video_id], instrumental: self.instrumentalMode),
                       let streamURL = URL(string: streamStr) else {
-                    completion(.failure(NSError(domain: "ZunniMusic", code: 4, userInfo: [NSLocalizedDescriptionKey: "Bài này chưa có bản gốc trên kho nhạc."])))
+                    completion(.failure(NSError(domain: "ZunniMusic", code: 4, userInfo: [NSLocalizedDescriptionKey: self.instrumentalMode ? "Bài này chưa có bản Instrumental trên kho nhạc." : "Bài này chưa có bản gốc trên kho nhạc."])))
                     return
                 }
                 completion(.success((detail, streamURL, false)))
@@ -1449,11 +1551,11 @@ final class MusicPlayerService: NSObject {
         currentTime = pendingResumeSeek
         duration = detail.duration ?? 0
         crossfadeStartedForId = nil
-        setStatus(isLocalCache ? "Đang phát từ bộ nhớ máy (0 KB 4G)" : "")
+        setStatus(isLocalCache ? (instrumentalMode ? "Đang phát Instrumental (offline)" : "Đang phát từ bộ nhớ máy (0 KB 4G)") : (instrumentalMode ? "Đang phát bản Instrumental (Beat)" : ""))
         persistLastPlayedMeta(song: detail)
 
         if !isLocalCache {
-            CacheManager.shared.cacheInBackground(videoId: detail.video_id, remoteURL: streamURL)
+            CacheManager.shared.cacheInBackground(videoId: audioCacheKey(for: detail.video_id), remoteURL: streamURL)
         }
 
         if useFadeIn {
@@ -1656,7 +1758,7 @@ final class MusicPlayerService: NSObject {
             guard self.currentSong?.video_id == curId else { return }
             if case .success(let (detail, streamURL, isLocal)) = result {
                 if !isLocal {
-                    CacheManager.shared.cacheInBackground(videoId: detail.video_id, remoteURL: streamURL)
+                    CacheManager.shared.cacheInBackground(videoId: self.audioCacheKey(for: detail.video_id), remoteURL: streamURL)
                 }
                 let asset = AVURLAsset(url: streamURL)
                 asset.loadValuesAsynchronously(forKeys: ["playable", "duration"]) {
@@ -1748,7 +1850,7 @@ final class MusicPlayerService: NSObject {
         currentTime = 0
         duration = detail.duration ?? 0
         crossfadeStartedForId = nil
-        setStatus(isLocalCache ? "Đang phát từ bộ nhớ máy (0 KB 4G)" : "")
+        setStatus(isLocalCache ? (instrumentalMode ? "Đang phát Instrumental (offline)" : "Đang phát từ bộ nhớ máy (0 KB 4G)") : (instrumentalMode ? "Đang phát bản Instrumental (Beat)" : ""))
         persistLastPlayedMeta(song: detail)
         startCrossfadeHandoff(to: streamURL, prewarmedItem: item)
         loadArtwork(for: detail)

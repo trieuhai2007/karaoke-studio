@@ -59,6 +59,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let nextBtn = UIButton(type: .system)
     private let statusLabel = UILabel()
     private let lyricsIconBtn = UIButton(type: .system)
+    private let instToggleBtn = UIButton(type: .system)
     private let queueIconBtn = UIButton(type: .system)
 
     private var artHeightConstraint: NSLayoutConstraint?
@@ -543,6 +544,14 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         lyricsIconBtn.addTarget(self, action: #selector(onToggleLyrics), for: .touchUpInside)
         lyricsIconBtn.enableSpringTap()
 
+        instToggleBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        instToggleBtn.layer.cornerRadius = 15
+        instToggleBtn.layer.borderWidth = 0.6
+        instToggleBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 14, bottom: 5, right: 14)
+        instToggleBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        instToggleBtn.addTarget(self, action: #selector(onToggleInstrumental), for: .touchUpInside)
+        instToggleBtn.enableSpringTap()
+
         queueIconBtn.setImage(TabIcons.queueInfinity(), for: .normal)
         queueIconBtn.layer.cornerRadius = 10
         queueIconBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
@@ -550,9 +559,10 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         queueIconBtn.addTarget(self, action: #selector(onToggleQueue), for: .touchUpInside)
         queueIconBtn.enableSpringTap()
 
-        let footerRow = UIStackView(arrangedSubviews: [lyricsIconBtn, UIView(), queueIconBtn])
+        let footerRow = UIStackView(arrangedSubviews: [lyricsIconBtn, UIView(), instToggleBtn, UIView(), queueIconBtn])
         footerRow.axis = .horizontal
         footerRow.alignment = .center
+        footerRow.distribution = .equalCentering
 
         bottomControls.axis = .vertical
         bottomControls.spacing = 10
@@ -778,6 +788,12 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         lyricsIconBtn.tintColor = mode == 1 ? p.text : p.subText
         queueIconBtn.backgroundColor = mode == 2 ? activeBg : .clear
         queueIconBtn.tintColor = mode == 2 ? p.text : p.subText
+
+        let instOn = svc.instrumentalMode
+        instToggleBtn.setTitle(instOn ? "♪ Instrumental" : "Gốc · Beat", for: .normal)
+        instToggleBtn.backgroundColor = instOn ? p.accent.withAlphaComponent(0.92) : UIColor(white: 1.0, alpha: 0.12)
+        instToggleBtn.layer.borderColor = (instOn ? p.accent : UIColor(white: 1.0, alpha: 0.24)).cgColor
+        instToggleBtn.setTitleColor(instOn ? .white : p.text.withAlphaComponent(0.86), for: .normal)
     }
 
     private func updateLyricDisplayLinkState() {
@@ -818,6 +834,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         miniTitle.text = t
         miniSub.text = svc.currentSong?.displayArtist ?? ""
         syncPlayButtonVisual()
+        syncBottomIcons()
         syncSleepStatus()
         syncStation()
         syncArtwork()
@@ -928,6 +945,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     @objc private func onPlayPause() { svc.togglePlayPause() }
     @objc private func onPrev() { svc.playPrevious() }
     @objc private func onNext() { svc.playNext() }
+    @objc private func onToggleInstrumental() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        svc.instrumentalMode.toggle()
+        syncBottomIcons()
+    }
 
     @objc private func onOpenArtist() {
         guard let song = svc.currentSong,
@@ -969,6 +991,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         let lockTitle = svc.lockLyricsEnabled ? "Tắt lời màn khóa" : "Bật lời màn khóa"
         sheet.addAction(UIAlertAction(title: lockTitle, style: .default) { [weak self] _ in
             self?.svc.lockLyricsEnabled.toggle()
+        })
+        let instTitle = svc.instrumentalMode ? "Chuyển về bản gốc (có lời)" : "Chuyển sang Instrumental (Beat không lời)"
+        sheet.addAction(UIAlertAction(title: instTitle, style: .default) { [weak self] _ in
+            self?.svc.instrumentalMode.toggle()
+            self?.syncBottomIcons()
         })
         let sleepLabel = svc.sleepTimerLabel()
         sheet.addAction(UIAlertAction(title: sleepLabel == "Tắt" ? "Hẹn giờ tắt nhạc..." : "Hẹn giờ tắt (\(sleepLabel))...", style: .default) { [weak self] _ in

@@ -48,6 +48,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     private let titleLabel = UILabel()
     private let filterScroll = UIScrollView()
     private let filterStack = UIStackView()
+    private var filterHeightConstraint: NSLayoutConstraint?
     private var filterBtns: [FilterTab: UIButton] = [:]
     private let tableView = UITableView(frame: .zero, style: .plain)
 
@@ -142,6 +143,8 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         } else {
             searchBar.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4).isActive = true
         }
+        let filterH = filterScroll.heightAnchor.constraint(equalToConstant: 0)
+        filterHeightConstraint = filterH
         NSLayoutConstraint.activate([
             searchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             searchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
@@ -149,7 +152,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             filterScroll.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 2),
             filterScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             filterScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            filterScroll.heightAnchor.constraint(equalToConstant: 36),
+            filterH,
 
             filterStack.topAnchor.constraint(equalTo: filterScroll.topAnchor, constant: 2),
             filterStack.bottomAnchor.constraint(equalTo: filterScroll.bottomAnchor, constant: -2),
@@ -249,11 +252,14 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     private func showBrowseState() {
+        searchGen += 1
+        suggestions = []
         mode = .browse
         filterScroll.isHidden = true
+        filterHeightConstraint?.constant = 0
+        tableView.reloadData()
         tableView.tableFooterView = UIView()
         tableView.tableHeaderView = buildBrowseHeader()
-        tableView.reloadData()
     }
 
     // MARK: - Spotify-style 2-column Browse Topics Header
@@ -323,7 +329,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         art.backgroundColor = UIColor(white: 1.0, alpha: 0.16)
         art.isUserInteractionEnabled = false
         art.transform = CGAffineTransform(rotationAngle: 0.34)
-        if let sampleVid = svc.categoryHubSongs(langCode: item.langCode, limit: 1).first?.video_id {
+        if let sampleVid = svc.searchIndex.first(where: { item.langCode == "mix" || $0.langCode == item.langCode })?.song.video_id {
             if let cached = svc.cachedThumbnail(videoId: sampleVid) {
                 art.image = cached
             } else {
@@ -391,10 +397,17 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             showBrowseState()
             return
         }
+        // Reload IMMEDIATELY after clearing so UITableView never indexes into stale rows on header swap!
+        let prevMode = mode
         mode = .suggestions
-        filterScroll.isHidden = true
-        tableView.tableHeaderView = nil
-        tableView.tableFooterView = UIView()
+        if prevMode != .suggestions {
+            suggestions = [q]
+            filterScroll.isHidden = true
+            filterHeightConstraint?.constant = 0
+            tableView.reloadData()
+            tableView.tableHeaderView = nil
+            tableView.tableFooterView = UIView()
+        }
 
         let artists = svc.cachedArtists
         let albums = svc.cachedAlbums
@@ -442,11 +455,21 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             return
         }
         saveRecentQuery(q)
+        searchGen += 1
+        let gen = searchGen
+        topResult = nil
+        songHits = []
+        albumHits = []
+        artistHits = []
+        relatedAlbums = []
         mode = .results
         activeFilter = .all
         filterScroll.isHidden = false
+        filterHeightConstraint?.constant = 36
         styleFilterChips()
+        tableView.reloadData()
         tableView.tableHeaderView = nil
+        tableView.tableFooterView = UIView()
 
         let norm = TextNorm.normalize(q)
         let entries = svc.searchIndex
@@ -493,7 +516,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             }
 
             DispatchQueue.main.async {
-                guard self.mode == .results else { return }
+                guard self.mode == .results, self.searchGen == gen else { return }
                 self.topResult = best
                 self.songHits = sHits
                 self.albumHits = albHits
@@ -756,6 +779,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         if mode == .browse {
             let cell = tableView.dequeueReusableCell(withIdentifier: "RecentCell") ?? UITableViewCell(style: .default, reuseIdentifier: "RecentCell")
             cell.backgroundColor = .clear
+            guard indexPath.row < recentQueries.count else { return cell }
             cell.imageView?.image = TabIcons.search()
             cell.imageView?.tintColor = p.subText
             cell.textLabel?.text = recentQueries[indexPath.row]
@@ -767,6 +791,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         if mode == .suggestions {
             let cell = tableView.dequeueReusableCell(withIdentifier: "SugCell") ?? UITableViewCell(style: .default, reuseIdentifier: "SugCell")
             cell.backgroundColor = .clear
+            guard indexPath.row < suggestions.count else { return cell }
             cell.imageView?.image = TabIcons.search()
             cell.imageView?.tintColor = p.subText
             let text = suggestions[indexPath.row]
@@ -873,6 +898,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
         }
 
         if indexPath.section == 1 {
+            guard indexPath.row < albumHits.count else { return UITableViewCell() }
             let alb = albumHits[indexPath.row]
             let cell = tableView.dequeueReusableCell(withIdentifier: ArtworkSongCell.reuseId, for: indexPath) as! ArtworkSongCell
             let rep = alb.songs[0]
@@ -881,11 +907,13 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             return cell
         }
         if indexPath.section == 2 {
+            guard indexPath.row < artistHits.count else { return UITableViewCell() }
             let art = artistHits[indexPath.row]
             let cell = tableView.dequeueReusableCell(withIdentifier: ArtistRowCell.reuseId) as? ArtistRowCell ?? ArtistRowCell(style: .default, reuseIdentifier: ArtistRowCell.reuseId)
             cell.configure(name: art.name, count: art.songs.count, repId: art.representativeId, palette: p)
             return cell
         }
+        guard indexPath.row < songHits.count else { return UITableViewCell() }
         let s = songHits[indexPath.row]
         let cell = tableView.dequeueReusableCell(withIdentifier: ArtworkSongCell.reuseId, for: indexPath) as! ArtworkSongCell
         cell.moreBtn.isHidden = false
@@ -900,11 +928,13 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if mode == .browse {
+            guard indexPath.row < recentQueries.count else { return }
             searchBar.setShowsCancelButton(false, animated: true)
             commitSearch(recentQueries[indexPath.row])
             return
         }
         if mode == .suggestions {
+            guard indexPath.row < suggestions.count else { return }
             searchBar.setShowsCancelButton(false, animated: true)
             commitSearch(suggestions[indexPath.row])
             return

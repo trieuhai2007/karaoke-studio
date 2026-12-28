@@ -269,6 +269,111 @@ def lookup_deezer_album_tracks(artist: str, album: str) -> dict | None:
         return None
 
 
+def _clean_album_query(album: str) -> str:
+    s = re.sub(r"(?i)\s*[-–]\s*(single|ep)$", "", album or "").strip()
+    s = re.sub(r"(?i)\s*[\(\[]\s*(deluxe|expanded|remastered|special|bonus|single|ep)[^\)\]]*[\)\]]", "", s).strip()
+    return s or (album or "").strip()
+
+
+def lookup_itunes_album_tracks(artist: str, album: str, countries: tuple[str, ...] = ("VN", "US")) -> dict | None:
+    """Batch-fetch album metadata (year, genre, track_number, disc_number) from iTunes in 2 calls."""
+    global _itunes_blocked_until
+    if not album.strip() or time.time() < _itunes_blocked_until:
+        return None
+    primary_artist = re.split(r"[,&/;]|(?:\b(?:feat\.?|ft\.?|x)\b)", artist or "", flags=re.I)[0].strip()
+    clean_alb = _clean_album_query(album)
+    q = f"{primary_artist} {clean_alb}".strip() if primary_artist else clean_alb
+    norm_alb = _norm(clean_alb)
+    norm_art = _norm(primary_artist)
+    best_cid = 0
+    best_score = -1
+
+    for country in countries:
+        if time.time() < _itunes_blocked_until:
+            return None
+        try:
+            _throttle("itunes", 3.1)
+            res = requests.get(
+                _ITUNES_SEARCH_URL,
+                params={"term": q, "media": "music", "entity": "album", "limit": "6", "country": country},
+                headers=_HEADERS,
+                timeout=6,
+            )
+            if res.status_code in (403, 429):
+                _itunes_blocked_until = time.time() + 45.0
+                return None
+            if res.status_code != 200:
+                continue
+            for c in (res.json() or {}).get("results") or []:
+                if not isinstance(c, dict):
+                    continue
+                cn = _norm(_clean_album_query(str(c.get("collectionName") or "")))
+                ca = _norm(str(c.get("artistName") or ""))
+                if not cn:
+                    continue
+                sc = 0
+                if cn == norm_alb:
+                    sc += 6
+                elif norm_alb and (norm_alb in cn or cn in norm_alb):
+                    sc += 3
+                else:
+                    continue
+                if norm_art and (norm_art == ca or norm_art in ca or ca in norm_art):
+                    sc += 4
+                if sc > best_score:
+                    best_score = sc
+                    best_cid = int(c.get("collectionId") or 0)
+            if best_cid > 0 and best_score >= 6:
+                break
+        except Exception as exc:
+            logger.debug("iTunes album search (%s) failed: %s", country, exc)
+
+    if best_cid <= 0 or best_score < 6 or time.time() < _itunes_blocked_until:
+        return None
+    try:
+        _throttle("itunes", 3.1)
+        lres = requests.get(
+            "https://itunes.apple.com/lookup",
+            params={"id": str(best_cid), "entity": "song", "limit": "100"},
+            headers=_HEADERS,
+            timeout=6,
+        )
+        if lres.status_code in (403, 429):
+            _itunes_blocked_until = time.time() + 45.0
+            return None
+        if lres.status_code != 200:
+            return None
+        rows = (lres.json() or {}).get("results") or []
+        if not rows:
+            return None
+        col = rows[0] if rows[0].get("wrapperType") == "collection" else {}
+        rel = str(col.get("releaseDate") or "")
+        year = int(rel[:4]) if len(rel) >= 4 and rel[:4].isdigit() else 0
+        genre = str(col.get("primaryGenreName") or "").strip()
+        tracks_by_norm: dict[str, dict] = {}
+        for r in rows:
+            if not isinstance(r, dict) or r.get("wrapperType") != "track":
+                continue
+            tn = _norm(str(r.get("trackName") or ""))
+            if not tn:
+                continue
+            tracks_by_norm[tn] = {
+                "track_number": int(r.get("trackNumber") or 0),
+                "disc_number": int(r.get("discNumber") or 1),
+                "duration": int(round((r.get("trackTimeMillis") or 0) / 1000.0)),
+                "title": str(r.get("trackName") or ""),
+            }
+        return {
+            "album": str(col.get("collectionName") or album).strip(),
+            "year": year,
+            "genre": genre,
+            "tracks": tracks_by_norm,
+        }
+    except Exception as exc:
+        logger.debug("iTunes album lookup failed: %s", exc)
+        return None
+
+
 def _norm(s: str) -> str:
     text = unicodedata.normalize("NFKD", s or "").lower()
     text = "".join(ch for ch in text if not unicodedata.combining(ch))

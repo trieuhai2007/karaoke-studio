@@ -116,7 +116,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 3
-        case 1: return 3
+        case 1: return 4
         case 2: return 3
         default: return 3
         }
@@ -124,7 +124,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let p = theme.palette
-        let isValueRow = (indexPath.section == 1 && (indexPath.row == 0 || indexPath.row == 2))
+        let isValueRow = (indexPath.section == 1 && (indexPath.row == 0 || indexPath.row == 3))
             || (indexPath.section == 2 && indexPath.row <= 1)
             || (indexPath.section == 3)
         let cell = UITableViewCell(style: isValueRow ? .value1 : .subtitle, reuseIdentifier: nil)
@@ -179,6 +179,15 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 sw.addTarget(self, action: #selector(onToggleAutoplay(_:)), for: .valueChanged)
                 cell.accessoryView = sw
                 cell.selectionStyle = .none
+            } else if indexPath.row == 2 {
+                cell.textLabel?.text = "Chế độ Instrumental (Beat)"
+                cell.detailTextLabel?.text = "Chỉ phát nhạc nền không lời — hợp khi đi ngủ, đi tắm"
+                let sw = UISwitch()
+                sw.isOn = svc.instrumentalMode
+                sw.onTintColor = p.accent
+                sw.addTarget(self, action: #selector(onToggleInstrumental(_:)), for: .valueChanged)
+                cell.accessoryView = sw
+                cell.selectionStyle = .none
             } else {
                 cell.textLabel?.text = "Hẹn giờ tắt nhạc"
                 cell.detailTextLabel?.text = svc.sleepTimerLabel()
@@ -210,7 +219,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.5.3"
+                cell.detailTextLabel?.text = "v0.5.3.1"
                 cell.selectionStyle = .none
             }
         }
@@ -222,7 +231,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
         switch (indexPath.section, indexPath.row) {
         case (1, 0):
             showCrossfadePicker()
-        case (1, 2):
+        case (1, 3):
             showSleepTimerPicker()
         case (2, 1):
             showCacheLimitPicker()
@@ -259,6 +268,10 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
 
     @objc private func onToggleAutoplay(_ sender: UISwitch) {
         svc.autoplayEnabled = sender.isOn
+    }
+
+    @objc private func onToggleInstrumental(_ sender: UISwitch) {
+        svc.instrumentalMode = sender.isOn
     }
 
     private func showCrossfadePicker() {

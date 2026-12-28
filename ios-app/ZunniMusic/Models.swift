@@ -128,17 +128,28 @@ struct SongSummary: Codable {
 
     var langCode: String {
         let c = (category ?? "").lowercased()
-        if c == "vi" || c == "en" || c == "kr" || c == "jp" || c == "cn" {
-            return c
-        }
-        let hay = displayTitle + " " + displayArtist
+        let g = (genre ?? "").lowercased()
+        if g.contains("k-pop") || g.contains("kpop") || g.contains("korean") { return "kr" }
+        if g.contains("j-pop") || g.contains("jpop") || g.contains("japanese") || g.contains("anime") { return "jp" }
+        if g.contains("v-pop") || g.contains("vpop") || g.contains("vietnamese") || g.contains("bolero") { return "vi" }
+        if g.contains("c-pop") || g.contains("cpop") || g.contains("mandopop") || g.contains("cantopop") { return "cn" }
+
+        let cleanedTitle = displayTitle.replacingOccurrences(
+            of: "\\s*[\\(\\[]\\s*(?:cùng với|feat\\.?|ft\\.?)[^\\)\\]]*[\\)\\]]",
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        let hay = cleanedTitle + " " + displayArtist
         if zmHasRange(hay, 0xAC00...0xD7AF) { return "kr" }
         if zmHasRange(hay, 0x3040...0x30FF) { return "jp" }
-        if zmHasRange(hay, 0x4E00...0x9FFF) { return "cn" }
         let viChars = CharacterSet(charactersIn: "àáảãạăắằẳẵặâấầẩẫậèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵđÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴĐ")
         if hay.rangeOfCharacter(from: viChars) != nil {
             return "vi"
         }
+        if c == "vi" || c == "en" || c == "kr" || c == "jp" || c == "cn" {
+            return c
+        }
+        if zmHasRange(hay, 0x4E00...0x9FFF) { return "cn" }
         let normA = TextNorm.normalize(displayArtist)
         for k in SongSummary.zmKpopArtists where normA.contains(k) { return "kr" }
         for j in SongSummary.zmJpopArtists where normA.contains(j) { return "jp" }
@@ -175,6 +186,7 @@ struct SongDetail: Decodable {
     let music_url: String?
     let music_mp3_url: String?
     let original_url: String?
+    let instrumental_url: String?
     let ttml: String?
     let lrc: String?
     let category: String?
@@ -200,7 +212,8 @@ struct SongDetail: Decodable {
         year: Int? = nil,
         genre: String? = nil,
         track_number: Int? = nil,
-        disc_number: Int? = nil
+        disc_number: Int? = nil,
+        instrumental_url: String? = nil
     ) {
         self.video_id = video_id
         self.title = title
@@ -212,6 +225,7 @@ struct SongDetail: Decodable {
         self.music_url = music_url
         self.music_mp3_url = music_mp3_url
         self.original_url = original_url
+        self.instrumental_url = instrumental_url
         self.ttml = ttml
         self.lrc = lrc
         self.category = category
@@ -235,7 +249,10 @@ struct SongDetail: Decodable {
         return (album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func playableURLString(preferredFormat: String?) -> String? {
+    func playableURLString(preferredFormat: String?, instrumental: Bool = false) -> String? {
+        if instrumental, let inst = instrumental_url, !inst.isEmpty {
+            return inst
+        }
         if preferredFormat == "mp3" {
             if let mp3 = music_mp3_url, !mp3.isEmpty { return mp3 }
             if let m = music_url, !m.isEmpty { return m }
