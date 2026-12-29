@@ -64,6 +64,8 @@ def validate_and_normalize(data: dict, cache_dir: Path) -> tuple[dict, int]:
             "accent_hex_2": str(pl.get("accent_hex_2") or "").strip(),
             "song_ids": song_ids,
         }
+        if pl.get("instrumental_default"):
+            entry["instrumental_default"] = True
         normalized_playlists.append(entry)
         warn = f" | MISSING={len(missing)} {missing[:5]}" if missing else " | missing=0"
         print(f"  - {pid} | '{title}' | cover={entry['cover_key']} | songs={len(song_ids)}{warn}")
@@ -72,7 +74,7 @@ def validate_and_normalize(data: dict, cache_dir: Path) -> tuple[dict, int]:
         "version": int(data.get("version") or 1),
         "updated_at": int(data.get("updated_at") or int(time.time())),
         "section_kicker": str(data.get("section_kicker") or "PLAYLIST NỔI BẬT").strip(),
-        "section_title": str(data.get("section_title") or "Tuyển chọn theo mùa").strip(),
+        "section_title": str(data.get("section_title") or "Tuyển chọn nổi bật").strip(),
         "playlists": normalized_playlists,
     }
     return out, total_missing

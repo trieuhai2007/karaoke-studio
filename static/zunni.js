@@ -24,6 +24,7 @@
     playableIds: new Set(),
     formatsMap: {},
     featuredPlaylists: [],
+    featuredSectionTitle: "Playlist nổi bật",
     artistsIndex: new Map(), // canonical -> { name, songs[], albums Set }
     albumsIndex: new Map(),  // key -> { key, title, artist, songs[], year, coverVid }
     bootLoaded: false,
@@ -341,6 +342,22 @@
     </svg>`;
   }
 
+  function fpTitle(fp) {
+    return (fp && (fp.title || fp.name)) || "Playlist nổi bật";
+  }
+
+  function fpSub(fp) {
+    return (fp && (fp.subtitle || fp.description)) || "";
+  }
+
+  function enableInstrumentalForStudy(fpName) {
+    if (!state.instrumentalMode) {
+      state.instrumentalMode = true;
+      updateInstrumentalButtons();
+      toast(`Đã bật chế độ Không lời (Instrumental) cho ${fpName}`);
+    }
+  }
+
   function featuredGradient(fp) {
     const c1 = fp.accent_hex || fp.accentHex || "#FA243C";
     const c2 = fp.accent_hex_2 || fp.accentHex2 || "#8E1B47";
@@ -395,6 +412,7 @@
         const fpData = await fpRes.value.json();
         const list = Array.isArray(fpData) ? fpData : (fpData.playlists || fpData.featured || []);
         state.featuredPlaylists = list;
+        if (fpData && fpData.section_title) state.featuredSectionTitle = fpData.section_title;
         syncSavedFeaturedPlaylists();
       }
 
@@ -495,14 +513,15 @@
       if (!pl.isFeatured || !pl.featuredId) continue;
       const remote = state.featuredPlaylists.find((f) => f.id === pl.featuredId);
       if (remote && Array.isArray(remote.song_ids)) {
-        pl.name = remote.name || pl.name;
-        pl.description = remote.description || pl.description;
+        pl.name = fpTitle(remote) || pl.name;
+        pl.description = fpSub(remote) || pl.description;
         pl.songIds = remote.song_ids.slice();
         pl.coverKey = remote.cover_key || pl.coverKey;
         pl.coverUrl = remote.cover_url || pl.coverUrl;
         pl.accentHex = remote.accent_hex || pl.accentHex;
         pl.accentHex2 = remote.accent_hex_2 || pl.accentHex2;
         pl.kicker = remote.kicker || pl.kicker;
+        pl.instrumentalDefault = Boolean(remote.instrumental_default);
         changed = true;
       }
     }
@@ -1733,8 +1752,8 @@
     } else {
       state.store.playlists.unshift({
         id: "fp_" + fp.id,
-        name: fp.name,
-        description: fp.description || "",
+        name: fpTitle(fp),
+        description: fpSub(fp),
         songIds: (fp.song_ids || []).slice(),
         isFeatured: true,
         featuredId: fp.id,
@@ -1743,6 +1762,7 @@
         accentHex: fp.accent_hex,
         accentHex2: fp.accent_hex_2,
         kicker: fp.kicker,
+        instrumentalDefault: Boolean(fp.instrumental_default),
       });
       toast("Đã lưu playlist nổi bật (tự động đồng bộ)");
     }
@@ -1999,14 +2019,14 @@
       ${state.featuredPlaylists.length ? `
       <section class="section">
         <div class="section-head">
-          <h2 class="section-title">Playlist nổi bật</h2>
+          <h2 class="section-title">${escapeHtml(state.featuredSectionTitle || "Playlist nổi bật")}</h2>
         </div>
         <div class="mix-grid">
           ${state.featuredPlaylists.map((fp) => `<button type="button" class="gradient-card" data-fp-id="${escapeHtml(fp.id)}" style="background:${featuredGradient(fp)}">
             <div>
               <div class="gc-kicker">${escapeHtml(fp.kicker || "Nổi bật")}</div>
-              <div class="gc-title">${escapeHtml(fp.name)}</div>
-              <div class="gc-sub">${(fp.song_ids || []).length} bài hát · Đồng bộ tự động</div>
+              <div class="gc-title">${escapeHtml(fpTitle(fp))}</div>
+              <div class="gc-sub">${escapeHtml(fpSub(fp) ? `${fpSub(fp)} · ` : "")}${(fp.song_ids || []).length} bài hát</div>
             </div>
             <div class="gc-emblem">${fp.cover_url ? `<img src="${escapeHtml(fp.cover_url)}" style="width:100%;height:100%;border-radius:12px;object-fit:cover;"/>` : renderEmblemSvg(fp.cover_key)}</div>
           </button>`).join("")}
@@ -2557,7 +2577,7 @@
           <h1 class="dh-title">${escapeHtml(pl.name)}</h1>
           <div class="dh-meta">${escapeHtml(pl.description || "")}${pl.description ? " · " : ""}${songs.length} bài hát</div>
           <div class="dh-actions">
-            <button type="button" class="btn-primary" id="pl-play">Phát</button>
+            <button type="button" class="btn-primary" id="pl-play">${pl.instrumentalDefault ? "Phát Không lời" : "Phát"}</button>
             <button type="button" class="btn-secondary" id="pl-shuffle">Trộn bài</button>
             <button type="button" class="btn-secondary" id="pl-del" style="color:#E53935;">Xóa playlist</button>
           </div>
@@ -2566,9 +2586,13 @@
       ${songs.length ? `<div class="song-list" id="pl-songs">${songs.map((s, i) => songRowHtml(s, i)).join("")}</div>` : `<div class="empty-state"><h4>Playlist trống</h4><p>Dùng nút ⋯ trên bất kỳ bài hát nào để thêm vào playlist này.</p></div>`}
     `;
     const pBtn = document.getElementById("pl-play");
-    if (pBtn && songs.length) pBtn.addEventListener("click", () => playSong(songs[0], { context: "playlist", queue: songs.slice(1) }));
+    if (pBtn && songs.length) pBtn.addEventListener("click", () => {
+      if (pl.instrumentalDefault) enableInstrumentalForStudy(pl.name);
+      playSong(songs[0], { context: "playlist", queue: songs.slice(1) });
+    });
     const sBtn = document.getElementById("pl-shuffle");
     if (sBtn && songs.length) sBtn.addEventListener("click", () => {
+      if (pl.instrumentalDefault) enableInstrumentalForStudy(pl.name);
       const sh = songs.slice().sort(() => Math.random() - 0.5);
       playSong(sh[0], { context: "playlist", queue: sh.slice(1) });
     });
@@ -2592,6 +2616,10 @@
     const songs = (fp.song_ids || []).map((id) => state.songById.get(id)).filter(Boolean);
     const isSaved = state.store.playlists.some((p) => p.isFeatured && p.featuredId === fp.id);
 
+    const title = fpTitle(fp);
+    const sub = fpSub(fp);
+    const isInstPl = Boolean(fp.instrumental_default);
+
     mv.innerHTML = `
       <div class="detail-hero" style="background:${featuredGradient(fp)};color:#fff;border:none;">
         <div class="dh-art" style="background:rgba(255,255,255,0.14);">
@@ -2599,10 +2627,10 @@
         </div>
         <div class="dh-info">
           <div class="dh-kicker" style="color:rgba(255,255,255,0.88);">${escapeHtml(fp.kicker || "Playlist nổi bật")}</div>
-          <h1 class="dh-title">${escapeHtml(fp.name)}</h1>
-          <div class="dh-meta" style="color:rgba(255,255,255,0.88);">${escapeHtml(fp.description || "")}${fp.description ? " · " : ""}${songs.length} bài hát</div>
+          <h1 class="dh-title">${escapeHtml(title)}</h1>
+          <div class="dh-meta" style="color:rgba(255,255,255,0.88);">${escapeHtml(sub)}${sub ? " · " : ""}${songs.length} bài hát</div>
           <div class="dh-actions">
-            <button type="button" class="btn-primary" id="fp-play" style="background:#fff;color:#111;">Phát</button>
+            <button type="button" class="btn-primary" id="fp-play" style="background:#fff;color:#111;">${isInstPl ? "Phát Không lời" : "Phát"}</button>
             <button type="button" class="btn-secondary" id="fp-shuffle" style="background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);">Trộn bài</button>
             <button type="button" class="btn-secondary" id="fp-save" style="background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);">${isSaved ? "✓ Đã lưu" : "+ Lưu vào Thư viện"}</button>
           </div>
@@ -2611,14 +2639,26 @@
       <div class="song-list" id="fp-songs">${songs.map((s, i) => songRowHtml(s, i)).join("")}</div>
     `;
     const pBtn = document.getElementById("fp-play");
-    if (pBtn && songs.length) pBtn.addEventListener("click", () => playSong(songs[0], { context: "playlist", queue: songs.slice(1) }));
+    if (pBtn && songs.length) pBtn.addEventListener("click", () => {
+      if (isInstPl) enableInstrumentalForStudy(title);
+      playSong(songs[0], { context: "playlist", queue: songs.slice(1) });
+    });
     const sBtn = document.getElementById("fp-shuffle");
     if (sBtn && songs.length) sBtn.addEventListener("click", () => {
+      if (isInstPl) enableInstrumentalForStudy(title);
       const sh = songs.slice().sort(() => Math.random() - 0.5);
       playSong(sh[0], { context: "playlist", queue: sh.slice(1) });
     });
     document.getElementById("fp-save").addEventListener("click", () => toggleSaveFeaturedPlaylist(fp));
-    bindSongListEvents(document.getElementById("fp-songs"), songs, "playlist");
+    const fpListEl = document.getElementById("fp-songs");
+    if (isInstPl && fpListEl) {
+      fpListEl.addEventListener("click", (ev) => {
+        if (ev.target.closest(".song-row") && !ev.target.closest("[data-artist-link], [data-fav-vid], [data-more-vid]")) {
+          enableInstrumentalForStudy(title);
+        }
+      }, true);
+    }
+    bindSongListEvents(fpListEl, songs, "playlist");
   }
 
   // -------------------------------------------------------------------
