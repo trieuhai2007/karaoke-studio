@@ -3196,21 +3196,62 @@ async function selectSearchResult(item) {
   }, true);
 }
 
+function buildZunniSecretSearchRow() {
+  const isEn = (() => { try { return localStorage.getItem("ks_lang") === "en"; } catch (_) { return false; } })();
+  const sub = isEn ? "this is app's secrectt" : "sít rịc của app đóooo";
+  const row = document.createElement("div");
+  row.className = "song-item clickable stagger-in";
+  row.style.cssText = "border:1px solid rgba(250,36,60,0.35);background:linear-gradient(90deg,rgba(250,36,60,0.14),rgba(124,58,237,0.08));";
+  row.innerHTML = `
+    <div style="width:46px;height:46px;border-radius:8px;flex-shrink:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#FF4D64,#FA243C);box-shadow:0 4px 12px rgba(250,36,60,0.35);" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 10l1.5-5h15L21 10"/>
+        <path d="M3 10c0 1.4 1.1 2.5 2.5 2.5S8 11.4 8 10c0 1.4 1.1 2.5 2.5 2.5S13 11.4 13 10c0 1.4 1.1 2.5 2.5 2.5S18 11.4 18 10c0 1.4 1.1 2.5 2.5 2.5"/>
+        <path d="M5 12.5V20h14v-7.5"/>
+        <path d="M9.5 20v-4.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V20" fill="rgba(255,255,255,0.28)"/>
+        <path d="M3 20h18"/>
+      </svg>
+    </div>
+    <div class="song-meta">
+      <div class="song-title">zunni</div>
+      <div class="song-sub">${escapeHtml(sub)}</div>
+    </div>
+  `;
+  row.onclick = () => {
+    closeSearchPanel();
+    openZunniMusicPlayer();
+  };
+  return row;
+}
+
 async function runDirectSearch(queryText) {
   const panel = document.getElementById("search-results-panel");
   if (!panel) return;
+  const isZunniSecret = String(queryText || "").trim().toLowerCase().includes("zunni");
   panel.classList.add("open");
   panel.innerHTML = `<div style="padding:10px;font-size:13px;color:var(--muted);">🔍 Đang tìm trong thư viện & YouTube Music cho "${escapeHtml(queryText)}"...</div>`;
+  if (isZunniSecret) {
+    panel.innerHTML = "";
+    panel.appendChild(buildZunniSecretSearchRow());
+  }
   try {
     const res = await fetch(`/api/search?q=${encodeURIComponent(queryText)}&limit=8`);
     const data = window.safeJson ? await window.safeJson(res) : await res.json();
     if (!res.ok) throw new Error(data.detail || `Lỗi tìm kiếm (HTTP ${res.status})`);
     const list = data.results || [];
     if (!list.length) {
-      panel.innerHTML = `<div style="padding:10px;font-size:13px;color:var(--muted);">Không tìm thấy bài phù hợp.</div>`;
+      if (isZunniSecret) {
+        panel.innerHTML = "";
+        panel.appendChild(buildZunniSecretSearchRow());
+      } else {
+        panel.innerHTML = `<div style="padding:10px;font-size:13px;color:var(--muted);">Không tìm thấy bài phù hợp.</div>`;
+      }
       return;
     }
     panel.innerHTML = "";
+    if (isZunniSecret) {
+      panel.appendChild(buildZunniSecretSearchRow());
+    }
     const head = document.createElement("div");
     head.style.cssText = "display:flex;justify-content:space-between;align-items:center;padding:4px 8px;font-size:12px;color:var(--muted);";
     const localNote = data.local_count ? ` (${data.local_count} có sẵn)` : "";
@@ -3252,7 +3293,12 @@ async function runDirectSearch(queryText) {
       panel.appendChild(row);
     });
   } catch (e) {
-    panel.innerHTML = `<div style="padding:10px;font-size:13px;color:#ff6b81;">Lỗi tìm kiếm: ${escapeHtml(e.message)}</div>`;
+    if (isZunniSecret) {
+      panel.innerHTML = "";
+      panel.appendChild(buildZunniSecretSearchRow());
+    } else {
+      panel.innerHTML = `<div style="padding:10px;font-size:13px;color:#ff6b81;">Lỗi tìm kiếm: ${escapeHtml(e.message)}</div>`;
+    }
   }
 }
 
@@ -5017,6 +5063,31 @@ document.addEventListener("fullscreenchange", () => {
 
 // ================= KEYBOARD SHORTCUTS =================
 
+// Hidden shortcut: Karaoke Studio -> Zunni Music Web Player
+function openZunniMusicPlayer() {
+  const h = window.location.hostname || "";
+  const target = (h === "localhost" || h === "127.0.0.1") ? "/static/zunni.html" : "/zunni";
+  window.location.href = target;
+}
+(function bindHiddenZunniShortcut() {
+  let taps = 0;
+  let lastTapAt = 0;
+  const onTap = () => {
+    const now = Date.now();
+    taps = now - lastTapAt <= 900 ? taps + 1 : 1;
+    lastTapAt = now;
+    if (taps >= 3) {
+      taps = 0;
+      openZunniMusicPlayer();
+    }
+  };
+  document.addEventListener("click", (e) => {
+    if (e.target && e.target.closest("#empty-state .idle-orb, #empty-state h2")) {
+      onTap();
+    }
+  });
+})();
+
 document.addEventListener("keydown", (e) => {
   const tag = (e.target?.tagName || "").toLowerCase();
   if (e.key === "Escape") {
@@ -5040,6 +5111,11 @@ document.addEventListener("keydown", (e) => {
   if (tapSyncActive && e.key === " ") {
     e.preventDefault();
     tapSyncStampCurrent();
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === "m" || e.key === "M")) {
+    e.preventDefault();
+    openZunniMusicPlayer();
     return;
   }
   if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;

@@ -4,6 +4,7 @@
 
   const VI_TO_EN = {
     // Page & Brand
+    "sít rịc của app đóooo": "this is app's secrectt",
     "Karaoke Studio — Karaoke nhà nấu, không lo bể beat": "Karaoke Studio — Home-Brewed AI Karaoke",
     "Karaoke nhà nấu, không lo bể beat": "Home-Brewed AI Karaoke, Crystal-Clear Beats",
     "Karaoke nhà nấu, không lo bể beat — chọn ngay một lối vào để bắt đầu hát nhé!":
