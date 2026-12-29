@@ -689,9 +689,16 @@
 
     // Update lyrics loading state
     state.lyricsLines = [];
+    state.amllRawLines = [];
     state.lyricsHasSync = false;
     state.lyricsRawPlain = "";
     state.activeLyricIdx = -1;
+    if (amllPlayer) {
+      try {
+        amllPlayer.setLyricLines([]);
+        if (amllPlayer.pause) amllPlayer.pause();
+      } catch (_) {}
+    }
     renderLyrics();
 
     let detail = null;
@@ -728,6 +735,7 @@
       try {
         await d.play();
         state.isPlaying = true;
+        syncAmllPlaybackState(true);
       } catch (err) {
         state.isPlaying = false;
         if (err && err.name !== "AbortError") {
@@ -756,6 +764,7 @@
         state.activeDeck = 1 - state.activeDeck;
         state.isPlaying = true;
         state.isBuffering = false;
+        syncAmllPlaybackState(true);
         const steps = 24;
         const intervalMs = Math.max(40, (fadeSec * 1000) / steps);
         let step = 0;
@@ -822,7 +831,8 @@
       function onMeta() {
         d.removeEventListener("loadedmetadata", onMeta);
         try { d.currentTime = Math.min(t, d.duration || t); } catch (_) {}
-        if (wasPlaying) d.play().catch(() => {});
+        if (wasPlaying) d.play().then(() => syncAmllPlaybackState(true)).catch(() => {});
+        else syncAmllPlaybackState(true);
         state.isBuffering = false;
         updatePlayerUI();
       },
@@ -921,6 +931,7 @@
       if (idx !== state.activeDeck) return;
       state.isBuffering = true;
       updatePlayerUI();
+      syncAmllPlaybackState(false);
     });
     deck.addEventListener("playing", () => {
       if (idx !== state.activeDeck) return;
@@ -928,12 +939,14 @@
       state.isPlaying = true;
       updatePlayerUI();
       refreshPlayingRows();
+      syncAmllPlaybackState(false);
     });
     deck.addEventListener("pause", () => {
       if (idx !== state.activeDeck || state.isCrossfading) return;
       state.isPlaying = false;
       updatePlayerUI();
       refreshPlayingRows();
+      syncAmllPlaybackState(false);
     });
     deck.addEventListener("ended", () => {
       if (idx !== state.activeDeck) return;
@@ -1129,6 +1142,19 @@
     });
   }
 
+  function syncAmllPlaybackState(isSeek) {
+    if (!amllPlayer) return;
+    const curMs = Math.max(0, Math.round(((currentDeck().currentTime || 0) * 1000) + state.lyricsOffsetMs));
+    if (isSeek) {
+      try { amllPlayer.setCurrentTime(curMs, true); } catch (_) {}
+    }
+    if (state.isPlaying && !state.isBuffering) {
+      if (amllPlayer.resume) { try { amllPlayer.resume(); } catch (_) {} }
+    } else {
+      if (amllPlayer.pause) { try { amllPlayer.pause(); } catch (_) {} }
+    }
+  }
+
   function ensureAmllPlayer() {
     if (amllPlayer) return amllPlayer;
     if (!window.AMLL || !window.AMLL.LyricPlayer) return null;
@@ -1144,6 +1170,7 @@
         const line = e.line && e.line.getLine ? e.line.getLine() : e.line;
         if (line && typeof line.startTime === "number") {
           currentDeck().currentTime = Math.max(0, (line.startTime - state.lyricsOffsetMs) / 1000);
+          syncAmllPlaybackState(true);
         }
       } catch (_) {}
     });
@@ -1192,9 +1219,13 @@
     });
     player.setLyricLines(lines);
     amllLastFrameMs = performance.now();
+    if (player.resetScroll) {
+      try { player.resetScroll(); } catch (_) {}
+    }
     if (player.calcLayout) {
       try { player.calcLayout(true); } catch (_) {}
     }
+    syncAmllPlaybackState(true);
   }
 
   function parseLrcLyrics(lrcText) {
@@ -1968,18 +1999,33 @@
     const q = state.searchQuery.trim();
     const normQ = normalizeText(q);
 
-    if (!normQ) {
+    // Keep #page-search-input mounted so Mobile/Tablet never loses focus while typing
+    let wrap = document.getElementById("search-results-wrap");
+    if (!wrap) {
       mv.innerHTML = `
         <div class="page-header">
           <div>
-            <div class="page-kicker">Khám phá theo chủ đề</div>
+            <div class="page-kicker">Tìm kiếm & Khám phá</div>
             <h1 class="page-title">Tìm kiếm</h1>
           </div>
         </div>
         <div class="topbar-search-wrap" style="max-width:100%;margin-bottom:22px;display:flex;" id="inline-search-box">
           <svg class="topbar-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
-          <input id="page-search-input" type="search" value="${escapeHtml(q)}" placeholder="Tìm bài hát, nghệ sĩ, album..." style="width:100%;height:44px;padding:0 16px 0 42px;border-radius:12px;border:1px solid var(--hairline-strong);background:var(--bg-elevated);font-size:15px;outline:none;" />
+          <input id="page-search-input" type="search" value="${escapeHtml(state.searchQuery)}" placeholder="Tìm bài hát, nghệ sĩ, album..." style="width:100%;height:44px;padding:0 16px 0 42px;border-radius:12px;border:1px solid var(--hairline-strong);background:var(--bg-elevated);font-size:15px;outline:none;" />
         </div>
+        <div id="search-results-wrap"></div>`;
+      const ps = document.getElementById("page-search-input");
+      if (ps) ps.addEventListener("input", onSearchInput);
+      wrap = document.getElementById("search-results-wrap");
+    } else {
+      const ps = document.getElementById("page-search-input");
+      if (ps && document.activeElement !== ps && ps.value !== state.searchQuery) {
+        ps.value = state.searchQuery;
+      }
+    }
+
+    if (!normQ) {
+      wrap.innerHTML = `
         <section class="section">
           <div class="section-head"><h2 class="section-title">Chủ đề nổi bật</h2></div>
           <div class="topics-grid">
@@ -1990,11 +2036,9 @@
             </button>`).join("")}
           </div>
         </section>`;
-      mv.querySelectorAll("[data-topic]").forEach((btn) => {
+      wrap.querySelectorAll("[data-topic]").forEach((btn) => {
         btn.addEventListener("click", () => navigate("topic", { id: btn.dataset.topic }));
       });
-      const ps = document.getElementById("page-search-input");
-      if (ps) ps.addEventListener("input", onSearchInput);
       return;
     }
 
@@ -2017,13 +2061,7 @@
       { id: "albums", label: `Album (${matchedAlbums.length})` },
     ];
 
-    mv.innerHTML = `
-      <div class="page-header">
-        <div>
-          <div class="page-kicker">Kết quả tìm kiếm</div>
-          <h1 class="page-title">“${escapeHtml(q)}”</h1>
-        </div>
-      </div>
+    wrap.innerHTML = `
       <div class="chips-row">
         ${filters.map((f) => `<button type="button" class="chip ${state.searchFilter === f.id ? "active" : ""}" data-sf="${f.id}">${f.label}</button>`).join("")}
       </div>
@@ -2081,19 +2119,19 @@
       </section>` : ""}
     `;
 
-    mv.querySelectorAll("[data-sf]").forEach((c) => {
+    wrap.querySelectorAll("[data-sf]").forEach((c) => {
       c.addEventListener("click", () => {
         state.searchFilter = c.dataset.sf;
         renderSearch(mv);
       });
     });
-    mv.querySelectorAll("[data-artist-open]").forEach((el) => {
+    wrap.querySelectorAll("[data-artist-open]").forEach((el) => {
       el.addEventListener("click", () => navigate("artist", { name: el.dataset.artistOpen }));
     });
-    mv.querySelectorAll("[data-album-key]").forEach((el) => {
+    wrap.querySelectorAll("[data-album-key]").forEach((el) => {
       el.addEventListener("click", () => navigate("album", { key: el.dataset.albumKey }));
     });
-    const tp = mv.querySelector("[data-top-play]");
+    const tp = wrap.querySelector("[data-top-play]");
     if (tp) tp.addEventListener("click", () => {
       const s = state.songById.get(tp.dataset.topPlay);
       if (s) playSong(s, { context: "search" });
@@ -2798,8 +2836,11 @@
     if (open) {
       updatePlayerUI();
       if (state.npRightTab === "queue") renderNpQueue();
-      else if (amllPlayer && amllPlayer.calcLayout) {
-        setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 60);
+      else {
+        syncAmllPlaybackState(true);
+        if (amllPlayer && amllPlayer.calcLayout) {
+          setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 60);
+        }
       }
     }
   }
@@ -2903,7 +2944,10 @@
       const rect = e.currentTarget.getBoundingClientRect();
       const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
       const d = currentDeck();
-      if (d.duration) d.currentTime = pct * d.duration;
+      if (d.duration) {
+        d.currentTime = pct * d.duration;
+        syncAmllPlaybackState(true);
+      }
     });
     document.getElementById("pb-volume").addEventListener("input", (e) => {
       state.volume = Number(e.target.value);
@@ -2965,7 +3009,10 @@
     });
     document.getElementById("np-seek").addEventListener("input", (e) => {
       const d = currentDeck();
-      if (d.duration) d.currentTime = (Number(e.target.value) / 100) * d.duration;
+      if (d.duration) {
+        d.currentTime = (Number(e.target.value) / 100) * d.duration;
+        syncAmllPlaybackState(true);
+      }
     });
 
     // NP Right / Mobile tabs
@@ -2990,6 +3037,7 @@
           state.npRightTab = "lyrics";
           document.getElementById("np-lyrics-stage").classList.remove("hidden");
           document.getElementById("np-queue-stage").classList.add("hidden");
+          syncAmllPlaybackState(true);
           if (amllPlayer && amllPlayer.calcLayout) {
             setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 30);
           }
@@ -3032,10 +3080,10 @@
       else if (e.key === "q" || e.key === "Q") setDrawerOpen(!(state.drawerOpen && state.drawerTab === "queue"), "queue");
       else if (e.key === "ArrowRight") {
         if (e.shiftKey) playNext();
-        else { const d = currentDeck(); d.currentTime = Math.min(d.duration || 0, d.currentTime + 5); }
+        else { const d = currentDeck(); d.currentTime = Math.min(d.duration || 0, d.currentTime + 5); syncAmllPlaybackState(true); }
       } else if (e.key === "ArrowLeft") {
         if (e.shiftKey) playPrev();
-        else { const d = currentDeck(); d.currentTime = Math.max(0, d.currentTime - 5); }
+        else { const d = currentDeck(); d.currentTime = Math.max(0, d.currentTime - 5); syncAmllPlaybackState(true); }
       }
     });
   }
