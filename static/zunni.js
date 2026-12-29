@@ -1291,6 +1291,26 @@
     });
   }
 
+  function restoreAmllAfterShow() {
+    if (!amllPlayer || !state.lyricsHasSync || !state.amllRawLines.length) return;
+    const curMs = Math.max(0, Math.round(((currentDeck().currentTime || 0) * 1000) + state.lyricsOffsetMs));
+    requestAnimationFrame(() => {
+      try {
+        if (amllPlayer.calcLayout) amllPlayer.calcLayout(true);
+        if (amllPlayer.rebuildLyricView) amllPlayer.rebuildLyricView(curMs);
+        if (amllPlayer.resetScroll) amllPlayer.resetScroll();
+        amllPlayer.setCurrentTime(curMs, true);
+        if (state.isPlaying && !state.isBuffering) {
+          if (amllPlayer.resume) amllPlayer.resume();
+        } else {
+          if (amllPlayer.pause) amllPlayer.pause();
+        }
+        amllPlayer.update(0);
+        amllLastFrameMs = performance.now();
+      } catch (_) {}
+    });
+  }
+
   function syncAmllPlaybackState(isSeek) {
     if (!amllPlayer) return;
     const curMs = Math.max(0, Math.round(((currentDeck().currentTime || 0) * 1000) + state.lyricsOffsetMs));
@@ -3071,12 +3091,7 @@
       startMeshLoop();
       updatePlayerUI();
       if (state.npRightTab === "queue") renderNpQueue();
-      else {
-        syncAmllPlaybackState(true);
-        if (amllPlayer && amllPlayer.calcLayout) {
-          setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 60);
-        }
-      }
+      else restoreAmllAfterShow();
     }
   }
 
@@ -3257,9 +3272,11 @@
         document.querySelectorAll(".np-rtab").forEach((x) => x.classList.toggle("active", x.dataset.npRtab === state.npRightTab));
         document.getElementById("np-lyrics-stage").classList.toggle("hidden", state.npRightTab !== "lyrics");
         document.getElementById("np-queue-stage").classList.toggle("hidden", state.npRightTab !== "queue");
-        if (state.npRightTab === "queue") renderNpQueue();
-        else if (amllPlayer && amllPlayer.calcLayout) {
-          setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 30);
+        if (state.npRightTab === "queue") {
+          if (amllPlayer && amllPlayer.pause) { try { amllPlayer.pause(); } catch (_) {} }
+          renderNpQueue();
+        } else {
+          restoreAmllAfterShow();
         }
       });
     });
@@ -3272,15 +3289,15 @@
           state.npRightTab = "lyrics";
           document.getElementById("np-lyrics-stage").classList.remove("hidden");
           document.getElementById("np-queue-stage").classList.add("hidden");
-          syncAmllPlaybackState(true);
-          if (amllPlayer && amllPlayer.calcLayout) {
-            setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 30);
-          }
+          restoreAmllAfterShow();
         } else if (state.npMobileMode === "queue") {
           state.npRightTab = "queue";
           document.getElementById("np-lyrics-stage").classList.add("hidden");
           document.getElementById("np-queue-stage").classList.remove("hidden");
+          if (amllPlayer && amllPlayer.pause) { try { amllPlayer.pause(); } catch (_) {} }
           renderNpQueue();
+        } else {
+          if (amllPlayer && amllPlayer.pause) { try { amllPlayer.pause(); } catch (_) {} }
         }
       });
     });
