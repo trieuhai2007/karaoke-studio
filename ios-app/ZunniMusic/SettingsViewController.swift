@@ -219,7 +219,7 @@ final class SettingsViewController: UIViewController, UITableViewDataSource, UIT
                 cell.detailTextLabel?.text = "\(svc.availableIds.count) sẵn sàng"
             } else {
                 cell.textLabel?.text = "Zunni Music (iOS 12+)"
-                cell.detailTextLabel?.text = "v0.5.5.1"
+                cell.detailTextLabel?.text = "v0.5.5.2"
                 cell.selectionStyle = .none
             }
         }

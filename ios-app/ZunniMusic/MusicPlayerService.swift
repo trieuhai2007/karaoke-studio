@@ -56,6 +56,13 @@ final class MusicPlayerService: NSObject {
     private var preloadedNext: (videoId: String, detail: SongDetail, streamURL: URL, isLocal: Bool, item: AVPlayerItem)?
     private var preloadInFlightId: String?
     private var lockedUpcomingSong: SongSummary?
+    private var prefetchedDetails: [String: (detail: SongDetail, fetchedAt: Date)] = [:]
+    private var prefetchOrder: [String] = []
+    private var prefetchGeneration: Int = 0
+    private var prefetchRescheduleWork: DispatchWorkItem?
+    private var currentTrackStabilized = false
+    private let maxPrefetchUpcoming = 3
+    private let signedDetailReuseTTL: TimeInterval = 240 // 4 min (< 8 min Worker signed URL TTL)
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
@@ -230,10 +237,18 @@ final class MusicPlayerService: NSObject {
         }
     }
 
+    private func configurePlayerItem(_ item: AVPlayerItem) {
+        item.preferredForwardBufferDuration = 12.0
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
+    }
+
     private func hotSwapStream(url: URL, resumeAt: Double, shouldPlay: Bool, statusText: String) {
         cancelCrossfade()
+        cancelUpcomingPrefetch()
+        currentTrackStabilized = false
         detachPlayerObservers()
         let item = AVPlayerItem(url: url)
+        configurePlayerItem(item)
         if let existing = player {
             existing.volume = 1.0
             existing.replaceCurrentItem(with: item)
@@ -1178,6 +1193,7 @@ final class MusicPlayerService: NSObject {
             queue.append(song)
             if queue.count == 1 { invalidatePreloadedNext() }
         }
+        rescheduleUpcomingPrefetchIfStable()
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
@@ -1187,6 +1203,7 @@ final class MusicPlayerService: NSObject {
         if preloadedNext?.videoId == removed.video_id || lockedUpcomingSong?.video_id == removed.video_id {
             invalidatePreloadedNext()
         }
+        rescheduleUpcomingPrefetchIfStable()
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
@@ -1200,12 +1217,14 @@ final class MusicPlayerService: NSObject {
         let item = queue.remove(at: src)
         queue.insert(item, at: dst)
         if src == 0 || dst == 0 { invalidatePreloadedNext() }
+        rescheduleUpcomingPrefetchIfStable()
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
     func clearQueue() {
         queue.removeAll()
         invalidatePreloadedNext()
+        cancelUpcomingPrefetch()
         NotificationCenter.default.post(name: .zmQueueChanged, object: nil)
     }
 
@@ -1729,7 +1748,7 @@ final class MusicPlayerService: NSObject {
                 return
             }
             var req = URLRequest(url: url)
-            req.setValue("ZunniMusic-iOS12/0.5.5.1", forHTTPHeaderField: "User-Agent")
+            req.setValue("ZunniMusic-iOS12/0.5.5.2", forHTTPHeaderField: "User-Agent")
             self.session.dataTask(with: req) { [weak self] data, _, _ in
                 guard let data = data, let img = UIImage(data: data) else {
                     DispatchQueue.main.async { completion(fallback) }
@@ -1854,6 +1873,8 @@ final class MusicPlayerService: NSObject {
 
     func loadAndPlay(videoId: String, pushHistory: Bool = true, context: PlaybackContext? = nil) {
         bgCacheWorkItem?.cancel()
+        cancelUpcomingPrefetch()
+        currentTrackStabilized = false
         sleepFadeTimer?.invalidate()
         sleepFadeTimer = nil
         cancelCrossfade()
@@ -1912,12 +1933,53 @@ final class MusicPlayerService: NSObject {
         return (stub, cachedURL, true)
     }
 
+    private func cacheSongDetail(_ detail: SongDetail) {
+        prefetchedDetails[detail.video_id] = (detail: detail, fetchedAt: Date())
+        prefetchOrder.removeAll { $0 == detail.video_id }
+        prefetchOrder.append(detail.video_id)
+        while prefetchOrder.count > 8 {
+            let old = prefetchOrder.removeFirst()
+            prefetchedDetails.removeValue(forKey: old)
+        }
+    }
+
+    private func freshCachedDetail(for videoId: String) -> SongDetail? {
+        guard let entry = prefetchedDetails[videoId] else { return nil }
+        if Date().timeIntervalSince(entry.fetchedAt) < signedDetailReuseTTL {
+            return entry.detail
+        }
+        prefetchedDetails.removeValue(forKey: videoId)
+        prefetchOrder.removeAll { $0 == videoId }
+        return nil
+    }
+
+    private func resolveDetailOutcome(_ detail: SongDetail) -> Result<(SongDetail, URL, Bool), NSError> {
+        if let cachedURL = CacheManager.shared.localFileIfCached(videoId: audioCacheKey(for: detail.video_id)) {
+            return .success((detail, cachedURL, true))
+        }
+        guard let streamStr = detail.playableURLString(preferredFormat: availableFormats[detail.video_id], instrumental: instrumentalMode),
+              let streamURL = URL(string: streamStr) else {
+            return .failure(NSError(domain: "ZunniMusic", code: 4, userInfo: [NSLocalizedDescriptionKey: instrumentalMode ? "Bài này chưa có bản Instrumental trên kho nhạc." : "Bài này chưa có bản gốc trên kho nhạc."]))
+        }
+        return .success((detail, streamURL, false))
+    }
+
     private func fetchSongDetail(
         videoId: String,
         token: UUID? = nil,
         retriesLeft: Int = 1,
         completion: @escaping (Result<(SongDetail, URL, Bool), NSError>) -> Void
     ) {
+        if let fresh = freshCachedDetail(for: videoId) {
+            let outcome = resolveDetailOutcome(fresh)
+            if case .success = outcome {
+                DispatchQueue.main.async {
+                    if let tok = token, self.detailRequestToken != tok { return }
+                    completion(outcome)
+                }
+                return
+            }
+        }
         guard let encoded = videoId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let url = URL(string: baseURL + "/api/songs/" + encoded) else {
             completion(.failure(NSError(domain: "ZunniMusic", code: 1, userInfo: [NSLocalizedDescriptionKey: "Mã bài hát không hợp lệ."])))
@@ -1977,16 +2039,8 @@ final class MusicPlayerService: NSObject {
                     self.serverStatusText = "Đã kết nối"
                     NotificationCenter.default.post(name: .zmServerStatusChanged, object: nil)
                 }
-                if let cachedURL = CacheManager.shared.localFileIfCached(videoId: self.audioCacheKey(for: detail.video_id)) {
-                    completion(.success((detail, cachedURL, true)))
-                    return
-                }
-                guard let streamStr = detail.playableURLString(preferredFormat: self.availableFormats[detail.video_id], instrumental: self.instrumentalMode),
-                      let streamURL = URL(string: streamStr) else {
-                    completion(.failure(NSError(domain: "ZunniMusic", code: 4, userInfo: [NSLocalizedDescriptionKey: self.instrumentalMode ? "Bài này chưa có bản Instrumental trên kho nhạc." : "Bài này chưa có bản gốc trên kho nhạc."])))
-                    return
-                }
-                completion(.success((detail, streamURL, false)))
+                self.cacheSongDetail(detail)
+                completion(self.resolveDetailOutcome(detail))
             }
         }
         if token != nil {
@@ -2024,7 +2078,9 @@ final class MusicPlayerService: NSObject {
         invalidatePreloadedNext()
 
         currentSong = detail
+        cacheSongDetail(detail)
         isRestoredPlaceholder = false
+        currentTrackStabilized = false
         currentArtwork = cachedThumbnail(videoId: detail.video_id)
         lyrics = LyricsParser.parse(ttml: detail.ttml, lrc: detail.lrc)
         activeLyricIndex = -1
@@ -2138,6 +2194,14 @@ final class MusicPlayerService: NSObject {
                 }
             }
             self.updateActiveLyric()
+            if !self.currentTrackStabilized, self.isPlaying, !self.isBuffering, let cur = self.currentSong, !cur.video_id.hasPrefix("local:") {
+                let isLocalCurrent = CacheManager.shared.isCached(videoId: self.audioCacheKey(for: cur.video_id))
+                let threshold: Double = isLocalCurrent ? 1.5 : 4.0
+                if self.currentTime >= threshold {
+                    self.currentTrackStabilized = true
+                    self.startPostStabilizePrefetch()
+                }
+            }
             self.maybePreloadNextSong()
             self.maybeStartAutoCrossfade()
             if self.sleepEndOfSong, self.sleepFadeTimer == nil, self.duration > 15.0 {
@@ -2157,6 +2221,7 @@ final class MusicPlayerService: NSObject {
     private func setupMainPlayer(with url: URL) {
         detachPlayerObservers()
         let item = AVPlayerItem(url: url)
+        configurePlayerItem(item)
         if let existing = player {
             existing.volume = 1.0
             existing.replaceCurrentItem(with: item)
@@ -2178,6 +2243,7 @@ final class MusicPlayerService: NSObject {
         detachPlayerObservers()
 
         let nextItem = prewarmedItem ?? AVPlayerItem(url: nextURL)
+        configurePlayerItem(nextItem)
         let incoming = AVPlayer(playerItem: nextItem)
         incoming.volume = 0.0
         configureAudioSession()
@@ -2206,6 +2272,129 @@ final class MusicPlayerService: NSObject {
                 self.fadePlayer = nil
                 incoming.volume = 1.0
             }
+        }
+    }
+
+    private func resolveUpcomingSongs(limit: Int = 3) -> [SongSummary] {
+        let curId = currentSong?.video_id
+        var out: [SongSummary] = []
+        var seen = Set<String>()
+        if let cid = curId { seen.insert(cid) }
+
+        for s in queue {
+            if !seen.contains(s.video_id) {
+                seen.insert(s.video_id)
+                out.append(s)
+                if out.count >= limit { return out }
+            }
+        }
+        if autoplayEnabled || repeatMode == .all || shuffleEnabled {
+            if let locked = lockedUpcomingSong, !seen.contains(locked.video_id) {
+                seen.insert(locked.video_id)
+                out.append(locked)
+                if out.count >= limit { return out }
+            }
+            let seed: SongSummary? = currentSong.map { cur in
+                searchById[cur.video_id]?.song ?? SongSummary(
+                    video_id: cur.video_id,
+                    title: cur.title,
+                    artist: cur.artist,
+                    album: cur.album,
+                    duration: cur.duration,
+                    category: cur.category,
+                    updated_at: nil
+                )
+            }
+            let moodForNext: MoodPreset = activeStationName != nil ? currentMood : .auto
+            let recs = recommendedSongs(limit: max(8, limit * 2), forMood: moodForNext, useGlobalTaste: seed == nil, seedSong: seed)
+            for s in recs {
+                if !seen.contains(s.video_id) {
+                    seen.insert(s.video_id)
+                    out.append(s)
+                    if out.count >= limit { break }
+                }
+            }
+        }
+        return out
+    }
+
+    private func cancelUpcomingPrefetch() {
+        prefetchRescheduleWork?.cancel()
+        prefetchRescheduleWork = nil
+        prefetchGeneration += 1
+    }
+
+    private func rescheduleUpcomingPrefetchIfStable() {
+        guard currentTrackStabilized, isPlaying, !isBuffering else { return }
+        prefetchRescheduleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.startPostStabilizePrefetch()
+        }
+        prefetchRescheduleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    /// Runs strictly sequentially after the current stream stabilizes:
+    /// 1) Current track's companion audio (Instrumental <-> Original) for instant mode toggling.
+    /// 2) Up to 3 upcoming songs from Queue / Next up (detail + current mode + companion Instrumental + thumb).
+    private func startPostStabilizePrefetch() {
+        guard CacheManager.shared.maxCacheMB > 0,
+              isPlaying,
+              !isBuffering,
+              let cur = currentSong,
+              !cur.video_id.hasPrefix("local:") else { return }
+
+        prefetchGeneration += 1
+        let gen = prefetchGeneration
+        let primaryIsInst = instrumentalMode
+        let companionIsInst = !primaryIsInst
+
+        func isStillValid() -> Bool {
+            return self.prefetchGeneration == gen && self.isPlaying && !self.isBuffering && CacheManager.shared.maxCacheMB > 0
+        }
+
+        func cacheMode(detail: SongDetail, instrumental: Bool, done: @escaping () -> Void) {
+            guard isStillValid() else { return }
+            let key = audioCacheKey(for: detail.video_id, instrumental: instrumental)
+            if CacheManager.shared.isCached(videoId: key) {
+                done()
+                return
+            }
+            guard let urlStr = detail.playableURLString(preferredFormat: availableFormats[detail.video_id], instrumental: instrumental),
+                  let remoteURL = URL(string: urlStr) else {
+                done()
+                return
+            }
+            CacheManager.shared.downloadNow(videoId: key, remoteURL: remoteURL, bypassLimit: false) { _ in
+                DispatchQueue.main.async { done() }
+            }
+        }
+
+        let upcoming = resolveUpcomingSongs(limit: maxPrefetchUpcoming)
+        var idx = 0
+
+        func prefetchNextUpcoming() {
+            guard isStillValid(), idx < upcoming.count else { return }
+            let song = upcoming[idx]
+            idx += 1
+            fetchThumbnail(videoId: song.video_id) { _ in }
+            fetchSongDetail(videoId: song.video_id) { [weak self] result in
+                guard self != nil, isStillValid() else { return }
+                guard case .success(let (detail, _, _)) = result else {
+                    prefetchNextUpcoming()
+                    return
+                }
+                cacheMode(detail: detail, instrumental: primaryIsInst) {
+                    cacheMode(detail: detail, instrumental: companionIsInst) {
+                        prefetchNextUpcoming()
+                    }
+                }
+            }
+        }
+
+        // First warm companion mode of the CURRENT song so switching Original <-> Instrumental is instant!
+        cacheMode(detail: cur, instrumental: companionIsInst) {
+            prefetchNextUpcoming()
         }
     }
 
@@ -2329,7 +2518,9 @@ final class MusicPlayerService: NSObject {
         }
         invalidatePreloadedNext()
         currentSong = detail
+        cacheSongDetail(detail)
         isRestoredPlaceholder = false
+        currentTrackStabilized = false
         currentArtwork = cachedThumbnail(videoId: detail.video_id)
         lyrics = LyricsParser.parse(ttml: detail.ttml, lrc: detail.lrc)
         activeLyricIndex = -1
@@ -2435,6 +2626,7 @@ final class MusicPlayerService: NSObject {
 
     func pause() {
         bgCacheWorkItem?.cancel()
+        cancelUpcomingPrefetch()
         cancelCrossfade()
         player?.pause()
         isPlaying = false

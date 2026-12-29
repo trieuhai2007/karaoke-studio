@@ -1,0 +1,35 @@
+{
+  "name": "Zunni Music",
+  "short_name": "Zunni Music",
+  "description": "High-end personal music streaming with AMLL synced lyrics, Instrumental hot-swap, and smart radio autoplay.",
+  "start_url": "/zunni",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#FA243C",
+  "background_color": "#09090D",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/static/music-icon-120.png",
+      "sizes": "120x120",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/music-icon-152.png",
+      "sizes": "152x152",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/music-icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/music-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

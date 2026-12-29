@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Zunni Music" />
+  <meta name="theme-color" content="#FA243C" id="meta-theme-color" />
+  <title>Zunni Music</title>
+  <link rel="manifest" href="/static/zunni-manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/music-icon-180.png" />
+  <link rel="apple-touch-icon" sizes="152x152" href="/static/music-icon-152.png" />
+  <link rel="apple-touch-icon" sizes="120x120" href="/static/music-icon-120.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/static/music-icon-512.png" />
+  <link rel="stylesheet" href="/static/zunni.css?v=0.5.5.2" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Left Sidebar (Desktop / Tablet) -->
+    <aside id="sidebar" class="sidebar" aria-label="Điều hướng chính">
+      <div class="sidebar-brand" data-nav="home">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">Zunni Music</span>
+          <span class="brand-badge">WEB</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button type="button" class="nav-item active" data-tab="home">
+          <span class="nav-icon icon-outline">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+          </span>
+          <span class="nav-icon icon-filled">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.4L2.6 10.2a1 1 0 0 0 .64 1.77H4v8.03A1 1 0 0 0 5 21h4.5a.5.5 0 0 0 .5-.5V15a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v5.5a.5.5 0 0 0 .5.5H19a1 1 0 0 0 1-1v-8.03h.76a1 1 0 0 0 .64-1.77L12 2.4z"/></svg>
+          </span>
+          <span>Khám phá</span>
+        </button>
+
+        <button type="button" class="nav-item" data-tab="search">
+          <span class="nav-icon icon-outline">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+          </span>
+          <span class="nav-icon icon-filled">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.8"/><path d="M20.2 20.2l-3.9-3.9"/></svg>
+          </span>
+          <span>Tìm kiếm</span>
+        </button>
+
+        <button type="button" class="nav-item" data-tab="library">
+          <span class="nav-icon icon-outline">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="14" rx="2.5"/><path d="M7 3h10"/><path d="M9.5 11.5h5"/></svg>
+          </span>
+          <span class="nav-icon icon-filled">
+            <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="2.5" width="11" height="2" rx="1"/><rect x="3.5" y="6" width="17" height="15" rx="3"/><rect x="8.5" y="11" width="7" height="2" rx="1" fill="var(--bg-sidebar)"/></svg>
+          </span>
+          <span>Thư viện</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-divider"></div>
+
+      <div class="sidebar-section-label">Bộ sưu tập</div>
+      <div class="sidebar-quick">
+        <button type="button" class="sidebar-link" data-route="favorites">
+          <span class="sl-dot sl-fav">♥</span>
+          <span>Bài hát yêu thích</span>
+        </button>
+        <button type="button" class="sidebar-link" data-route="recent">
+          <span class="sl-dot sl-rec">↺</span>
+          <span>Nghe gần đây</span>
+        </button>
+        <button type="button" class="sidebar-link" data-route="all-songs">
+          <span class="sl-dot sl-all">♪</span>
+          <span>Toàn bộ kho nhạc</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-label">Playlist</span>
+        <button type="button" id="btn-sidebar-new-pl" class="icon-circle-xs" title="Tạo playlist mới" aria-label="Tạo playlist mới">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+      <div id="sidebar-playlists" class="sidebar-playlists"></div>
+
+      <div class="sidebar-footer">
+        <button type="button" id="btn-sidebar-settings" class="sidebar-link">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Cài đặt</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-column">
+      <!-- Sticky Glass Topbar -->
+      <header id="topbar" class="topbar">
+        <div class="topbar-left">
+          <div class="mobile-brand" data-nav="home">
+            <span class="mobile-logo">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+            </span>
+            <span class="mobile-brand-name">Zunni Music</span>
+          </div>
+          <div class="history-btns">
+            <button type="button" id="btn-nav-back" class="icon-btn-sm" title="Quay lại" aria-label="Quay lại" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <button type="button" id="btn-nav-fwd" class="icon-btn-sm" title="Tiến tới" aria-label="Tiến tới" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="topbar-search-wrap">
+          <svg class="topbar-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+          <input id="global-search-input" type="search" placeholder="Tìm bài hát, nghệ sĩ, album..." autocomplete="off" spellcheck="false" />
+          <kbd class="search-kbd">/</kbd>
+          <button type="button" id="global-search-clear" class="search-clear hidden" aria-label="Xóa tìm kiếm">✕</button>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" id="btn-topbar-inst" class="pill-toggle" title="Bật/tắt chế độ Không lời (Phím I)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="14" height="14"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            <span class="hide-sm">Instrumental</span>
+          </button>
+          <button type="button" id="btn-theme-toggle" class="icon-btn-sm" title="Đổi giao diện Sáng / Tối" aria-label="Đổi giao diện Sáng / Tối">
+            <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <button type="button" id="btn-topbar-settings" class="icon-btn-sm" title="Cài đặt" aria-label="Cài đặt">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable View Canvas -->
+      <main id="main-scroll" class="main-scroll">
+        <div id="main-view" class="main-view">
+          <div class="boot-skeleton">
+            <div class="skel-bar skel-title"></div>
+            <div class="skel-grid">
+              <div class="skel-card"></div>
+              <div class="skel-card"></div>
+              <div class="skel-card"></div>
+              <div class="skel-card"></div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- Right Slide-Over Drawer (Desktop Queue / Compact Lyrics) -->
+    <aside id="side-drawer" class="side-drawer" aria-label="Hàng chờ và Lời bài hát">
+      <div class="drawer-header">
+        <div class="drawer-tabs">
+          <button type="button" class="drawer-tab active" data-drawer-tab="queue">Hàng chờ</button>
+          <button type="button" class="drawer-tab" data-drawer-tab="lyrics">Lời bài hát</button>
+        </div>
+        <button type="button" id="btn-drawer-close" class="icon-btn-sm" aria-label="Đóng bảng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+  </div>
+
+  <!-- Bottom Floating Glass Player Bar (Desktop/Tablet) & Floating Pill Mini-Player (Mobile) -->
+  <div id="player-bar" class="player-bar" role="region" aria-label="Trình phát nhạc">
+    <div id="pb-progress-track" class="pb-progress-track">
+      <div id="pb-progress-fill" class="pb-progress-fill"></div>
+    </div>
+
+    <div class="pb-inner">
+      <!-- Track Info -->
+      <div id="pb-meta" class="pb-meta" title="Mở toàn màn hình (Phím F)">
+        <div class="pb-art-wrap">
+          <img id="pb-art" src="" alt="" />
+          <div id="pb-eq" class="zm-eq paused" aria-hidden="true"><span></span><span></span><span></span></div>
+        </div>
+        <div class="pb-text">
+          <div class="pb-title-row">
+            <span id="pb-title" class="pb-title">Chưa phát bài hát</span>
+            <span id="pb-inst-badge" class="badge-inst hidden">Không lời</span>
+          </div>
+          <span id="pb-artist" class="pb-artist">Chọn bài để bắt đầu nghe</span>
+        </div>
+        <button type="button" id="pb-fav" class="icon-btn-sm hide-sm" aria-label="Yêu thích">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 21s-7.5-4.6-9.5-9A5.5 5.5 0 0 1 12 6a5.5 5.5 0 0 1 9.5 6c-2 4.4-9.5 9-9.5 9z"/></svg>
+        </button>
+      </div>
+
+      <!-- Center Controls -->
+      <div class="pb-controls">
+        <button type="button" id="pb-shuffle" class="icon-btn-sm hide-sm" title="Trộn bài" aria-label="Trộn bài">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+        </button>
+        <button type="button" id="pb-prev" class="icon-btn-sm hide-sm" title="Bài trước" aria-label="Bài trước">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/></svg>
+        </button>
+        <button type="button" id="pb-play" class="pb-play-btn" title="Phát / Tạm dừng (Space)" aria-label="Phát hoặc tạm dừng">
+          <svg class="icon-play opt-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="icon-pause hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/></svg>
+          <span class="btn-spinner hidden" aria-hidden="true"></span>
+        </button>
+        <button type="button" id="pb-next" class="icon-btn-sm" title="Bài tiếp" aria-label="Bài tiếp">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2V6zM6 18l8.5-6L6 6v12z"/></svg>
+        </button>
+        <button type="button" id="pb-repeat" class="icon-btn-sm hide-sm" title="Lặp lại" aria-label="Lặp lại">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+          <span id="pb-repeat-one" class="repeat-one-dot hidden">1</span>
+        </button>
+      </div>
+
+      <!-- Right Tools (Desktop/Tablet) -->
+      <div class="pb-tools hide-sm">
+        <span id="pb-time" class="pb-time">0:00 / 0:00</span>
+        <button type="button" id="pb-inst" class="icon-btn-sm" title="Instrumental (Phím I)" aria-label="Chuyển đổi không lời">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        </button>
+        <button type="button" id="pb-lyrics" class="icon-btn-sm" title="Lời bài hát (Phím L)" aria-label="Lời bài hát">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>
+        </button>
+        <button type="button" id="pb-queue" class="icon-btn-sm" title="Hàng chờ (Phím Q)" aria-label="Hàng chờ">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 6h14M3 12h14M3 18h10M18 14v8l4-4-4-4z"/></svg>
+        </button>
+        <div class="vol-wrap">
+          <button type="button" id="pb-mute" class="icon-btn-sm" aria-label="Tắt tiếng">
+            <svg class="vol-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+            <svg class="vol-off hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M23 9l-6 6M17 9l6 6"/></svg>
+          </button>
+          <input id="pb-volume" class="vol-slider" type="range" min="0" max="1" step="0.01" value="1" aria-label="Âm lượng" />
+        </div>
+        <button type="button" id="pb-expand" class="icon-btn-sm" title="Toàn màn hình (Phím F)" aria-label="Mở trình phát toàn màn hình">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Tab Bar -->
+  <nav id="mobile-tabbar" class="mobile-tabbar" aria-label="Điều hướng di động">
+    <button type="button" class="mtab-item" data-tab="library">
+      <span class="nav-icon icon-outline">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="14" rx="2.5"/><path d="M7 3h10"/><path d="M9.5 11.5h5"/></svg>
+      </span>
+      <span class="nav-icon icon-filled">
+        <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="2.5" width="11" height="2" rx="1"/><rect x="3.5" y="6" width="17" height="15" rx="3"/><rect x="8.5" y="11" width="7" height="2" rx="1" fill="var(--bg-tabbar)"/></svg>
+      </span>
+      <span>Thư viện</span>
+    </button>
+
+    <button type="button" class="mtab-item active" data-tab="home">
+      <span class="nav-icon icon-outline">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+      </span>
+      <span class="nav-icon icon-filled">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.4L2.6 10.2a1 1 0 0 0 .64 1.77H4v8.03A1 1 0 0 0 5 21h4.5a.5.5 0 0 0 .5-.5V15a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v5.5a.5.5 0 0 0 .5.5H19a1 1 0 0 0 1-1v-8.03h.76a1 1 0 0 0 .64-1.77L12 2.4z"/></svg>
+      </span>
+      <span>Khám phá</span>
+    </button>
+
+    <button type="button" class="mtab-item" data-tab="search">
+      <span class="nav-icon icon-outline">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+      </span>
+      <span class="nav-icon icon-filled">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.8"/><path d="M20.2 20.2l-3.9-3.9"/></svg>
+      </span>
+      <span>Tìm kiếm</span>
+    </button>
+  </nav>
+
+  <!-- Full-Screen Now Playing Overlay (ALWAYS DARK full-bleed ambient mesh) -->
+  <section id="np-overlay" class="np-overlay" aria-hidden="true" aria-label="Đang phát toàn màn hình">
+    <div class="np-backdrop">
+      <div id="np-bg-img-a" class="np-bg-art active"></div>
+      <div id="np-bg-img-b" class="np-bg-art"></div>
+      <div class="np-mesh-orb orb-1"></div>
+      <div class="np-mesh-orb orb-2"></div>
+      <div class="np-mesh-orb orb-3"></div>
+      <div class="np-scrim"></div>
+    </div>
+
+    <div class="np-topbar">
+      <button type="button" id="np-close" class="np-icon-btn" title="Thu nhỏ (Esc)" aria-label="Thu nhỏ">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <div class="np-mobile-tabs">
+        <button type="button" class="np-mtab active" data-np-view="player">Đang phát</button>
+        <button type="button" class="np-mtab" data-np-view="lyrics">Lời bài hát</button>
+        <button type="button" class="np-mtab" data-np-view="queue">Hàng chờ</button>
+      </div>
+      <div class="np-top-actions">
+        <span id="np-buffer-pill" class="np-status-pill hidden">Đang đệm...</span>
+        <button type="button" id="np-more" class="np-icon-btn" title="Tùy chọn" aria-label="Tùy chọn bài hát">
+          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="np-content" data-np-mode="player">
+      <!-- Left Column: Artwork + Transport -->
+      <div class="np-left">
+        <div class="np-art-stage">
+          <div id="np-art-card" class="np-art-card paused">
+            <img id="np-art-img" src="" alt="" />
+          </div>
+        </div>
+
+        <div class="np-info-row">
+          <div class="np-titles">
+            <div id="np-title" class="np-title">Chưa phát bài hát</div>
+            <div class="np-artist-line">
+              <button type="button" id="np-artist-btn" class="np-artist-btn">—</button>
+              <span id="np-quality-tag" class="np-quality-tag hidden">M4A 256k</span>
+            </div>
+          </div>
+          <div class="np-info-actions">
+            <button type="button" id="np-fav" class="np-icon-btn" aria-label="Yêu thích">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7.5-4.6-9.5-9A5.5 5.5 0 0 1 12 6a5.5 5.5 0 0 1 9.5 6c-2 4.4-9.5 9-9.5 9z"/></svg>
+            </button>
+            <button type="button" id="np-add-pl" class="np-icon-btn" title="Thêm vào playlist" aria-label="Thêm vào playlist">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="np-seek-wrap">
+          <input id="np-seek" class="np-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Thanh tua bài hát" />
+          <div class="np-times">
+            <span id="np-time-cur">0:00</span>
+            <span id="np-time-rem">-0:00</span>
+          </div>
+        </div>
+
+        <div class="np-transport">
+          <button type="button" id="np-shuffle" class="np-icon-btn" title="Trộn bài" aria-label="Trộn bài">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+          </button>
+          <button type="button" id="np-prev" class="np-ctrl-btn" title="Bài trước" aria-label="Bài trước">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2.2v12H6V6zm3.2 6l9 6V6l-9 6z"/></svg>
+          </button>
+          <button type="button" id="np-play" class="np-play-btn" title="Phát / Tạm dừng" aria-label="Phát hoặc tạm dừng">
+            <svg class="icon-play opt-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <svg class="icon-pause hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/></svg>
+            <span class="btn-spinner hidden" aria-hidden="true"></span>
+          </button>
+          <button type="button" id="np-next" class="np-ctrl-btn" title="Bài tiếp" aria-label="Bài tiếp">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.8 6H18v12h-2.2V6zM5.8 18l9-6-9-6v12z"/></svg>
+          </button>
+          <button type="button" id="np-repeat" class="np-icon-btn" title="Lặp lại" aria-label="Lặp lại">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            <span id="np-repeat-one" class="repeat-one-dot hidden">1</span>
+          </button>
+        </div>
+
+        <div class="np-bottom-pills">
+          <button type="button" id="np-inst-btn" class="np-pill-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="15" height="15"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            <span>Bản gốc</span>
+          </button>
+          <button type="button" id="np-roman-btn" class="np-pill-btn" title="Hiện phiên âm (Romaji/Pinyin)">
+            <span>Aa</span>
+          </button>
+          <button type="button" id="np-sleep-btn" class="np-pill-btn" title="Hẹn giờ tắt nhạc">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="15" height="15"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span id="np-sleep-label">Hẹn giờ</span>
+          </button>
+          <button type="button" id="np-autoplay-btn" class="np-pill-btn active" title="Tự động phát Radio">
+            <span>∞</span>
+            <span class="hide-xs">Autoplay</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Column: Synced AMLL Lyrics / Queue -->
+      <div class="np-right">
+        <div class="np-right-tabs">
+          <button type="button" class="np-rtab active" data-np-rtab="lyrics">Lời bài hát</button>
+          <button type="button" class="np-rtab" data-np-rtab="queue">Hàng chờ</button>
+        </div>
+        <div id="np-lyrics-stage" class="np-lyrics-stage">
+          <div class="lyrics-empty">Chưa có lời đồng bộ cho bài hát này.</div>
+        </div>
+        <div id="np-queue-stage" class="np-queue-stage hidden"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" aria-hidden="true">
+    <div id="modal-card" class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modal-title">Tùy chọn</h3>
+        <button type="button" id="modal-close" class="icon-btn-sm" aria-label="Đóng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Dual Audio Decks for Crossfade & Instant Swap -->
+  <audio id="audio-deck-a" preload="auto" crossorigin="anonymous"></audio>
+  <audio id="audio-deck-b" preload="auto" crossorigin="anonymous"></audio>
+
+  <script src="/static/zunni.js?v=0.5.5.2"></script>
+</body>
+</html>
