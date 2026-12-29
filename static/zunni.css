@@ -96,6 +96,14 @@ button:disabled {
   cursor: default;
 }
 
+a {
+  color: inherit;
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
 img {
   display: block;
   user-select: none;
@@ -887,6 +895,10 @@ img {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.sr-artist a {
+  color: inherit;
+  text-decoration: none;
 }
 .sr-artist a:hover { text-decoration: underline; color: var(--text); }
 .sr-album {
@@ -1724,6 +1736,19 @@ img {
   mask-image: linear-gradient(180deg, transparent 0%, #000 14%, #000 84%, transparent 100%);
   -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 14%, #000 84%, transparent 100%);
   scrollbar-width: none;
+}
+.np-lyrics-stage.amll-active {
+  padding: 0;
+  overflow: hidden;
+  mask-image: none;
+  -webkit-mask-image: none;
+  --amll-lp-font-size: clamp(22px, 2.5vw, 32px);
+  --amll-lp-color: #FFFFFF;
+  --amll-lp-hover-bg-color: rgba(255, 255, 255, 0.09);
+}
+#np-amll-host {
+  width: 100%;
+  height: 100%;
 }
 .np-lyrics-stage::-webkit-scrollbar,
 .np-queue-stage::-webkit-scrollbar { display: none; }

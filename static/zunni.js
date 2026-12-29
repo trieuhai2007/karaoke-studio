@@ -70,6 +70,7 @@
 
     // Lyrics
     lyricsLines: [], // { start, end, text, roman, words: [{start, end, text}] }
+    amllRawLines: [],
     lyricsHasSync: false,
     lyricsRawPlain: "",
     lyricsOffsetMs: 0,
@@ -1035,6 +1036,28 @@
     return (Number(m[1] || 0) * 3600) + (Number(m[2]) * 60) + parseFloat(m[3]);
   }
 
+  let amllPlayer = null;
+  let amllLastFrameMs = 0;
+
+  function sanitizeTtmlForAMLL(rawText) {
+    let s = String(rawText || "").replace(/^\uFEFF/, "").trim();
+    if (!s) return "";
+    s = s.replace(/<tt(\b[^>]*)>/i, (full, attrs) => {
+      let extra = "";
+      if (!/\bxmlns\s*=/.test(attrs)) extra += ' xmlns="http://www.w3.org/ns/ttml"';
+      if (/\bitunes:/i.test(s) && !/\bxmlns:itunes\s*=/.test(attrs)) extra += ' xmlns:itunes="http://music.apple.com/lyric-ttml-internal"';
+      if (/\bttm:/i.test(s) && !/\bxmlns:ttm\s*=/.test(attrs)) extra += ' xmlns:ttm="http://www.w3.org/ns/ttml#metadata"';
+      if (/\btts:/i.test(s) && !/\bxmlns:tts\s*=/.test(attrs)) extra += ' xmlns:tts="http://www.w3.org/ns/ttml#styling"';
+      return `<tt${attrs}${extra}>`;
+    });
+    let autoIdx = 1;
+    s = s.replace(/<p(\b[^>]*)>/gi, (full, attrs) => {
+      if (/\bitunes:key\s*=|\bkey\s*=/i.test(attrs)) return full;
+      return `<p itunes:key="L${autoIdx++}"${attrs}>`;
+    });
+    return s;
+  }
+
   function parseTtmlLyrics(xmlText) {
     const parser = new DOMParser();
     const doc = parser.parseFromString(xmlText, "application/xml");
@@ -1056,25 +1079,122 @@
           if (role === "x-translation" || role === "x-bg") return;
           const wb = parseTimestampSec(node.getAttribute("begin"));
           const we = parseTimestampSec(node.getAttribute("end")) || wb + 0.4;
-          words.push({ start: wb, end: we, text: node.textContent });
+          words.push({ start: wb, end: we, text: node.textContent || "" });
         } else if (node.nodeType === 3) {
-          const txt = node.textContent;
-          if (txt && txt.trim()) {
+          const txt = node.textContent || "";
+          if (!txt) return;
+          if (/^\s+$/.test(txt)) {
+            if (words.length && !/\s$/.test(words[words.length - 1].text)) {
+              words[words.length - 1].text += " ";
+            }
+          } else {
             words.push({ start: begin, end: end, text: txt });
           }
         }
       });
-      const text = words.length ? words.map((w) => w.text).join("") : p.textContent.trim();
-      if (!text.trim()) return;
+      const text = words.length ? words.map((w) => w.text).join("").replace(/\s+/g, " ").trim() : p.textContent.replace(/\s+/g, " ").trim();
+      if (!text) return;
       lines.push({
         start: begin,
         end,
-        text: text.trim(),
+        text,
         roman: roman.trim(),
         words: words.length > 1 ? words : [],
       });
     });
     return lines;
+  }
+
+  function convertLinesToAMLL(lines) {
+    return (lines || []).map((l) => {
+      const startMs = Math.round((l.start || 0) * 1000);
+      const endMs = Math.round((l.end || l.start + 4) * 1000);
+      const words = l.words && l.words.length
+        ? l.words.map((w) => ({
+            startTime: Math.round((w.start || l.start || 0) * 1000),
+            endTime: Math.round((w.end || w.start + 0.4) * 1000),
+            word: w.text,
+            romanWord: "",
+          }))
+        : [{ startTime: startMs, endTime: endMs, word: l.text, romanWord: "" }];
+      return {
+        words,
+        startTime: startMs,
+        endTime: endMs,
+        translatedLyric: "",
+        romanLyric: l.roman || "",
+        isBG: false,
+        isDuet: false,
+      };
+    });
+  }
+
+  function ensureAmllPlayer() {
+    if (amllPlayer) return amllPlayer;
+    if (!window.AMLL || !window.AMLL.LyricPlayer) return null;
+    amllPlayer = new window.AMLL.LyricPlayer();
+    const el = amllPlayer.getElement();
+    el.style.width = "100%";
+    el.style.height = "100%";
+    if (amllPlayer.setEnableSpring) amllPlayer.setEnableSpring(true);
+    if (amllPlayer.setEnableBlur) amllPlayer.setEnableBlur(true);
+    if (amllPlayer.setEnableScale) amllPlayer.setEnableScale(true);
+    amllPlayer.addEventListener("line-click", (e) => {
+      try {
+        const line = e.line && e.line.getLine ? e.line.getLine() : e.line;
+        if (line && typeof line.startTime === "number") {
+          currentDeck().currentTime = Math.max(0, (line.startTime - state.lyricsOffsetMs) / 1000);
+        }
+      } catch (_) {}
+    });
+    return amllPlayer;
+  }
+
+  function applyAmllLines() {
+    const npStage = document.getElementById("np-lyrics-stage");
+    if (!npStage) return;
+    if (!state.lyricsHasSync || !state.amllRawLines.length) {
+      npStage.classList.remove("amll-active");
+      npStage.innerHTML = buildLyricsHtml(false);
+      const reqBtn = npStage.querySelector("[data-action='request-lyrics']");
+      if (reqBtn) reqBtn.addEventListener("click", requestSyncedLyrics);
+      return;
+    }
+    const player = ensureAmllPlayer();
+    if (!player) {
+      npStage.classList.remove("amll-active");
+      npStage.innerHTML = buildLyricsHtml(false);
+      npStage.querySelectorAll(".lyric-line").forEach((el) => {
+        el.addEventListener("click", () => {
+          const line = state.lyricsLines[Number(el.dataset.li)];
+          if (line) currentDeck().currentTime = Math.max(0, line.start - state.lyricsOffsetMs / 1000);
+        });
+      });
+      return;
+    }
+    npStage.classList.add("amll-active");
+    let host = document.getElementById("np-amll-host");
+    if (!host) {
+      npStage.innerHTML = "";
+      host = document.createElement("div");
+      host.id = "np-amll-host";
+      host.appendChild(player.getElement());
+      npStage.appendChild(host);
+    } else if (!host.contains(player.getElement())) {
+      host.appendChild(player.getElement());
+    }
+    const lines = state.amllRawLines.map((l) => {
+      if (state.showRoman) return l;
+      return Object.assign({}, l, {
+        romanLyric: "",
+        words: (l.words || []).map((w) => Object.assign({}, w, { romanWord: "" })),
+      });
+    });
+    player.setLyricLines(lines);
+    amllLastFrameMs = performance.now();
+    if (player.calcLayout) {
+      try { player.calcLayout(true); } catch (_) {}
+    }
   }
 
   function parseLrcLyrics(lrcText) {
@@ -1115,21 +1235,36 @@
 
   function loadLyricsFromDetail(detail) {
     state.lyricsLines = [];
+    state.amllRawLines = [];
     state.lyricsHasSync = false;
     state.lyricsRawPlain = "";
     state.lyricsOffsetMs = Number((detail && detail.offset_ms) || 0);
 
     if (detail && detail.ttml) {
-      const parsed = parseTtmlLyrics(detail.ttml);
-      if (parsed.length) {
-        state.lyricsLines = parsed;
+      const cleanTtml = sanitizeTtmlForAMLL(detail.ttml);
+      const parsedFallback = parseTtmlLyrics(detail.ttml);
+      if (parsedFallback.length) {
+        state.lyricsLines = parsedFallback;
         state.lyricsHasSync = true;
       }
+      if (window.AMLL && window.AMLL.parseTTML) {
+        try {
+          const res = window.AMLL.parseTTML(cleanTtml);
+          if (res && Array.isArray(res.lines) && res.lines.length) {
+            state.amllRawLines = res.lines;
+            state.lyricsHasSync = true;
+          }
+        } catch (_) {}
+      }
+      if (!state.amllRawLines.length && parsedFallback.length) {
+        state.amllRawLines = convertLinesToAMLL(parsedFallback);
+      }
     }
-    if (!state.lyricsLines.length && detail && detail.lrc) {
+    if (!state.lyricsHasSync && detail && detail.lrc) {
       const parsed = parseLrcLyrics(detail.lrc);
       if (parsed.length) {
         state.lyricsLines = parsed;
+        state.amllRawLines = convertLinesToAMLL(parsed);
         state.lyricsHasSync = true;
       } else {
         state.lyricsRawPlain = String(detail.lrc).trim();
@@ -1167,21 +1302,7 @@
   }
 
   function renderLyrics() {
-    const npStage = document.getElementById("np-lyrics-stage");
-    if (npStage) {
-      npStage.innerHTML = buildLyricsHtml(false);
-      npStage.querySelectorAll(".lyric-line").forEach((el) => {
-        el.addEventListener("click", () => {
-          const i = Number(el.dataset.li);
-          const line = state.lyricsLines[i];
-          if (line) {
-            currentDeck().currentTime = Math.max(0, line.start - state.lyricsOffsetMs / 1000);
-          }
-        });
-      });
-      const reqBtn = npStage.querySelector("[data-action='request-lyrics']");
-      if (reqBtn) reqBtn.addEventListener("click", requestSyncedLyrics);
-    }
+    applyAmllLines();
     if (state.drawerOpen && state.drawerTab === "lyrics") {
       renderDrawer();
     }
@@ -1213,49 +1334,65 @@
 
   function startLyricsLoop() {
     if (state.lyricsRafId) return;
-    const tick = () => {
-      if (state.lyricsHasSync && state.currentSong && (state.npOpen || (state.drawerOpen && state.drawerTab === "lyrics"))) {
-        const t = (currentDeck().currentTime || 0) + state.lyricsOffsetMs / 1000;
-        let idx = -1;
-        for (let i = 0; i < state.lyricsLines.length; i++) {
-          if (t >= state.lyricsLines[i].start) idx = i;
-          else break;
-        }
-        const stages = [];
-        if (state.npOpen && state.npRightTab === "lyrics") stages.push(document.getElementById("np-lyrics-stage"));
-        if (state.drawerOpen && state.drawerTab === "lyrics") stages.push(document.getElementById("drawer-body"));
+    amllLastFrameMs = performance.now();
+    const tick = (now) => {
+      const delta = Math.max(0, Math.min((now || performance.now()) - amllLastFrameMs, 40));
+      amllLastFrameMs = now || performance.now();
 
-        for (const stage of stages) {
-          if (!stage) continue;
-          if (idx !== state.activeLyricIdx) {
-            stage.querySelectorAll(".lyric-line").forEach((el) => {
-              const li = Number(el.dataset.li);
-              el.classList.toggle("active", li === idx);
-              el.classList.toggle("past", idx >= 0 && li < idx);
-            });
-            if (idx >= 0 && Date.now() > state.lyricsUserScrollUntil) {
-              const targetEl = stage.querySelector(`.lyric-line[data-li="${idx}"]`);
-              if (targetEl) {
-                targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (state.lyricsHasSync && state.currentSong && (state.npOpen || (state.drawerOpen && state.drawerTab === "lyrics"))) {
+        const curSec = currentDeck().currentTime || 0;
+        // Native AMLL LyricPlayer update for Full-Screen Now Playing
+        if (amllPlayer && state.npOpen && state.npRightTab === "lyrics" && state.amllRawLines.length) {
+          const curMs = Math.max(0, Math.round(curSec * 1000 + state.lyricsOffsetMs));
+          amllPlayer.setCurrentTime(curMs);
+          amllPlayer.update(delta);
+        }
+
+        // Compact side-drawer (or fallback) DOM word sweep
+        const drawerNeedsSweep = state.drawerOpen && state.drawerTab === "lyrics";
+        const npNeedsFallbackSweep = state.npOpen && state.npRightTab === "lyrics" && !amllPlayer;
+        if (drawerNeedsSweep || npNeedsFallbackSweep) {
+          const t = curSec + state.lyricsOffsetMs / 1000;
+          let idx = -1;
+          for (let i = 0; i < state.lyricsLines.length; i++) {
+            if (t >= state.lyricsLines[i].start) idx = i;
+            else break;
+          }
+          const stages = [];
+          if (npNeedsFallbackSweep) stages.push(document.getElementById("np-lyrics-stage"));
+          if (drawerNeedsSweep) stages.push(document.getElementById("drawer-body"));
+
+          for (const stage of stages) {
+            if (!stage) continue;
+            if (idx !== state.activeLyricIdx) {
+              stage.querySelectorAll(".lyric-line").forEach((el) => {
+                const li = Number(el.dataset.li);
+                el.classList.toggle("active", li === idx);
+                el.classList.toggle("past", idx >= 0 && li < idx);
+              });
+              if (idx >= 0 && Date.now() > state.lyricsUserScrollUntil) {
+                const targetEl = stage.querySelector(`.lyric-line[data-li="${idx}"]`);
+                if (targetEl) {
+                  targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+                }
+              }
+            }
+            if (idx >= 0) {
+              const line = state.lyricsLines[idx];
+              if (line && line.words && line.words.length) {
+                const spans = stage.querySelectorAll(`.lyric-word[data-li="${idx}"]`);
+                spans.forEach((sp, wi) => {
+                  const w = line.words[wi];
+                  if (!w) return;
+                  const wDur = Math.max(0.05, w.end - w.start);
+                  const p = Math.max(0, Math.min(100, ((t - w.start) / wDur) * 100));
+                  sp.style.setProperty("--p", p.toFixed(1) + "%");
+                });
               }
             }
           }
-          // Word sweep
-          if (idx >= 0) {
-            const line = state.lyricsLines[idx];
-            if (line && line.words && line.words.length) {
-              const spans = stage.querySelectorAll(`.lyric-word[data-li="${idx}"]`);
-              spans.forEach((sp, wi) => {
-                const w = line.words[wi];
-                if (!w) return;
-                const dur = Math.max(0.05, w.end - w.start);
-                const p = Math.max(0, Math.min(100, ((t - w.start) / dur) * 100));
-                sp.style.setProperty("--p", p.toFixed(1) + "%");
-              });
-            }
-          }
+          state.activeLyricIdx = idx;
         }
-        state.activeLyricIdx = idx;
       }
       state.lyricsRafId = requestAnimationFrame(tick);
     };
@@ -2661,6 +2798,9 @@
     if (open) {
       updatePlayerUI();
       if (state.npRightTab === "queue") renderNpQueue();
+      else if (amllPlayer && amllPlayer.calcLayout) {
+        setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 60);
+      }
     }
   }
 
@@ -2836,6 +2976,9 @@
         document.getElementById("np-lyrics-stage").classList.toggle("hidden", state.npRightTab !== "lyrics");
         document.getElementById("np-queue-stage").classList.toggle("hidden", state.npRightTab !== "queue");
         if (state.npRightTab === "queue") renderNpQueue();
+        else if (amllPlayer && amllPlayer.calcLayout) {
+          setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 30);
+        }
       });
     });
     document.querySelectorAll(".np-mtab").forEach((t) => {
@@ -2847,6 +2990,9 @@
           state.npRightTab = "lyrics";
           document.getElementById("np-lyrics-stage").classList.remove("hidden");
           document.getElementById("np-queue-stage").classList.add("hidden");
+          if (amllPlayer && amllPlayer.calcLayout) {
+            setTimeout(() => { try { amllPlayer.calcLayout(true); } catch (_) {} }, 30);
+          }
         } else if (state.npMobileMode === "queue") {
           state.npRightTab = "queue";
           document.getElementById("np-lyrics-stage").classList.add("hidden");
