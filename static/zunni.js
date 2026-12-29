@@ -386,6 +386,21 @@
     }
   }
 
+  function isStubLibrary(songs) {
+    if (!Array.isArray(songs) || !songs.length) return false;
+    const sampleSize = Math.min(30, songs.length);
+    let stubCount = 0;
+    for (let i = 0; i < sampleSize; i++) {
+      const s = songs[i];
+      if (!s) continue;
+      const vid = String(s.video_id || s.id || "").trim();
+      const title = String(s.title || s.name || "").trim();
+      const artist = String(s.artist || s.channel || "").trim();
+      if (artist === "Karaoke Library" || (vid && title === vid)) stubCount++;
+    }
+    return stubCount >= Math.ceil(sampleSize * 0.5);
+  }
+
   async function bootLoad() {
     renderBootSkeleton();
     try {
@@ -399,7 +414,25 @@
         throw new Error("Không tải được thư viện từ Cloud Gateway.");
       }
       const libData = await libRes.value.json();
-      const rawSongs = Array.isArray(libData) ? libData : (libData.songs || []);
+      let rawSongs = Array.isArray(libData) ? libData : (libData.songs || []);
+
+      // Auto-retry if Worker returned a transient hf_tree_fallback stub payload
+      if (isStubLibrary(rawSongs)) {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          await new Promise((r) => setTimeout(r, 700));
+          try {
+            const retryRes = await apiFetch("/api/library?refresh=1", { cache: "no-store" });
+            if (retryRes.ok) {
+              const retryData = await retryRes.json();
+              const retrySongs = Array.isArray(retryData) ? retryData : (retryData.songs || []);
+              if (retrySongs.length && !isStubLibrary(retrySongs)) {
+                rawSongs = retrySongs;
+                break;
+              }
+            }
+          } catch (_) {}
+        }
+      }
 
       if (availRes.status === "fulfilled" && availRes.value.ok) {
         const avData = await availRes.value.json();
