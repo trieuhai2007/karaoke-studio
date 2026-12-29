@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" sizes="120x120" href="/static/music-icon-120.png" />
   <link rel="icon" type="image/png" sizes="512x512" href="/static/music-icon-512.png" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
-  <link rel="stylesheet" href="/static/zunni.css?v=0.5.5.4" />
+  <link rel="stylesheet" href="/static/zunni.css?v=0.5.5.5" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -175,7 +175,9 @@
   <!-- Bottom Floating Glass Player Bar (Desktop/Tablet) & Floating Pill Mini-Player (Mobile) -->
   <div id="player-bar" class="player-bar" role="region" aria-label="Trình phát nhạc">
     <div id="pb-progress-track" class="pb-progress-track">
+      <div id="pb-progress-buf" class="pb-progress-buf"></div>
       <div id="pb-progress-fill" class="pb-progress-fill"></div>
+      <div id="pb-seek-tip" class="seek-tip hidden">0:00</div>
     </div>
 
     <div class="pb-inner">
@@ -280,9 +282,11 @@
 
   <!-- Full-Screen Now Playing Overlay (ALWAYS DARK full-bleed ambient mesh) -->
   <section id="np-overlay" class="np-overlay" aria-hidden="true" aria-label="Đang phát toàn màn hình">
+    <div class="np-drag-handle" aria-hidden="true"></div>
     <div class="np-backdrop">
       <div id="np-bg-img-a" class="np-bg-art active"></div>
       <div id="np-bg-img-b" class="np-bg-art"></div>
+      <canvas id="np-mesh-canvas" class="np-mesh-canvas" width="64" height="40" aria-hidden="true"></canvas>
       <div class="np-mesh-orb orb-1"></div>
       <div class="np-mesh-orb orb-2"></div>
       <div class="np-mesh-orb orb-3"></div>
@@ -334,7 +338,10 @@
         </div>
 
         <div class="np-seek-wrap">
-          <input id="np-seek" class="np-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Thanh tua bài hát" />
+          <div class="np-seek-box">
+            <input id="np-seek" class="np-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Thanh tua bài hát" />
+            <div id="np-seek-tip" class="seek-tip hidden">0:00</div>
+          </div>
           <div class="np-times">
             <span id="np-time-cur">0:00</span>
             <span id="np-time-rem">-0:00</span>
@@ -409,6 +416,21 @@
   </div>
 
   <!-- Toast Stack -->
+  <!-- Right-click Context Menu -->
+  <div id="ctx-menu" class="ctx-menu hidden" role="menu"></div>
+
+  <!-- Spotlight Command Palette (Cmd/Ctrl + K) -->
+  <div id="cmd-backdrop" class="cmd-backdrop hidden" aria-hidden="true">
+    <div class="cmd-card" role="dialog" aria-modal="true" aria-label="Tìm nhanh">
+      <div class="cmd-input-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="18" height="18"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+        <input id="cmd-input" type="text" placeholder="Tìm bài hát, nghệ sĩ, album hoặc gõ lệnh..." autocomplete="off" spellcheck="false" />
+        <kbd class="search-kbd" style="position:static;">Esc</kbd>
+      </div>
+      <div id="cmd-results" class="cmd-results"></div>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <!-- Dual Audio Decks for Crossfade & Instant Swap -->
@@ -416,6 +438,6 @@
   <audio id="audio-deck-b" preload="auto" crossorigin="anonymous"></audio>
 
   <script src="/static/amll-bundle.js"></script>
-  <script src="/static/zunni.js?v=0.5.5.4"></script>
+  <script src="/static/zunni.js?v=0.5.5.5"></script>
 </body>
 </html>

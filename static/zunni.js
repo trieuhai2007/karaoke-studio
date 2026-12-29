@@ -990,6 +990,89 @@
   // -------------------------------------------------------------------
   // Dynamic Ambient Color Extraction
   // -------------------------------------------------------------------
+  // Ambient 2D mesh canvas (0% CPU when paused / closed)
+  const mesh = {
+    cur: [[110, 26, 58], [48, 36, 112], [24, 62, 92], [92, 22, 74]],
+    target: [[110, 26, 58], [48, 36, 112], [24, 62, 92], [92, 22, 74]],
+    phase: 0,
+    raf: 0,
+    last: 0,
+    staticDrawn: false,
+  };
+
+  function hslToRgb(h, s, l) {
+    const k = (n) => (n + h / 30) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+    return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
+  }
+
+  function setMeshTargetFromHue(h1) {
+    mesh.target = [
+      hslToRgb(h1, 0.7, 0.34),
+      hslToRgb((h1 + 52) % 360, 0.66, 0.3),
+      hslToRgb((h1 + 140) % 360, 0.62, 0.3),
+      hslToRgb((h1 + 300) % 360, 0.66, 0.3),
+    ];
+    mesh.staticDrawn = false;
+    startMeshLoop();
+  }
+
+  function startMeshLoop() {
+    if (mesh.raf || !state.npOpen || document.hidden) return;
+    mesh.raf = requestAnimationFrame(drawMesh);
+  }
+
+  function drawMesh(now) {
+    mesh.raf = 0;
+    const cv = document.getElementById("np-mesh-canvas");
+    if (!cv || !state.npOpen || document.hidden) return;
+    const moving = state.isPlaying;
+    let converging = false;
+    for (let i = 0; i < 4; i++) {
+      for (let k = 0; k < 3; k++) {
+        const d = mesh.target[i][k] - mesh.cur[i][k];
+        if (Math.abs(d) > 0.6) {
+          mesh.cur[i][k] += d * 0.06;
+          converging = true;
+        }
+      }
+    }
+    if (!moving && !converging && mesh.staticDrawn) return;
+    if (now - mesh.last >= 33) {
+      const dt = Math.min(0.1, (now - (mesh.last || now)) / 1000);
+      mesh.last = now;
+      if (moving) mesh.phase += dt * 0.42;
+      const ctx = cv.getContext("2d", { alpha: false });
+      if (ctx) {
+        const w = cv.width;
+        const h = cv.height;
+        const c = mesh.cur.map((x) => x.map(Math.round));
+        const p = mesh.phase;
+        ctx.globalCompositeOperation = "source-over";
+        ctx.fillStyle = `rgb(${Math.round(c[0][0] * 0.25)},${Math.round(c[0][1] * 0.25)},${Math.round(c[0][2] * 0.28)})`;
+        ctx.fillRect(0, 0, w, h);
+        const blobs = [
+          { cx: 0.28 + Math.sin(p * 0.9) * 0.18, cy: 0.30 + Math.cos(p * 0.7) * 0.16, r: 0.68, c: c[0] },
+          { cx: 0.74 + Math.cos(p * 0.8) * 0.17, cy: 0.34 + Math.sin(p * 1.1) * 0.18, r: 0.66, c: c[1] },
+          { cx: 0.34 + Math.cos(p * 1.05) * 0.19, cy: 0.72 + Math.sin(p * 0.75) * 0.16, r: 0.65, c: c[2] },
+          { cx: 0.72 + Math.sin(p * 0.65) * 0.16, cy: 0.70 + Math.cos(p * 0.95) * 0.17, r: 0.62, c: c[3] },
+        ];
+        ctx.globalCompositeOperation = "lighter";
+        for (const b of blobs) {
+          const g = ctx.createRadialGradient(b.cx * w, b.cy * h, 0, b.cx * w, b.cy * h, b.r * w);
+          g.addColorStop(0, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0.62)`);
+          g.addColorStop(1, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0)`);
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, w, h);
+        }
+        ctx.globalCompositeOperation = "source-over";
+      }
+      mesh.staticDrawn = !moving && !converging;
+    }
+    mesh.raf = requestAnimationFrame(drawMesh);
+  }
+
   function updateAmbientColors(vid) {
     if (vid === state.lastArtVid) return;
     state.lastArtVid = vid;
@@ -1014,6 +1097,7 @@
     document.documentElement.style.setProperty("--np-c1", `hsl(${h1}, 78%, 48%)`);
     document.documentElement.style.setProperty("--np-c2", `hsl(${(h1 + 52) % 360}, 74%, 44%)`);
     document.documentElement.style.setProperty("--np-c3", `hsl(${(h1 + 140) % 360}, 70%, 42%)`);
+    setMeshTargetFromHue(h1);
 
     // Try canvas color sampling if CORS permits
     const img = new Image();
@@ -1032,6 +1116,19 @@
         document.documentElement.style.setProperty("--np-c1", p1);
         document.documentElement.style.setProperty("--np-c2", p2);
         document.documentElement.style.setProperty("--np-c3", p3);
+        const q = (x, y) => {
+          const o = (y * 16 + x) * 4;
+          const r = data[o], g = data[o + 1], b = data[o + 2];
+          // Boost saturation slightly & keep it rich but not washed out
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          const f = mx - mn < 24 ? 1 : 1.12;
+          const av = (r + g + b) / 3;
+          const cl = (v) => Math.max(0, Math.min(255, Math.round(av + (v - av) * f)));
+          return [cl(r), cl(g), cl(b)];
+        };
+        mesh.target = [q(4, 4), q(12, 4), q(4, 12), q(12, 12)];
+        mesh.staticDrawn = false;
+        startMeshLoop();
       } catch (_) {}
     };
     img.src = url;
@@ -1521,6 +1618,7 @@
     if (romanBtn) romanBtn.classList.toggle("active", state.showRoman);
 
     updateInstrumentalButtons();
+    if (state.npOpen) startMeshLoop();
   }
 
   function updateInstrumentalButtons() {
@@ -1543,9 +1641,22 @@
     const timeEl = document.getElementById("pb-time");
     if (timeEl) timeEl.textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
     const seek = document.getElementById("np-seek");
+    let bufPct = pct;
+    try {
+      const br = currentDeck().buffered;
+      if (br && br.length && dur > 0) {
+        for (let i = 0; i < br.length; i++) {
+          if (cur >= br.start(i) - 0.25 && cur <= br.end(i) + 0.25) {
+            bufPct = Math.max(pct, Math.min(100, (br.end(i) / dur) * 100));
+          }
+        }
+      }
+    } catch (_) {}
+    const bufEl = document.getElementById("pb-progress-buf");
+    if (bufEl) bufEl.style.width = bufPct + "%";
     if (seek && document.activeElement !== seek) {
       seek.value = pct;
-      seek.style.background = `linear-gradient(90deg, #FFFFFF ${pct}%, rgba(255,255,255,0.24) ${pct}%)`;
+      seek.style.background = `linear-gradient(90deg, #FFFFFF ${pct}%, rgba(255,255,255,0.42) ${pct}% ${bufPct}%, rgba(255,255,255,0.2) ${bufPct}%)`;
     }
     const cEl = document.getElementById("np-time-cur");
     const rEl = document.getElementById("np-time-rem");
@@ -1578,6 +1689,14 @@
     }
     saveStore();
     updatePlayerUI();
+    try {
+      document.querySelectorAll(`#pb-fav, #np-fav, [data-fav-vid="${CSS.escape(vid)}"]`).forEach((el) => {
+        el.classList.remove("fav-pop");
+        void el.offsetWidth;
+        el.classList.add("fav-pop");
+        setTimeout(() => el.classList.remove("fav-pop"), 560);
+      });
+    } catch (_) {}
   }
 
   function toggleFollowArtist(name) {
@@ -1729,6 +1848,13 @@
     const mv = document.getElementById("main-view");
     if (!mv) return;
     const { name, params } = state.currentRoute;
+    const routeKey = JSON.stringify(state.currentRoute);
+    if (routeKey !== state._lastRouteKey) {
+      state._lastRouteKey = routeKey;
+      mv.classList.remove("view-animate");
+      void mv.offsetWidth;
+      mv.classList.add("view-animate");
+    }
     if (name === "home") renderHome(mv);
     else if (name === "search") renderSearch(mv);
     else if (name === "topic") renderTopicHub(mv, params.id);
@@ -1741,6 +1867,7 @@
     else if (name === "playlist") renderPlaylistDetail(mv, params.id);
     else if (name === "featured") renderFeaturedDetail(mv, params.id);
     else renderHome(mv);
+    enhanceShelves(mv);
   }
 
   // -------------------------------------------------------------------
@@ -2140,6 +2267,7 @@
     if (sts) bindSongListEvents(sts, matchedSongs.slice(0, 5), "search");
     const sas = document.getElementById("search-all-songs");
     if (sas) bindSongListEvents(sas, matchedSongs, "search");
+    enhanceShelves(wrap);
   }
 
   function renderTopicHub(mv, topicId) {
@@ -2528,7 +2656,8 @@
       ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;opacity:0.6;margin:4px 6px 6px;">Đang phát</div>${songRowHtml(state.currentSong, null, { compact: true })}`
       : "";
     const upHtml = state.queue.length
-      ? state.queue.map((s, i) => `<div style="display:flex;align-items:center;gap:4px;">
+      ? state.queue.map((s, i) => `<div class="q-item" draggable="true" data-q-idx="${i}">
+          <span class="q-drag-handle" title="Kéo để sắp xếp">⋮⋮</span>
           <div style="flex:1;min-width:0;">${songRowHtml(s, i, { compact: true })}</div>
           <button type="button" class="icon-btn-sm" data-q-remove="${i}" title="Xóa khỏi hàng chờ">✕</button>
         </div>`).join("")
@@ -2542,6 +2671,37 @@
   }
 
   function bindQueueEvents(container) {
+    let dragFrom = -1;
+    container.querySelectorAll(".q-item").forEach((it) => {
+      it.addEventListener("dragstart", (e) => {
+        dragFrom = Number(it.dataset.qIdx);
+        it.classList.add("dragging");
+        try {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(dragFrom));
+        } catch (_) {}
+      });
+      it.addEventListener("dragend", () => {
+        it.classList.remove("dragging");
+        container.querySelectorAll(".drag-over").forEach((x) => x.classList.remove("drag-over"));
+      });
+      it.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        it.classList.add("drag-over");
+      });
+      it.addEventListener("dragleave", () => it.classList.remove("drag-over"));
+      it.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const to = Number(it.dataset.qIdx);
+        if (dragFrom >= 0 && to !== dragFrom) {
+          const moved = state.queue.splice(dragFrom, 1)[0];
+          state.queue.splice(to, 0, moved);
+          renderDrawer();
+          renderNpQueue();
+        }
+        dragFrom = -1;
+      });
+    });
     container.querySelectorAll("[data-q-remove]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -2829,11 +2989,13 @@
 
   function setNpOpen(open) {
     state.npOpen = open;
+    document.body.classList.toggle("np-is-open", open);
     const ov = document.getElementById("np-overlay");
     if (!ov) return;
     ov.classList.toggle("open", open);
     ov.setAttribute("aria-hidden", String(!open));
     if (open) {
+      startMeshLoop();
       updatePlayerUI();
       if (state.npRightTab === "queue") renderNpQueue();
       else {
@@ -3066,12 +3228,20 @@
     window.addEventListener("keydown", (e) => {
       const tag = (e.target && e.target.tagName) || "";
       const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        toggleCmd();
+        return;
+      }
       if (e.key === "Escape") {
-        if (!document.getElementById("modal-backdrop").classList.contains("hidden")) closeModal();
+        if (cmd.open) closeCmd();
+        else if (!document.getElementById("ctx-menu").classList.contains("hidden")) closeCtx();
+        else if (!document.getElementById("modal-backdrop").classList.contains("hidden")) closeModal();
         else if (state.npOpen) setNpOpen(false);
         return;
       }
       if (typing) return;
+      if (e.key === "?") { openShortcutsModal(); return; }
       if (e.code === "Space") { e.preventDefault(); togglePlayPause(); }
       else if (e.key === "/") { e.preventDefault(); const el = document.getElementById("global-search-input"); if (el) el.focus(); }
       else if (e.key === "i" || e.key === "I") hotSwapInstrumental();
@@ -3089,10 +3259,344 @@
   }
 
   // -------------------------------------------------------------------
+  // v0.5.5.5 Enhancements: shelves, tooltips, gestures, context menu, palette
+  // -------------------------------------------------------------------
+  function enhanceShelves(root) {
+    if (!root) return;
+    root.querySelectorAll(".shelf-scroll").forEach((shelf) => {
+      if (shelf.dataset.enh) return;
+      shelf.dataset.enh = "1";
+      const wrap = document.createElement("div");
+      wrap.className = "shelf-wrap";
+      shelf.parentNode.insertBefore(wrap, shelf);
+      wrap.appendChild(shelf);
+      const mk = (dir) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "shelf-arrow " + dir;
+        b.setAttribute("aria-label", dir === "left" ? "Cuộn trái" : "Cuộn phải");
+        b.innerHTML = dir === "left"
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>'
+          : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
+        b.addEventListener("click", () => {
+          shelf.scrollBy({ left: (dir === "left" ? -1 : 1) * shelf.clientWidth * 0.75, behavior: "smooth" });
+        });
+        wrap.appendChild(b);
+        return b;
+      };
+      const l = mk("left");
+      const r = mk("right");
+      const upd = () => {
+        l.classList.toggle("show", shelf.scrollLeft > 8);
+        r.classList.toggle("show", shelf.scrollLeft + shelf.clientWidth < shelf.scrollWidth - 8);
+      };
+      shelf.addEventListener("scroll", upd, { passive: true });
+      requestAnimationFrame(upd);
+    });
+  }
+
+  function bindSeekTip(el, tip) {
+    if (!el || !tip) return;
+    el.addEventListener("mousemove", (e) => {
+      const dur = currentDeck().duration || 0;
+      if (!dur) { tip.classList.add("hidden"); return; }
+      const rect = el.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      tip.textContent = formatTime(pct * dur);
+      tip.style.left = (pct * 100) + "%";
+      tip.classList.remove("hidden");
+    });
+    el.addEventListener("mouseleave", () => tip.classList.add("hidden"));
+  }
+
+  function refreshQueueViews() {
+    if (state.drawerOpen && state.drawerTab === "queue") renderDrawer();
+    if (state.npOpen && state.npRightTab === "queue") renderNpQueue();
+  }
+
+  // Context menu
+  function closeCtx() {
+    const m = document.getElementById("ctx-menu");
+    if (m) m.classList.add("hidden");
+  }
+
+  function openCtx(x, y, song) {
+    const m = document.getElementById("ctx-menu");
+    if (!m) return;
+    const isFav = state.store.favorites.includes(song.video_id);
+    const items = [
+      { label: "▶  Phát ngay", fn: () => playSong(song, { context: "generic" }) },
+      { label: "↷  Phát tiếp theo", fn: () => { state.queue.unshift(song); toast("Sẽ phát tiếp theo"); refreshQueueViews(); } },
+      { label: "+  Thêm vào hàng chờ", fn: () => { state.queue.push(song); toast("Đã thêm vào hàng chờ"); refreshQueueViews(); } },
+      "sep",
+      { label: isFav ? "♥  Bỏ khỏi Yêu thích" : "♡  Thêm vào Yêu thích", fn: () => toggleFavorite(song.video_id) },
+      { label: "♫  Thêm vào Playlist…", fn: () => openAddToPlaylistModal(song) },
+      "sep",
+      { label: "◎  Xem nghệ sĩ " + primaryArtist(song), fn: () => { setNpOpen(false); navigate("artist", { name: primaryArtist(song) }); } },
+      { label: "∞  Tạo Radio từ bài này", fn: () => { playSong(song, { context: "radio", queue: [] }); toast("Đang phát Radio theo bài hát"); } },
+    ];
+    m.innerHTML = "";
+    items.forEach((it) => {
+      if (it === "sep") {
+        const s = document.createElement("div");
+        s.className = "ctx-sep";
+        m.appendChild(s);
+        return;
+      }
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ctx-item";
+      b.setAttribute("role", "menuitem");
+      b.textContent = it.label;
+      b.addEventListener("click", () => { closeCtx(); it.fn(); });
+      m.appendChild(b);
+    });
+    m.classList.remove("hidden");
+    const mw = m.offsetWidth;
+    const mh = m.offsetHeight;
+    m.style.left = Math.max(8, Math.min(x, window.innerWidth - mw - 8)) + "px";
+    m.style.top = Math.max(8, Math.min(y, window.innerHeight - mh - 8)) + "px";
+  }
+
+  // Shortcuts cheatsheet
+  function openShortcutsModal() {
+    openModal("Phím tắt bàn phím", `<div class="kbd-grid">
+      <kbd>Space</kbd><span>Phát / Tạm dừng</span>
+      <kbd>← / →</kbd><span>Tua ±5 giây</span>
+      <kbd>Shift + ←/→</kbd><span>Bài trước / tiếp</span>
+      <kbd>I</kbd><span>Instrumental ↔ Bản gốc</span>
+      <kbd>L</kbd><span>Lời bài hát</span>
+      <kbd>Q</kbd><span>Hàng chờ</span>
+      <kbd>F</kbd><span>Toàn màn hình Now Playing</span>
+      <kbd>/</kbd><span>Tìm kiếm</span>
+      <kbd>⌘ / Ctrl + K</kbd><span>Tìm nhanh &amp; lệnh</span>
+      <kbd>?</kbd><span>Bảng phím tắt này</span>
+      <kbd>Esc</kbd><span>Đóng</span>
+    </div>`);
+  }
+
+  // Command palette
+  const cmd = { open: false, items: [], sel: 0 };
+
+  function cmdCommands() {
+    return [
+      { ico: "♪", title: state.instrumentalMode ? "Chuyển sang Bản gốc" : "Chuyển sang Instrumental (Không lời)", sub: "Phím I", run: hotSwapInstrumental },
+      { ico: "◐", title: "Đổi giao diện Sáng / Tối", sub: "Giao diện", run: () => { state.prefs.theme = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark"; applyTheme(); savePrefs(); } },
+      { ico: "∞", title: state.prefs.autoplay ? "Tắt Autoplay" : "Bật Autoplay", sub: "Radio tự động", run: () => { state.prefs.autoplay = !state.prefs.autoplay; savePrefs(); updatePlayerUI(); toast(state.prefs.autoplay ? "Đã bật ∞ Autoplay" : "Đã tắt Autoplay"); } },
+      { ico: "☾", title: "Hẹn giờ tắt nhạc", sub: "Sleep timer", run: openSleepModal },
+      { ico: "♥", title: "Bài hát yêu thích", sub: "Thư viện", run: () => navigate("favorites") },
+      { ico: "⌂", title: "Về Khám phá", sub: "Trang chủ", run: () => navigate("home") },
+      { ico: "⚙", title: "Mở Cài đặt", sub: "Zunni Music", run: openSettingsModal },
+      { ico: "?", title: "Phím tắt bàn phím", sub: "Phím ?", run: openShortcutsModal },
+    ];
+  }
+
+  function buildCmdItems(q) {
+    const nq = normalizeText(q);
+    const out = [];
+    if (nq) {
+      state.songs.filter((s) => s._searchNorm.includes(nq)).slice(0, 6).forEach((s) => {
+        out.push({ group: "Bài hát", thumb: thumbUrl(s.video_id), vid: s.video_id, title: s.title, sub: s.artist, run: () => playSong(s, { context: "search" }) });
+      });
+      Array.from(state.artistsIndex.values()).filter((a) => a.key.includes(nq)).sort((a, b) => b.songs.length - a.songs.length).slice(0, 4).forEach((a) => {
+        out.push({ group: "Nghệ sĩ", thumb: thumbUrl(a.songs[0].video_id), vid: a.songs[0].video_id, round: true, title: a.name, sub: a.songs.length + " bài hát", run: () => navigate("artist", { name: a.name }) });
+      });
+      Array.from(state.albumsIndex.values()).filter((a) => normalizeText(a.title + " " + a.artist).includes(nq)).slice(0, 4).forEach((a) => {
+        out.push({ group: "Album", thumb: thumbUrl(a.coverVid), vid: a.coverVid, title: a.title, sub: a.artist, run: () => navigate("album", { key: a.key }) });
+      });
+      state.store.playlists.filter((p) => normalizeText(p.name).includes(nq)).slice(0, 3).forEach((p) => {
+        out.push({ group: "Playlist", ico: "♫", title: p.name, sub: p.songIds.length + " bài hát", run: () => navigate("playlist", { id: p.id }) });
+      });
+    } else {
+      state.store.recentPlayed.map((id) => state.songById.get(id)).filter(Boolean).slice(0, 5).forEach((s) => {
+        out.push({ group: "Nghe gần đây", thumb: thumbUrl(s.video_id), vid: s.video_id, title: s.title, sub: s.artist, run: () => playSong(s, { context: "generic" }) });
+      });
+    }
+    cmdCommands().filter((c) => !nq || normalizeText(c.title).includes(nq)).forEach((c) => {
+      out.push({ group: "Lệnh nhanh", ico: c.ico, title: c.title, sub: c.sub, run: c.run });
+    });
+    return out;
+  }
+
+  function renderCmd() {
+    const box = document.getElementById("cmd-results");
+    const q = document.getElementById("cmd-input").value;
+    cmd.items = buildCmdItems(q);
+    if (cmd.sel >= cmd.items.length) cmd.sel = 0;
+    if (!cmd.items.length) {
+      box.innerHTML = `<div class="cmd-empty">Không tìm thấy kết quả cho “${escapeHtml(q)}”</div>`;
+      return;
+    }
+    let lastGroup = "";
+    box.innerHTML = cmd.items.map((it, i) => {
+      const head = it.group !== lastGroup ? `<div class="cmd-group">${escapeHtml(it.group)}</div>` : "";
+      lastGroup = it.group;
+      const lead = it.thumb
+        ? `<img class="cmd-thumb ${it.round ? "round" : ""}" src="${it.thumb}" alt="" ${imgOnErrorAttr(it.vid)} />`
+        : `<span class="cmd-ico">${escapeHtml(it.ico || "♪")}</span>`;
+      return `${head}<button type="button" class="cmd-item ${i === cmd.sel ? "selected" : ""}" data-ci="${i}">
+        ${lead}
+        <span class="cmd-text"><span class="cmd-title" style="display:block;">${escapeHtml(it.title)}</span><span class="cmd-sub" style="display:block;">${escapeHtml(it.sub || "")}</span></span>
+      </button>`;
+    }).join("");
+    box.querySelectorAll(".cmd-item").forEach((el) => {
+      el.addEventListener("mouseenter", () => setCmdSel(Number(el.dataset.ci), false));
+      el.addEventListener("click", () => runCmdItem(Number(el.dataset.ci)));
+    });
+  }
+
+  function setCmdSel(i, scroll) {
+    cmd.sel = i;
+    document.querySelectorAll("#cmd-results .cmd-item").forEach((el) => {
+      const on = Number(el.dataset.ci) === i;
+      el.classList.toggle("selected", on);
+      if (on && scroll) el.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function runCmdItem(i) {
+    const it = cmd.items[i];
+    if (!it) return;
+    closeCmd();
+    it.run();
+  }
+
+  function openCmd() {
+    const bd = document.getElementById("cmd-backdrop");
+    cmd.open = true;
+    cmd.sel = 0;
+    bd.classList.remove("hidden");
+    bd.setAttribute("aria-hidden", "false");
+    const inp = document.getElementById("cmd-input");
+    inp.value = "";
+    renderCmd();
+    inp.focus();
+  }
+
+  function closeCmd() {
+    const bd = document.getElementById("cmd-backdrop");
+    cmd.open = false;
+    bd.classList.add("hidden");
+    bd.setAttribute("aria-hidden", "true");
+  }
+
+  function toggleCmd() {
+    if (cmd.open) closeCmd();
+    else openCmd();
+  }
+
+  function wireEnhancements() {
+    // Seek hover tooltips
+    bindSeekTip(document.getElementById("pb-progress-track"), document.getElementById("pb-seek-tip"));
+    bindSeekTip(document.getElementById("np-seek"), document.getElementById("np-seek-tip"));
+
+    // 3D tilt + swipe on artwork
+    const stage = document.querySelector(".np-art-stage");
+    const card = document.getElementById("np-art-card");
+    if (stage && card) {
+      stage.addEventListener("mousemove", (e) => {
+        const r = stage.getBoundingClientRect();
+        const px = (e.clientX - r.left) / r.width - 0.5;
+        const py = (e.clientY - r.top) / r.height - 0.5;
+        card.classList.add("tilting");
+        card.style.setProperty("--ry", (px * 10).toFixed(2) + "deg");
+        card.style.setProperty("--rx", (-py * 10).toFixed(2) + "deg");
+      });
+      stage.addEventListener("mouseleave", () => {
+        card.classList.remove("tilting");
+        card.style.setProperty("--rx", "0deg");
+        card.style.setProperty("--ry", "0deg");
+      });
+      let sx = 0;
+      stage.addEventListener("touchstart", (e) => { sx = e.touches[0].clientX; }, { passive: true });
+      stage.addEventListener("touchend", (e) => {
+        const dx = e.changedTouches[0].clientX - sx;
+        if (Math.abs(dx) < 60) return;
+        const cls = dx < 0 ? "swipe-next" : "swipe-prev";
+        if (dx < 0) playNext(); else playPrev();
+        card.classList.remove("swipe-next", "swipe-prev");
+        void card.offsetWidth;
+        card.classList.add(cls);
+        setTimeout(() => card.classList.remove(cls), 400);
+      }, { passive: true });
+    }
+
+    // Pull-down to dismiss Now Playing
+    const ov = document.getElementById("np-overlay");
+    if (ov) {
+      let y0 = 0;
+      let dy = 0;
+      let dragging = false;
+      [ov.querySelector(".np-topbar"), ov.querySelector(".np-drag-handle")].forEach((z) => {
+        if (!z) return;
+        z.addEventListener("touchstart", (e) => {
+          y0 = e.touches[0].clientY;
+          dy = 0;
+          dragging = true;
+          ov.style.transition = "none";
+        }, { passive: true });
+        z.addEventListener("touchmove", (e) => {
+          if (!dragging) return;
+          dy = Math.max(0, e.touches[0].clientY - y0);
+          ov.style.transform = `translateY(${dy}px) scale(${1 - Math.min(dy, 400) / 4000})`;
+        }, { passive: true });
+        const end = () => {
+          if (!dragging) return;
+          dragging = false;
+          ov.style.transition = "";
+          const close = dy > 110;
+          if (close) setNpOpen(false);
+          ov.style.transform = "";
+          dy = 0;
+        };
+        z.addEventListener("touchend", end);
+        z.addEventListener("touchcancel", end);
+      });
+    }
+
+    // Context menu (right-click)
+    document.addEventListener("contextmenu", (e) => {
+      const el = e.target.closest(".song-row, [data-play-vid]");
+      if (!el) return;
+      const song = state.songById.get(el.dataset.vid || el.dataset.playVid);
+      if (!song) return;
+      e.preventDefault();
+      openCtx(e.clientX, e.clientY, song);
+    });
+    document.addEventListener("click", closeCtx);
+    window.addEventListener("scroll", closeCtx, true);
+    window.addEventListener("resize", closeCtx);
+    window.addEventListener("blur", closeCtx);
+
+    // Command palette
+    const cin = document.getElementById("cmd-input");
+    cin.addEventListener("input", () => { cmd.sel = 0; renderCmd(); });
+    cin.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (cmd.items.length) setCmdSel((cmd.sel + 1) % cmd.items.length, true);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (cmd.items.length) setCmdSel((cmd.sel - 1 + cmd.items.length) % cmd.items.length, true);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        runCmdItem(cmd.sel);
+      }
+    });
+    document.getElementById("cmd-backdrop").addEventListener("mousedown", (e) => {
+      if (e.target === e.currentTarget) closeCmd();
+    });
+    const kbd = document.querySelector(".topbar-search-wrap .search-kbd");
+    if (kbd) kbd.textContent = /Mac|iPhone|iPad/.test(navigator.platform || "") ? "⌘K" : "Ctrl K";
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) startMeshLoop(); });
+  }
+
+  // -------------------------------------------------------------------
   // Init
   // -------------------------------------------------------------------
   applyTheme();
   wireEvents();
+  wireEnhancements();
   startLyricsLoop();
   state.navHistory = [{ name: "home", params: {} }];
   state.navIndex = 0;
