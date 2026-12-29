@@ -50,6 +50,15 @@ final class WordSweepLabel: UIView {
         didSet { glowLabel.textColor = highlightColor }
     }
 
+    var lineSpacing: CGFloat = 4.0 {
+        didSet {
+            if abs(lineSpacing - oldValue) > 0.01 {
+                applyAttributedText()
+                invalidateGeometry()
+            }
+        }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         commonInit()
@@ -68,6 +77,10 @@ final class WordSweepLabel: UIView {
         glowLabel.textColor = highlightColor
         baseLabel.lineBreakMode = .byWordWrapping
         glowLabel.lineBreakMode = .byWordWrapping
+        glowLabel.layer.shadowColor = UIColor.white.cgColor
+        glowLabel.layer.shadowOffset = .zero
+        glowLabel.layer.shadowRadius = 5.0
+        glowLabel.layer.shadowOpacity = 0.24
 
         addSubview(baseLabel)
         addSubview(glowLabel)
@@ -85,8 +98,28 @@ final class WordSweepLabel: UIView {
         ])
     }
 
+    private func buildParagraphStyle() -> NSMutableParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = textAlignment
+        paragraph.lineBreakMode = (numberOfLines == 1) ? .byTruncatingTail : .byWordWrapping
+        paragraph.lineSpacing = (numberOfLines == 1) ? 0 : lineSpacing
+        return paragraph
+    }
+
+    private func applyAttributedText() {
+        guard let text = currentLine?.text else { return }
+        let attr = NSAttributedString(string: text, attributes: [
+            .font: font,
+            .paragraphStyle: buildParagraphStyle()
+        ])
+        baseLabel.attributedText = attr
+        glowLabel.attributedText = attr
+    }
+
     func setPlainText(_ text: String, highlighted: Bool) {
         currentLine = nil
+        baseLabel.attributedText = nil
+        glowLabel.attributedText = nil
         baseLabel.text = text
         glowLabel.text = text
         glowLabel.layer.mask = nil
@@ -98,8 +131,7 @@ final class WordSweepLabel: UIView {
         let sameLine = (currentLine?.text == line.text && currentLine?.startMs == line.startMs)
         currentLine = line
         if !sameLine {
-            baseLabel.text = line.text
-            glowLabel.text = line.text
+            applyAttributedText()
             invalidateGeometry()
         }
         if !isActive {
@@ -229,12 +261,9 @@ final class WordSweepLabel: UIView {
         lastHeight = bounds.height
         maskContainer.frame = CGRect(x: 0, y: 0, width: w, height: h)
 
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = textAlignment
-        paragraph.lineBreakMode = (numberOfLines == 1) ? .byTruncatingTail : .byWordWrapping
         let attr = NSAttributedString(string: line.text, attributes: [
             .font: font,
-            .paragraphStyle: paragraph
+            .paragraphStyle: buildParagraphStyle()
         ])
 
         let storage = NSTextStorage(attributedString: attr)
@@ -253,10 +282,10 @@ final class WordSweepLabel: UIView {
         }
         guard !rects.isEmpty else { return }
 
-        // Vertical centering adjustment inside UILabel bounds
+        // Vertical centering adjustment inside UILabel bounds — keep EXACT heights (no +4 overlap!)
         let totalTextH = rects.last!.maxY - rects.first!.minY
         let yOffset = max(0, (bounds.height - totalTextH) * 0.5) - rects.first!.minY
-        lineRects = rects.map { CGRect(x: $0.minX, y: $0.minY + yOffset, width: max(1, $0.width), height: $0.height + 4) }
+        lineRects = rects.map { CGRect(x: $0.minX, y: $0.minY + yOffset, width: max(1, $0.width), height: $0.height) }
 
         var wRects: [(LyricWord, Int, CGFloat, CGFloat)] = []
         let textLen = (line.text as NSString).length
@@ -284,9 +313,13 @@ final class WordSweepLabel: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         var grads: [CAGradientLayer] = []
-        for lr in lineRects {
+        for (i, lr) in lineRects.enumerated() {
+            // Strictly non-overlapping vertical mask bands so stacked Vietnamese diacritics
+            // on line i+1 NEVER bleed bright white when line i sweeps across.
+            let topY = (i == 0) ? max(0, lr.minY - 2) : ((lineRects[i - 1].maxY + lr.minY) * 0.5)
+            let botY = (i == lineRects.count - 1) ? min(h, lr.maxY + 2) : ((lr.maxY + lineRects[i + 1].minY) * 0.5)
             let grad = CAGradientLayer()
-            grad.frame = CGRect(x: lr.minX - 2, y: lr.minY - 2, width: lr.width + 4, height: lr.height + 4)
+            grad.frame = CGRect(x: lr.minX - 2, y: topY, width: lr.width + 4, height: max(1, botY - topY))
             grad.colors = [UIColor.white.cgColor, UIColor.clear.cgColor]
             grad.startPoint = CGPoint(x: 0.0, y: 0.5)
             grad.endPoint = CGPoint(x: 1.0, y: 0.5)

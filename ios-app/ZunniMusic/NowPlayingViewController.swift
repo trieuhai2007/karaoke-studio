@@ -1046,71 +1046,16 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
 
     @objc private func onMore() {
         guard let song = svc.currentSong else { return }
-        let sheet = UIAlertController(title: song.displayTitle, message: svc.currentArtistAlbumText(), preferredStyle: .actionSheet)
-        if svc.findArtist(named: song.displayArtist) != nil {
-            sheet.addAction(UIAlertAction(title: "Xem nghệ sĩ (\(song.displayArtist.split(separator: ",").first.map(String.init) ?? song.displayArtist))", style: .default) { [weak self] _ in
-                self?.onOpenArtist()
-            })
-        }
-        if svc.lyrics.isEmpty && !song.video_id.hasPrefix("local:") {
-            let sent = svc.hasRequestedLyrics(song.video_id)
-            sheet.addAction(UIAlertAction(title: sent ? "✓ Đã gửi yêu cầu lời đồng bộ" : "Yêu cầu lời đồng bộ", style: .default) { [weak self] _ in
-                guard let self = self, !sent else { return }
-                self.svc.requestLyricsAlignment(for: song) { _, msg in
-                    let a = UIAlertController(title: "Yêu cầu lời bài hát", message: msg, preferredStyle: .alert)
-                    a.addAction(UIAlertAction(title: "OK", style: .default))
-                    self.present(a, animated: true)
-                }
-            })
-        }
-        let disTitle = svc.isDisliked(song.video_id) ? "Cho phép phát lại bài này" : "Không phát bài này"
-        sheet.addAction(UIAlertAction(title: disTitle, style: .destructive) { [weak self] _ in
-            self?.svc.toggleDislike(song.video_id)
-        })
-        let lockTitle = svc.lockLyricsEnabled ? "Tắt lời màn khóa" : "Bật lời màn khóa"
-        sheet.addAction(UIAlertAction(title: lockTitle, style: .default) { [weak self] _ in
-            self?.svc.lockLyricsEnabled.toggle()
-        })
-        let instTitle = svc.instrumentalMode ? "Chuyển về bản gốc (có lời)" : "Chuyển sang Instrumental (Beat không lời)"
-        sheet.addAction(UIAlertAction(title: instTitle, style: .default) { [weak self] _ in
-            self?.svc.instrumentalMode.toggle()
-            self?.syncBottomIcons()
-        })
-        let sleepLabel = svc.sleepTimerLabel()
-        sheet.addAction(UIAlertAction(title: sleepLabel == "Tắt" ? "Hẹn giờ tắt nhạc..." : "Hẹn giờ tắt (\(sleepLabel))...", style: .default) { [weak self] _ in
-            self?.showSleepTimerPicker()
-        })
-        sheet.addAction(UIAlertAction(title: "Thêm vào Playlist...", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            presentPlaylistPicker(from: self, videoId: song.video_id)
-        })
-        if !song.video_id.hasPrefix("local:") {
-            sheet.addAction(UIAlertAction(title: "Chia sẻ bài hát...", style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                let text = "Đang nghe \(song.displayTitle) — \(song.displayArtist)\nhttps://www.youtube.com/watch?v=\(song.video_id)"
-                let av = UIActivityViewController(activityItems: [text], applicationActivities: nil)
-                av.popoverPresentationController?.sourceView = self.view
-                self.present(av, animated: true)
-            })
-        }
-        let rTitle = svc.romanizationEnabled ? "Tắt phiên âm (KR/JP/CN)" : "Bật phiên âm (KR/JP/CN)"
-        sheet.addAction(UIAlertAction(title: rTitle, style: .default) { [weak self] _ in
-            self?.svc.romanizationEnabled.toggle()
-            self?.syncLyrics()
-        })
-        sheet.addAction(UIAlertAction(title: "Cài đặt", style: .default) { [weak self] _ in
-            guard let self = self else { return }
-            let p = self.theme.palette
-            let nav = UINavigationController(rootViewController: SettingsViewController())
-            nav.navigationBar.barStyle = p.isDark ? .black : .default
-            nav.navigationBar.isTranslucent = false
-            nav.navigationBar.barTintColor = p.tabBg
-            nav.navigationBar.tintColor = p.accent
-            nav.navigationBar.titleTextAttributes = [.foregroundColor: p.text]
-            self.present(nav, animated: true)
-        })
-        sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel))
-        present(sheet, animated: true)
+        let menu = NowPlayingMenuViewController(
+            song: song,
+            artwork: artworkView.image,
+            host: self,
+            onOpenArtist: { [weak self] in self?.onOpenArtist() },
+            onShowSleepTimer: { [weak self] in self?.showSleepTimerPicker() },
+            onSyncBottomIcons: { [weak self] in self?.syncBottomIcons() },
+            onSyncLyrics: { [weak self] in self?.syncLyrics() }
+        )
+        present(menu, animated: false)
     }
 
     private func showSleepTimerPicker() {

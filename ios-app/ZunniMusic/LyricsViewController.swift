@@ -13,6 +13,7 @@ private final class LyricRowCell: UITableViewCell {
 
         sweepLabel.numberOfLines = 0
         sweepLabel.textAlignment = .left
+        sweepLabel.lineSpacing = 4.5
 
         romanLabel.numberOfLines = 0
         romanLabel.textAlignment = .left
@@ -20,15 +21,15 @@ private final class LyricRowCell: UITableViewCell {
         romanLabel.isHidden = true
 
         stack.axis = .vertical
-        stack.spacing = 3
+        stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(sweepLabel)
         stack.addArrangedSubview(romanLabel)
         contentView.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
             stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24)
         ])
@@ -42,7 +43,7 @@ private final class LyricRowCell: UITableViewCell {
         let isActive = (row == activeIndex)
         let isPreStart = (activeIndex < 0 && row == 0)
         let dist = activeIndex >= 0 ? abs(row - activeIndex) : row
-        let targetFontSize: CGFloat = line.isBackground ? 17 : 24
+        let targetFontSize: CGFloat = line.isBackground ? 17 : 24.5
         let targetWeight: UIFont.Weight = isActive ? .heavy : .bold
         let targetFont = UIFont.systemFont(ofSize: targetFontSize, weight: targetWeight)
         if sweepLabel.font != targetFont {
@@ -66,17 +67,29 @@ private final class LyricRowCell: UITableViewCell {
             targetAlpha = line.isBackground ? 0.90 : 1.0
         } else if isPreStart {
             targetAlpha = 0.85
+        } else if activeIndex >= 0 && row < activeIndex {
+            // Past lines recede subtly softer than upcoming lines
+            targetAlpha = dist == 1 ? 0.34 : (dist == 2 ? 0.22 : 0.14)
         } else if dist == 1 {
-            targetAlpha = line.isBackground ? 0.44 : 0.56
+            targetAlpha = line.isBackground ? 0.42 : 0.50
         } else if dist == 2 {
-            targetAlpha = line.isBackground ? 0.30 : 0.38
+            targetAlpha = line.isBackground ? 0.26 : 0.30
         } else {
-            targetAlpha = 0.24
+            targetAlpha = 0.18
         }
 
         // Keep left margin locked flush (NO centered scale transform shifting left edge!)
         stack.transform = .identity
         stack.alpha = targetAlpha
+    }
+
+    func pulseTap() {
+        let orig = contentView.backgroundColor
+        contentView.layer.cornerRadius = 12
+        contentView.backgroundColor = UIColor(white: 1.0, alpha: 0.12)
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.allowUserInteraction, .curveEaseOut], animations: {
+            self.contentView.backgroundColor = orig ?? .clear
+        }, completion: nil)
     }
 
     func applyEmpty(text: String, palette: ThemePalette) {
@@ -93,6 +106,8 @@ private final class LyricRowCell: UITableViewCell {
 final class LyricsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private let svc = MusicPlayerService.shared
     private let theme = ThemeManager.shared
+    private let tableMaskHost = UIView()
+    private let tableFadeMask = CAGradientLayer()
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let emptyBox = UIStackView()
     private let emptyTitleLbl = UILabel()
@@ -122,16 +137,30 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
     override func viewDidLoad() {
         super.viewDidLoad()
 
+        tableMaskHost.backgroundColor = .clear
+        tableMaskHost.translatesAutoresizingMaskIntoConstraints = false
+        tableFadeMask.colors = [
+            UIColor.clear.cgColor,
+            UIColor.white.cgColor,
+            UIColor.white.cgColor,
+            UIColor.clear.cgColor
+        ]
+        tableFadeMask.locations = [0.0, 0.08, 0.86, 1.0]
+        tableFadeMask.startPoint = CGPoint(x: 0.5, y: 0.0)
+        tableFadeMask.endPoint = CGPoint(x: 0.5, y: 1.0)
+        tableMaskHost.layer.mask = tableFadeMask
+        view.addSubview(tableMaskHost)
+
         tableView.backgroundColor = .clear
         tableView.separatorStyle = .none
         tableView.showsVerticalScrollIndicator = false
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 58
+        tableView.estimatedRowHeight = 62
         tableView.dataSource = self
         tableView.delegate = self
         tableView.register(LyricRowCell.self, forCellReuseIdentifier: "LyricRowCell")
         tableView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(tableView)
+        tableMaskHost.addSubview(tableView)
 
         // Interactive empty state (matching Karaoke Web "Yêu cầu lời đồng bộ")
         emptyBox.axis = .vertical
@@ -184,10 +213,15 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         view.addSubview(romanBtn)
 
         NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
-            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            tableMaskHost.topAnchor.constraint(equalTo: view.topAnchor),
+            tableMaskHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableMaskHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tableMaskHost.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            tableView.topAnchor.constraint(equalTo: tableMaskHost.topAnchor),
+            tableView.leadingAnchor.constraint(equalTo: tableMaskHost.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: tableMaskHost.trailingAnchor),
+            tableView.bottomAnchor.constraint(equalTo: tableMaskHost.bottomAnchor),
 
             romanBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
             romanBtn.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
@@ -213,6 +247,10 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tableFadeMask.frame = tableMaskHost.bounds
+        CATransaction.commit()
         let pad = max(24, tableView.bounds.height * 0.24)
         if abs(tableView.contentInset.top - pad) > 4 {
             tableView.contentInset = UIEdgeInsets(top: pad, left: 0, bottom: pad + 18, right: 0)
@@ -398,7 +436,26 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
         let idx = svc.activeLyricIndex
         guard idx >= 0, idx < svc.lyrics.count, tableView.numberOfRows(inSection: 0) > idx else { return }
         let ip = IndexPath(row: idx, section: 0)
-        tableView.scrollToRow(at: ip, at: .middle, animated: animated)
+        guard animated else {
+            tableView.scrollToRow(at: ip, at: .middle, animated: false)
+            return
+        }
+        let rowRect = tableView.rectForRow(at: ip)
+        let anchorY = tableView.bounds.height * 0.30
+        let minOffsetY = -tableView.contentInset.top
+        let maxOffsetY = max(minOffsetY, tableView.contentSize.height - tableView.bounds.height + tableView.contentInset.bottom)
+        let targetY = min(maxOffsetY, max(minOffsetY, rowRect.midY - anchorY))
+        UIView.animate(
+            withDuration: 0.48,
+            delay: 0,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0.2,
+            options: [.allowUserInteraction, .beginFromCurrentState],
+            animations: {
+                self.tableView.contentOffset = CGPoint(x: 0, y: targetY)
+            },
+            completion: nil
+        )
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -420,6 +477,10 @@ final class LyricsViewController: UIViewController, UITableViewDataSource, UITab
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard indexPath.row < svc.lyrics.count else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let cell = tableView.cellForRow(at: indexPath) as? LyricRowCell {
+            cell.pulseTap()
+        }
         lastUserScrollAt = .distantPast
         let sec = max(0, (svc.lyrics[indexPath.row].startMs - (svc.currentSong?.offset_ms ?? 0)) / 1000.0)
         svc.seek(to: sec)

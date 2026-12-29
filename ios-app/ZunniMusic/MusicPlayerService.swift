@@ -1748,7 +1748,7 @@ final class MusicPlayerService: NSObject {
                 return
             }
             var req = URLRequest(url: url)
-            req.setValue("ZunniMusic-iOS12/0.5.5.2", forHTTPHeaderField: "User-Agent")
+            req.setValue("ZunniMusic-iOS12/0.5.5.3", forHTTPHeaderField: "User-Agent")
             self.session.dataTask(with: req) { [weak self] data, _, _ in
                 guard let data = data, let img = UIImage(data: data) else {
                     DispatchQueue.main.async { completion(fallback) }
