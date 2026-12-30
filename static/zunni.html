@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" sizes="120x120" href="/static/music-icon-120.png" />
   <link rel="icon" type="image/png" sizes="512x512" href="/static/music-icon-512.png" />
   <link rel="stylesheet" href="/static/amll-bundle.css" />
-  <link rel="stylesheet" href="/static/zunni.css?v=0.5.5.8" />
+  <link rel="stylesheet" href="/static/zunni.css?v=0.5.6.1" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -61,6 +61,17 @@
             <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="2.5" width="11" height="2" rx="1"/><rect x="3.5" y="6" width="17" height="15" rx="3"/><rect x="8.5" y="11" width="7" height="2" rx="1" fill="var(--bg-sidebar)"/></svg>
           </span>
           <span>Thư viện</span>
+        </button>
+
+        <button type="button" class="nav-item" data-tab="ytmusic">
+          <span class="nav-icon icon-outline">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="10 8.5 16 12 10 15.5 10 8.5"/></svg>
+          </span>
+          <span class="nav-icon icon-filled">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="9.5"/><polygon points="10 8.2 16.5 12 10 15.8" fill="var(--bg-sidebar)"/></svg>
+          </span>
+          <span style="flex:1;">YT Music</span>
+          <span id="ytm-status-dot" class="ytm-dot" title="Chưa kết nối Extension"></span>
         </button>
       </nav>
 
@@ -374,6 +385,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="15" height="15"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
             <span>Bản gốc</span>
           </button>
+          <button type="button" id="np-ai-sep-btn" class="np-pill-btn hidden" title="Tách beat AI sạch ngay trên máy (WebGPU/WASM)">
+            <span>✨</span>
+            <span id="np-ai-sep-label">Tách AI</span>
+          </button>
           <button type="button" id="np-roman-btn" class="np-pill-btn" title="Hiện phiên âm (Romaji/Pinyin)">
             <span>Aa</span>
           </button>
@@ -438,6 +453,6 @@
   <audio id="audio-deck-b" preload="auto" crossorigin="anonymous"></audio>
 
   <script src="/static/amll-bundle.js"></script>
-  <script src="/static/zunni.js?v=0.5.5.8"></script>
+  <script src="/static/zunni.js?v=0.5.6.1"></script>
 </body>
 </html>

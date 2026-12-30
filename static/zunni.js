@@ -50,6 +50,9 @@
     activeDeck: 0, // 0 = A, 1 = B
     currentSong: null,
     currentDetail: null,
+    currentYtmUrl: "",
+    aiSepRunningVid: "",
+    aiSepProgressText: "",
     isPlaying: false,
     isBuffering: false,
     isCrossfading: false,
@@ -202,7 +205,138 @@
 
   function thumbUrl(vid) {
     if (!vid) return fallbackThumbDataUrl("empty");
+    const s = state.songById.get(vid);
+    if (s && s.thumbUrlOverride) return s.thumbUrlOverride;
     return (state.apiBase || "") + "/api/thumb/" + encodeURIComponent(vid);
+  }
+
+  // -------------------------------------------------------------------
+  // BitChord-style YouTube Music Bridge (Manifest V3 Extension)
+  // -------------------------------------------------------------------
+  const ytBridge = {
+    connected: false,
+    signedIn: false,
+    version: "",
+    _pending: new Map(),
+    _seq: 0,
+    call(action, payload, timeoutMs) {
+      return new Promise((resolve, reject) => {
+        if (!ytBridge.connected && action !== "yt.status") {
+          return reject(new Error("Zunni Extension chưa kết nối"));
+        }
+        const id = "zb_" + (++ytBridge._seq) + "_" + Date.now();
+        const timer = setTimeout(() => {
+          ytBridge._pending.delete(id);
+          reject(new Error("Hết thời gian chờ Extension"));
+        }, timeoutMs || 15000);
+        ytBridge._pending.set(id, { resolve, reject, timer });
+        window.postMessage(
+          { source: "zunni-page", id, action, payload: payload || {} },
+          "*"
+        );
+      });
+    },
+    async checkStatus() {
+      try {
+        const res = await ytBridge.call("yt.status", {}, 2500);
+        if (res && res.connected) {
+          ytBridge.connected = true;
+          ytBridge.signedIn = Boolean(res.signedIn);
+          ytBridge.version = res.version || "1.0.0";
+          updateYtmDot();
+          return true;
+        }
+      } catch (_) {}
+      ytBridge.connected = Boolean(document.documentElement.dataset.zunniExt);
+      updateYtmDot();
+      return ytBridge.connected;
+    },
+  };
+
+  function updateYtmDot() {
+    const dot = document.getElementById("ytm-status-dot");
+    if (!dot) return;
+    dot.classList.toggle("connected", ytBridge.connected);
+    dot.title = ytBridge.connected
+      ? (ytBridge.signedIn ? "Đã kết nối & đăng nhập YT Music" : "Đã kết nối (Chưa đăng nhập YT)")
+      : "Chưa kết nối Zunni Extension";
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.source !== "zunni-ext") return;
+    if (msg.type === "READY") {
+      ytBridge.connected = true;
+      ytBridge.version = msg.version || "1.0.0";
+      ytBridge.checkStatus();
+      return;
+    }
+    const p = msg.id && ytBridge._pending.get(msg.id);
+    if (!p) return;
+    clearTimeout(p.timer);
+    ytBridge._pending.delete(msg.id);
+    if (msg.ok) p.resolve(msg.data);
+    else p.reject(new Error(msg.error || "Extension error"));
+  });
+
+  function registerYtmSongs(rawList) {
+    const out = [];
+    for (const r of rawList || []) {
+      const vid = r && r.video_id;
+      if (!vid) continue;
+      // Prefer existing full HF library song if already cached in library
+      const existing = state.songById.get(vid);
+      if (existing && existing.source !== "ytmusic") {
+        out.push(existing);
+        continue;
+      }
+      const artists = splitArtists(r.artist || "YouTube Music");
+      const song = {
+        video_id: vid,
+        title: String(r.title || vid),
+        artist: artists.join(" & "),
+        artistRaw: r.artist || "YouTube Music",
+        artists,
+        album: String(r.album || ""),
+        category: "",
+        duration: Number(r.duration || 0),
+        year: 0,
+        genre: "",
+        track_number: 0,
+        disc_number: 0,
+        has_lyrics: false,
+        playable: true,
+        source: "ytmusic",
+        thumbUrlOverride: r.thumbnail || "",
+        _searchNorm: normalizeText((r.title || "") + " " + (r.artist || "")),
+      };
+      state.songById.set(vid, song);
+      out.push(song);
+    }
+    return out;
+  }
+
+  async function requestKaraokeFromYtm(song) {
+    if (!song) return;
+    try {
+      const res = await apiFetch("/api/shop-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "song",
+          video_id: song.video_id,
+          url: "https://www.youtube.com/watch?v=" + song.video_id,
+          title: song.title,
+          artist: song.artist,
+          note: "Yêu cầu tách beat từ Zunni Music Web (YT Music)",
+        }),
+      });
+      if (res.ok) toast("Đã gửi yêu cầu tách beat về kho Karaoke!");
+      else toast("Không gửi được yêu cầu lúc này.");
+    } catch (_) {
+      toast("Lỗi mạng khi gửi yêu cầu.");
+    }
   }
 
   function imgOnErrorAttr(vid) {
@@ -713,6 +847,326 @@
     }
   }
 
+  // -------------------------------------------------------------------
+  // Hybrid Live Vocal Removal (v0.5.6.1)
+  // 1) Zero-latency Web Audio Mid/Side Vocal Cut + Bass Keep
+  // 2) On-device ONNX WebGPU/WASM AI Separation (Desktop, cached)
+  // -------------------------------------------------------------------
+  const LIVE_INST_CACHE_MAX = 8;
+  const liveInstCache = new Map();
+
+  function _touchLiveCache(vid, patch) {
+    let entry = liveInstCache.get(vid);
+    if (entry) {
+      liveInstCache.delete(vid);
+    } else {
+      entry = { origBlobUrl: "", origBytes: null, mimeType: "audio/mp4", aiBlobUrl: "", aiProvider: "" };
+    }
+    if (patch) Object.assign(entry, patch);
+    liveInstCache.set(vid, entry);
+    while (liveInstCache.size > LIVE_INST_CACHE_MAX) {
+      const oldestKey = liveInstCache.keys().next().value;
+      const old = liveInstCache.get(oldestKey);
+      liveInstCache.delete(oldestKey);
+      if (old) {
+        if (old.origBlobUrl) { try { URL.revokeObjectURL(old.origBlobUrl); } catch (_) {} }
+        if (old.aiBlobUrl) { try { URL.revokeObjectURL(old.aiBlobUrl); } catch (_) {} }
+      }
+    }
+    return entry;
+  }
+
+  function base64ToUint8(b64) {
+    const bin = atob(b64);
+    const len = bin.length;
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function ensureYtmAudioBlob(vid, streamUrl) {
+    const existing = liveInstCache.get(vid);
+    if (existing && existing.origBlobUrl && existing.origBytes) {
+      _touchLiveCache(vid);
+      return existing;
+    }
+    const url = streamUrl || state.currentYtmUrl;
+    if (!url) throw new Error("Không có đường dẫn audio YT Music.");
+    const res = await ytBridge.call("yt.fetchAudio", { url }, 45000);
+    if (!res || !res.base64) throw new Error("Không tải được audio từ Extension (hãy tải lại Extension v1.0.1).");
+    const origBytes = base64ToUint8(res.base64);
+    const mimeType = res.mimeType || "audio/mp4";
+    const origBlobUrl = URL.createObjectURL(new Blob([origBytes], { type: mimeType }));
+    return _touchLiveCache(vid, { origBlobUrl, origBytes, mimeType });
+  }
+
+  const vocalCutEngine = {
+    ctx: null,
+    nodesByDeck: new WeakMap(),
+    isAttached(deck) {
+      return Boolean(deck && this.nodesByDeck.has(deck));
+    },
+    _ensureDeck(deck) {
+      if (!deck) return null;
+      if (this.nodesByDeck.has(deck)) return this.nodesByDeck.get(deck);
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!this.ctx) this.ctx = new AudioCtx();
+      const ctx = this.ctx;
+
+      const source = ctx.createMediaElementSource(deck);
+      const dryGain = ctx.createGain();
+      dryGain.gain.value = 1;
+      source.connect(dryGain);
+      dryGain.connect(ctx.destination);
+
+      // Wet branch: OOPS Mid/Side phase cancel (L - R) + 170Hz bass keep + gentle vocal dip
+      const splitter = ctx.createChannelSplitter(2);
+      source.connect(splitter);
+
+      const invR = ctx.createGain();
+      invR.gain.value = -1;
+
+      const sideSum = ctx.createGain();
+      sideSum.gain.value = 0.85;
+      splitter.connect(sideSum, 0);
+      splitter.connect(invR, 1);
+      invR.connect(sideSum);
+
+      const sideHp = ctx.createBiquadFilter();
+      sideHp.type = "highpass";
+      sideHp.frequency.value = 170;
+      sideHp.Q.value = 0.707;
+      sideSum.connect(sideHp);
+
+      const vocalDip = ctx.createBiquadFilter();
+      vocalDip.type = "peaking";
+      vocalDip.frequency.value = 2800;
+      vocalDip.Q.value = 1.1;
+      vocalDip.gain.value = -3.0;
+      sideHp.connect(vocalDip);
+
+      const bassLp = ctx.createBiquadFilter();
+      bassLp.type = "lowpass";
+      bassLp.frequency.value = 170;
+      bassLp.Q.value = 0.707;
+      source.connect(bassLp);
+
+      const bassGain = ctx.createGain();
+      bassGain.gain.value = 0.85;
+      bassLp.connect(bassGain);
+
+      const wetGain = ctx.createGain();
+      wetGain.gain.value = 0;
+      vocalDip.connect(wetGain);
+      bassGain.connect(wetGain);
+      wetGain.connect(ctx.destination);
+
+      const entry = { dryGain, wetGain, enabled: false };
+      this.nodesByDeck.set(deck, entry);
+      return entry;
+    },
+    setEnabled(deck, enabled) {
+      if (!deck) return;
+      if (!enabled && !this.nodesByDeck.has(deck)) return;
+      try {
+        const node = this._ensureDeck(deck);
+        if (!node || !this.ctx) return;
+        if (this.ctx.state === "suspended") {
+          this.ctx.resume().catch(() => {});
+        }
+        const now = this.ctx.currentTime;
+        node.enabled = Boolean(enabled);
+        node.dryGain.gain.setTargetAtTime(enabled ? 0 : 1, now, 0.035);
+        node.wetGain.gain.setTargetAtTime(enabled ? 1 : 0, now, 0.035);
+      } catch (err) {
+        console.warn("[VocalCut]", err);
+      }
+    },
+  };
+
+  function isDesktopAiCapable() {
+    const ua = navigator.userAgent || "";
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(ua);
+    return !isMobile && typeof Worker !== "undefined" && typeof WebAssembly === "object";
+  }
+
+  const aiSepEngine = {
+    worker: null,
+    modelId: "umxhq_vocals.onnx",
+    modelUrl: "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx",
+    mdxParams: {
+      arch: "umxhq",
+      n_fft: 4096,
+      hop_length: 1024,
+      dim_f: 2049,
+      dim_t: 256,
+      compensate: 1.0,
+      primary_stem: "Vocals",
+    },
+    async _decodeTo44kStereo(bytes) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (!AudioCtx || !OfflineCtx) throw new Error("Trình duyệt không hỗ trợ Web Audio API.");
+      const tmpCtx = new AudioCtx();
+      let decoded;
+      try {
+        const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        decoded = await tmpCtx.decodeAudioData(copy);
+      } finally {
+        tmpCtx.close().catch(() => {});
+      }
+      let rendered = decoded;
+      const TARGET_SR = 44100;
+      if (decoded.sampleRate !== TARGET_SR || decoded.numberOfChannels < 2) {
+        const targetFrames = Math.max(1, Math.ceil(decoded.duration * TARGET_SR));
+        const offline = new OfflineCtx(2, targetFrames, TARGET_SR);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        src.connect(offline.destination);
+        src.start(0);
+        rendered = await offline.startRendering();
+      }
+      const left = new Float32Array(rendered.getChannelData(0));
+      const right = new Float32Array(rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : rendered.getChannelData(0));
+      return { left, right, sampleRate: TARGET_SR };
+    },
+    async separateYtmSong(song) {
+      if (!song || song.source !== "ytmusic") return;
+      if (!isDesktopAiCapable()) {
+        toast("Tính năng tách AI WebGPU chỉ khuyên dùng trên máy tính (Desktop).");
+        return;
+      }
+      const vid = song.video_id;
+      if (state.aiSepRunningVid && state.aiSepRunningVid !== vid) {
+        toast("Đang tách AI một bài khác, vui lòng chờ chút...");
+        return;
+      }
+      if (state.aiSepRunningVid === vid) {
+        toast("Đang tách AI bài này (" + (state.aiSepProgressText || "...") + ")");
+        return;
+      }
+
+      const cached = liveInstCache.get(vid);
+      if (cached && cached.aiBlobUrl) {
+        if (state.currentSong && state.currentSong.video_id === vid) {
+          state.instrumentalMode = true;
+          vocalCutEngine.setEnabled(currentDeck(), false);
+          swapDeckUrlPreserveTime(cached.aiBlobUrl, "AI Beat (" + (cached.aiProvider || "WebGPU") + ")");
+          updateInstrumentalButtons();
+          toast("Đã chuyển sang Beat AI sạch");
+        }
+        return;
+      }
+
+      state.aiSepRunningVid = vid;
+      state.aiSepProgressText = "Tải…";
+      updateInstrumentalButtons();
+      toast("✨ Đang tải audio & tách beat AI trên máy (lần đầu tải model ~50MB)…");
+
+      try {
+        let streamUrl = state.currentSong && state.currentSong.video_id === vid ? state.currentYtmUrl : "";
+        if (!streamUrl) {
+          const ytp = await ytBridge.call("yt.player", { videoId: vid }, 18000);
+          streamUrl = ytp && ytp.url ? ytp.url : "";
+        }
+        if (!streamUrl) throw new Error("Không lấy được link audio YT Music.");
+
+        const entry = await ensureYtmAudioBlob(vid, streamUrl);
+        state.aiSepProgressText = "Giải mã…";
+        updateInstrumentalButtons();
+        const { left, right, sampleRate } = await this._decodeTo44kStereo(entry.origBytes);
+
+        if (!this.worker) {
+          this.worker = new Worker("/static/client-sep-worker.js?v=2");
+        }
+        const worker = this.worker;
+
+        const msg = await new Promise((resolve, reject) => {
+          worker.onmessage = (ev) => {
+            const d = ev.data || {};
+            if (d.type === "progress") {
+              if (d.pct != null) {
+                state.aiSepProgressText = d.stage === "model" ? ("Model " + d.pct + "%") : (d.pct + "%");
+                updateInstrumentalButtons();
+              }
+            } else if (d.type === "done") {
+              resolve(d);
+            } else if (d.type === "error") {
+              reject(new Error(d.message || "Lỗi tách beat AI"));
+            }
+          };
+          worker.onerror = (err) => {
+            try { worker.terminate(); } catch (_) {}
+            this.worker = null;
+            reject(new Error((err && err.message) || "Worker tách beat gặp sự cố"));
+          };
+          worker.postMessage(
+            {
+              type: "separate",
+              leftBuf: left.buffer,
+              rightBuf: right.buffer,
+              sampleRate,
+              modelUrl: this.modelUrl,
+              modelId: this.modelId,
+              mdxParams: this.mdxParams,
+              preferWebGPU: true,
+            },
+            [left.buffer, right.buffer]
+          );
+        });
+
+        const aiBlobUrl = URL.createObjectURL(new Blob([msg.instWav], { type: "audio/wav" }));
+        const aiProvider = msg.provider || "WebGPU";
+        _touchLiveCache(vid, { aiBlobUrl, aiProvider });
+        state.aiSepRunningVid = "";
+        state.aiSepProgressText = "";
+        updateInstrumentalButtons();
+        toast(`✨ Tách beat AI xong (${msg.elapsedSec}s · ${aiProvider})!`);
+
+        if (state.currentSong && state.currentSong.video_id === vid) {
+          state.instrumentalMode = true;
+          vocalCutEngine.setEnabled(currentDeck(), false);
+          swapDeckUrlPreserveTime(aiBlobUrl, "AI Beat (" + aiProvider + ")");
+          updateInstrumentalButtons();
+        }
+      } catch (err) {
+        state.aiSepRunningVid = "";
+        state.aiSepProgressText = "";
+        updateInstrumentalButtons();
+        toast("Tách AI lỗi: " + ((err && err.message) || err));
+      }
+    },
+  };
+
+  function swapDeckUrlPreserveTime(newUrl, qualityLabel) {
+    if (!newUrl) return;
+    const d = currentDeck();
+    const t = d.currentTime || 0;
+    const wasPlaying = !d.paused;
+    const qualityEl = document.getElementById("np-quality-tag");
+    if (qualityEl && qualityLabel) {
+      qualityEl.textContent = qualityLabel;
+      qualityEl.classList.remove("hidden");
+    }
+    state.isBuffering = true;
+    updatePlayerUI();
+    d.src = newUrl;
+    d.addEventListener(
+      "loadedmetadata",
+      function onMeta() {
+        d.removeEventListener("loadedmetadata", onMeta);
+        try { d.currentTime = Math.min(t, d.duration || t); } catch (_) {}
+        if (wasPlaying) d.play().then(() => syncAmllPlaybackState(true)).catch(() => {});
+        else syncAmllPlaybackState(true);
+        state.isBuffering = false;
+        updatePlayerUI();
+      },
+      { once: true }
+    );
+    d.load();
+  }
+
   async function playSong(song, options) {
     if (!song) return;
     const opts = options || {};
@@ -754,18 +1208,56 @@
     renderLyrics();
 
     let detail = null;
-    try {
-      detail = await fetchSongDetail(vid);
-    } catch (_) {
-      // Fallback to direct media URL
+    let resolved = null;
+    let useVocalCut = false;
+    vocalCutEngine.setEnabled(currentDeck(), false);
+    vocalCutEngine.setEnabled(standbyDeck(), false);
+    state.currentYtmUrl = "";
+
+    if (song.source === "ytmusic" && ytBridge.connected) {
+      try {
+        const ytp = await ytBridge.call("yt.player", { videoId: vid }, 18000);
+        if (ytp && ytp.url) {
+          state.currentYtmUrl = ytp.url;
+          const cached = liveInstCache.get(vid);
+          if (state.instrumentalMode) {
+            if (cached && cached.aiBlobUrl) {
+              resolved = { url: cached.aiBlobUrl, label: "AI Beat (" + (cached.aiProvider || "WebGPU") + ")", isInst: true };
+            } else {
+              const entry = await ensureYtmAudioBlob(vid, ytp.url);
+              resolved = { url: entry.origBlobUrl, label: "Live Vocal Cut (0s)", isInst: true };
+              useVocalCut = true;
+            }
+          } else if (vocalCutEngine.isAttached(currentDeck())) {
+            const entry = await ensureYtmAudioBlob(vid, ytp.url);
+            resolved = { url: entry.origBlobUrl, label: ytp.label || "YT Music", isInst: false };
+          } else {
+            resolved = { url: ytp.url, label: ytp.label || "YT Music", isInst: false };
+          }
+          if (ytp.duration && !song.duration) song.duration = ytp.duration;
+        }
+      } catch (err) {
+        toast("YT Music: " + (err && err.message ? err.message : "Không lấy được luồng audio"));
+      }
+      if (!state.currentSong || state.currentSong.video_id !== vid) return;
+    } else {
+      try {
+        detail = await fetchSongDetail(vid);
+      } catch (_) {
+        // Fallback to direct media URL
+      }
+      if (!state.currentSong || state.currentSong.video_id !== vid) return;
+      state.currentDetail = detail;
+      // Parse lyrics
+      loadLyricsFromDetail(detail);
+      resolved = resolveAudioUrl(detail, vid, state.instrumentalMode);
     }
-    if (!state.currentSong || state.currentSong.video_id !== vid) return;
-    state.currentDetail = detail;
-
-    // Parse lyrics
-    loadLyricsFromDetail(detail);
-
-    const resolved = resolveAudioUrl(detail, vid, state.instrumentalMode);
+    if (!resolved || !resolved.url) {
+      state.isBuffering = false;
+      state.isPlaying = false;
+      updatePlayerUI();
+      return;
+    }
     const qualityEl = document.getElementById("np-quality-tag");
     if (qualityEl) {
       qualityEl.textContent = resolved.label;
@@ -784,6 +1276,7 @@
       d.src = resolved.url;
       d.volume = targetVol;
       d.currentTime = Number(opts.startTime || 0);
+      if (useVocalCut) vocalCutEngine.setEnabled(d, true);
       try {
         await d.play();
         state.isPlaying = true;
@@ -864,11 +1357,73 @@
   }
 
   async function hotSwapInstrumental() {
+    if (state.currentSong && state.currentSong.source === "ytmusic") {
+      const vid = state.currentSong.video_id;
+      const d = currentDeck();
+      const cached = liveInstCache.get(vid);
+      const turningOn = !state.instrumentalMode;
+      state.instrumentalMode = turningOn;
+      updateInstrumentalButtons();
+
+      if (turningOn) {
+        if (cached && cached.aiBlobUrl) {
+          vocalCutEngine.setEnabled(d, false);
+          swapDeckUrlPreserveTime(cached.aiBlobUrl, "AI Beat (" + (cached.aiProvider || "WebGPU") + ")");
+          toast("Đã chuyển sang Beat AI sạch");
+          return;
+        }
+        try {
+          state.isBuffering = true;
+          updatePlayerUI();
+          const entry = await ensureYtmAudioBlob(vid, state.currentYtmUrl);
+          if (!state.currentSong || state.currentSong.video_id !== vid || !state.instrumentalMode) {
+            state.isBuffering = false;
+            updatePlayerUI();
+            return;
+          }
+          if (d.src !== entry.origBlobUrl) {
+            swapDeckUrlPreserveTime(entry.origBlobUrl, "Live Vocal Cut (0s)");
+          } else {
+            const qualityEl = document.getElementById("np-quality-tag");
+            if (qualityEl) {
+              qualityEl.textContent = "Live Vocal Cut (0s)";
+              qualityEl.classList.remove("hidden");
+            }
+            state.isBuffering = false;
+            updatePlayerUI();
+          }
+          vocalCutEngine.setEnabled(d, true);
+          toast(isDesktopAiCapable()
+            ? "Đã bật tách beat nhanh (0s) — bấm ✨ Tách AI để tách sạch hơn"
+            : "Đã bật tách beat nhanh (0s)");
+        } catch (err) {
+          state.instrumentalMode = false;
+          state.isBuffering = false;
+          updateInstrumentalButtons();
+          updatePlayerUI();
+          toast("Không bật được tách beat trực tiếp: " + ((err && err.message) || err));
+        }
+        return;
+      } else {
+        vocalCutEngine.setEnabled(d, false);
+        const origUrl = (cached && cached.origBlobUrl) || state.currentYtmUrl;
+        if (cached && cached.aiBlobUrl && d.src === cached.aiBlobUrl && origUrl) {
+          swapDeckUrlPreserveTime(origUrl, "YT Music");
+        } else {
+          const qualityEl = document.getElementById("np-quality-tag");
+          if (qualityEl) qualityEl.textContent = "YT Music";
+        }
+        toast("Chế độ Bản gốc");
+        return;
+      }
+    }
+
     state.instrumentalMode = !state.instrumentalMode;
     updateInstrumentalButtons();
     toast(state.instrumentalMode ? "Chế độ Instrumental (Không lời)" : "Chế độ Bản gốc");
     if (!state.currentSong) return;
 
+    vocalCutEngine.setEnabled(currentDeck(), false);
     const d = currentDeck();
     const t = d.currentTime || 0;
     const wasPlaying = !d.paused;
@@ -1704,6 +2259,25 @@
       const sp = nBtn.querySelector("span");
       if (sp) sp.textContent = state.instrumentalMode ? "Instrumental" : "Bản gốc";
     }
+    const aiBtn = document.getElementById("np-ai-sep-btn");
+    const aiLbl = document.getElementById("np-ai-sep-label");
+    if (aiBtn) {
+      const cur = state.currentSong;
+      const show = Boolean(cur && cur.source === "ytmusic" && isDesktopAiCapable());
+      aiBtn.classList.toggle("hidden", !show);
+      if (show) {
+        const vid = cur.video_id;
+        const isBusy = state.aiSepRunningVid === vid;
+        const hasAi = Boolean(liveInstCache.get(vid) && liveInstCache.get(vid).aiBlobUrl);
+        aiBtn.classList.toggle("busy", isBusy);
+        aiBtn.classList.toggle("ready", hasAi && !isBusy);
+        if (aiLbl) {
+          if (isBusy) aiLbl.textContent = state.aiSepProgressText || "Đang tách…";
+          else if (hasAi) aiLbl.textContent = "Beat AI sẵn";
+          else aiLbl.textContent = "Tách AI";
+        }
+      }
+    }
   }
 
   function updateProgressUI(cur, dur) {
@@ -1880,7 +2454,7 @@
   }
 
   function updateNavUI() {
-    const tabMap = { home: "home", search: "search", topic: "search", library: "library", favorites: "library", recent: "library", "all-songs": "library" };
+    const tabMap = { home: "home", search: "search", topic: "search", library: "library", favorites: "library", recent: "library", "all-songs": "library", ytmusic: "ytmusic" };
     const activeTab = tabMap[state.currentRoute.name] || "";
     document.querySelectorAll(".nav-item, .mtab-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.tab === activeTab);
@@ -1939,6 +2513,7 @@
     else if (name === "album") renderAlbumDetail(mv, params.key);
     else if (name === "playlist") renderPlaylistDetail(mv, params.id);
     else if (name === "featured") renderFeaturedDetail(mv, params.id);
+    else if (name === "ytmusic") renderYtMusicView(mv);
     else renderHome(mv);
     enhanceShelves(mv);
   }
@@ -2340,7 +2915,125 @@
     if (sts) bindSongListEvents(sts, matchedSongs.slice(0, 5), "search");
     const sas = document.getElementById("search-all-songs");
     if (sas) bindSongListEvents(sas, matchedSongs, "search");
+
+    // Append live YouTube Music results when BitChord-style extension is connected
+    if (ytBridge.connected && q.length >= 2) {
+      const ytmSec = document.createElement("section");
+      ytmSec.className = "section";
+      ytmSec.innerHTML = `<div class="section-head"><h2 class="section-title">Từ YouTube Music <span class="badge-ytm">LIVE</span></h2></div><div id="search-ytm-body" style="font-size:13px;color:var(--text-2);">Đang tìm trên YouTube Music...</div>`;
+      wrap.appendChild(ytmSec);
+      const qSnap = q;
+      ytBridge.call("yt.search", { query: qSnap }).then((res) => {
+        if (state.searchQuery.trim() !== qSnap) return;
+        const body = document.getElementById("search-ytm-body");
+        if (!body) return;
+        const songs = registerYtmSongs(res && res.songs).filter((s) => s.source === "ytmusic").slice(0, 15);
+        if (!songs.length) {
+          ytmSec.remove();
+          return;
+        }
+        body.innerHTML = `<div class="song-list" id="search-ytm-list">${songs.map((s, i) => songRowHtml(s, i)).join("")}</div>`;
+        bindSongListEvents(document.getElementById("search-ytm-list"), songs, "search");
+      }).catch(() => { ytmSec.remove(); });
+    }
     enhanceShelves(wrap);
+  }
+
+  // -------------------------------------------------------------------
+  // View: YouTube Music (via Zunni Bridge Extension)
+  // -------------------------------------------------------------------
+  async function renderYtMusicView(mv) {
+    if (!ytBridge.connected) {
+      await ytBridge.checkStatus();
+    }
+    if (!ytBridge.connected) {
+      mv.innerHTML = `
+        <div class="page-header">
+          <div>
+            <div class="page-kicker">Kiểu BitChord · 0 Server</div>
+            <h1 class="page-title">YouTube Music</h1>
+          </div>
+        </div>
+        <div class="ytm-connect-card">
+          <h3>Kết nối Zunni Music Bridge Extension</h3>
+          <p style="margin:0;color:var(--text-2);font-size:14px;line-height:1.6;">
+            Extension siêu nhẹ giúp trình duyệt gọi thẳng YouTube Music bằng chính phiên đăng nhập của bạn — tìm &amp; phát mọi bài chưa có trong kho HF, đồng bộ <b>Liked Songs</b>, <b>Lịch sử</b> và <b>Gợi ý</b>.
+          </p>
+          <ol>
+            <li>Mở <code>chrome://extensions</code> (hoặc <code>edge://extensions</code> / <code>brave://extensions</code>).</li>
+            <li>Bật <b>Developer mode</b> ở góc trên phải.</li>
+            <li>Bấm <b>Load unpacked</b> → chọn thư mục <code>karaoke-local/zunni-extension</code>.</li>
+            <li>Quay lại đây và bấm nút kiểm tra bên dưới.</li>
+          </ol>
+          <button type="button" class="btn-primary" id="btn-ytm-recheck">Kiểm tra lại kết nối</button>
+        </div>
+      `;
+      document.getElementById("btn-ytm-recheck").addEventListener("click", async () => {
+        const ok = await ytBridge.checkStatus();
+        if (ok) { toast("Đã kết nối Zunni Music Bridge!"); renderYtMusicView(mv); }
+        else toast("Chưa thấy Extension — thử tải lại trang sau khi Load unpacked.");
+      });
+      return;
+    }
+
+    const activeTab = state.ytmTab || "FEmusic_liked_videos";
+    const tabs = [
+      { id: "FEmusic_liked_videos", label: "Đã thích trên YT" },
+      { id: "FEmusic_history", label: "Lịch sử YT" },
+      { id: "FEmusic_home", label: "Gợi ý YT" },
+    ];
+    mv.innerHTML = `
+      <div class="page-header">
+        <div>
+          <div class="page-kicker">Zunni Bridge v${escapeHtml(ytBridge.version || "1.0.0")}</div>
+          <h1 class="page-title">YouTube Music</h1>
+          <div class="page-subtitle"><span class="ytm-status-pill"><span class="ytm-dot connected"></span>${ytBridge.signedIn ? "Đã đăng nhập tài khoản YT Music" : "Chế độ khách (đăng nhập music.youtube.com để đồng bộ Liked)"}</span></div>
+        </div>
+      </div>
+      <div class="topbar-search-wrap" style="max-width:100%;margin-bottom:18px;display:flex;">
+        <svg class="topbar-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+        <input id="ytm-search-input" type="search" placeholder="Tìm trực tiếp trên YouTube Music rồi nhấn Enter..." style="width:100%;height:42px;padding:0 16px 0 42px;border-radius:12px;border:1px solid var(--hairline-strong);background:var(--bg-elevated);font-size:14.5px;outline:none;" />
+      </div>
+      <div class="chips-row">
+        ${tabs.map((t) => `<button type="button" class="chip ${activeTab === t.id ? "active" : ""}" data-ytm-tab="${t.id}">${t.label}</button>`).join("")}
+      </div>
+      <div id="ytm-content-box" style="padding:18px 4px;color:var(--text-2);font-size:14px;">Đang tải từ YouTube Music...</div>
+    `;
+
+    mv.querySelectorAll("[data-ytm-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.ytmTab = btn.dataset.ytmTab;
+        renderYtMusicView(mv);
+      });
+    });
+
+    const loadList = async (promise) => {
+      const box = document.getElementById("ytm-content-box");
+      if (!box) return;
+      try {
+        const res = await promise;
+        const songs = registerYtmSongs(res && res.songs);
+        if (!songs.length) {
+          box.innerHTML = `<div class="empty-state"><h4>${res && res.error ? escapeHtml(res.error) : "Không có bài hát nào."}</h4></div>`;
+          return;
+        }
+        box.innerHTML = `<div style="margin-bottom:12px;"><button type="button" class="btn-primary" id="ytm-play-all">Phát tất cả (${songs.length})</button></div><div class="song-list" id="ytm-song-list">${songs.map((s, i) => songRowHtml(s, i)).join("")}</div>`;
+        document.getElementById("ytm-play-all").addEventListener("click", () => playSong(songs[0], { context: "playlist", queue: songs.slice(1) }));
+        bindSongListEvents(document.getElementById("ytm-song-list"), songs, "playlist");
+      } catch (err) {
+        box.innerHTML = `<div class="empty-state"><h4>Lỗi tải YT Music</h4><p>${escapeHtml(err && err.message ? err.message : "Thử lại sau.")}</p></div>`;
+      }
+    };
+
+    const sinp = document.getElementById("ytm-search-input");
+    sinp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && sinp.value.trim()) {
+        document.getElementById("ytm-content-box").textContent = "Đang tìm trên YouTube Music...";
+        loadList(ytBridge.call("yt.search", { query: sinp.value.trim() }));
+      }
+    });
+
+    loadList(ytBridge.call("yt.library", { browseId: activeTab }));
   }
 
   function renderTopicHub(mv, topicId) {
@@ -2853,6 +3546,8 @@
         <button type="button" class="menu-item" data-act="addpl">♫ Thêm vào Playlist...</button>
         <button type="button" class="menu-item" data-act="artist">◎ Xem nghệ sĩ ${escapeHtml(primaryArtist(song))}</button>
         <button type="button" class="menu-item" data-act="radio">∞ Tạo Radio từ bài này</button>
+        ${song.source === "ytmusic" && isDesktopAiCapable() ? `<button type="button" class="menu-item" data-act="aisep">✨ Tách beat AI ngay trên máy</button>` : ""}
+        ${song.source === "ytmusic" ? `<button type="button" class="menu-item" data-act="reqkaraoke">📩 Gửi về kho Karaoke (tách beat)</button>` : ""}
       </div>
     `);
     body.querySelector("[data-act='playnext']").addEventListener("click", () => {
@@ -2880,6 +3575,10 @@
       playSong(song, { context: "radio", queue: [] });
       toast("Đang phát Radio theo bài hát");
     });
+    const aiSepBtn = body.querySelector("[data-act='aisep']");
+    if (aiSepBtn) aiSepBtn.addEventListener("click", () => { closeModal(); aiSepEngine.separateYtmSong(song); });
+    const reqBtn = body.querySelector("[data-act='reqkaraoke']");
+    if (reqBtn) reqBtn.addEventListener("click", () => { closeModal(); requestKaraokeFromYtm(song); });
   }
 
   function openAddToPlaylistModal(song) {
@@ -3245,6 +3944,8 @@
       updatePlayerUI();
     });
     document.getElementById("np-inst-btn").addEventListener("click", hotSwapInstrumental);
+    const aiPill = document.getElementById("np-ai-sep-btn");
+    if (aiPill) aiPill.addEventListener("click", () => state.currentSong && aiSepEngine.separateYtmSong(state.currentSong));
     document.getElementById("np-roman-btn").addEventListener("click", () => {
       state.showRoman = !state.showRoman;
       updatePlayerUI();
@@ -3425,6 +4126,13 @@
       { label: "◎  Xem nghệ sĩ " + primaryArtist(song), fn: () => { setNpOpen(false); navigate("artist", { name: primaryArtist(song) }); } },
       { label: "∞  Tạo Radio từ bài này", fn: () => { playSong(song, { context: "radio", queue: [] }); toast("Đang phát Radio theo bài hát"); } },
     ];
+    if (song.source === "ytmusic") {
+      items.push("sep");
+      if (isDesktopAiCapable()) {
+        items.push({ label: "✨  Tách beat AI ngay trên máy", fn: () => aiSepEngine.separateYtmSong(song) });
+      }
+      items.push({ label: "📩  Gửi về kho Karaoke (tách beat)", fn: () => requestKaraokeFromYtm(song) });
+    }
     m.innerHTML = "";
     items.forEach((it) => {
       if (it === "sep") {
@@ -3691,4 +4399,5 @@
   state.navHistory = [{ name: "home", params: {} }];
   state.navIndex = 0;
   bootLoad();
+  setTimeout(() => ytBridge.checkStatus(), 400);
 })();

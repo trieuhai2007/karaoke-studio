@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Zunni Music Bridge (YouTube Music)",
+  "version": "1.0.1",
+  "description": "Cầu nối YouTube Music siêu nhẹ kiểu BitChord cho Zunni Music Web (tìm kiếm, đồng bộ Liked/Lịch sử/Gợi ý, phát trực tiếp bằng phiên đăng nhập YouTube của trình duyệt).",
+  "permissions": [
+    "cookies",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://music.youtube.com/*",
+    "https://www.youtube.com/*",
+    "https://*.googlevideo.com/*",
+    "https://*.googleusercontent.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://karaoke-studio-el8.pages.dev/*",
+        "https://karaoke.is-local.org/*",
+        "http://localhost/*",
+        "http://localhost:*/*",
+        "http://127.0.0.1/*",
+        "http://127.0.0.1:*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}
