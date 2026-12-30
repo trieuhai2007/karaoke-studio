@@ -12,6 +12,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let bgGrad = CAGradientLayer()
     private let ambientArtView = UIImageView()
     private let ambientDimView = UIView()
+    private let artworkStageView = UIView()
     private let artworkView = UIImageView()
     private let artworkSheenLayer = CAGradientLayer()
     private let artAlphaMask = CAGradientLayer()
@@ -95,8 +96,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             stopMotionTilt(resetTransform: false)
             artworkView.layer.transform = CATransform3DIdentity
             artworkView.alpha = 1.0
+            artworkStageView.alpha = 1.0
         }
-        artworkView.isHidden = hidden || (mode != 0)
+        let shouldHide = hidden || (mode != 0)
+        artworkStageView.isHidden = shouldHide
+        artworkView.isHidden = shouldHide
         if !hidden {
             updateMotionTiltState()
         }
@@ -119,6 +123,13 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         setupMiniHeader()
         setupPanelHost()
         setupBottomArea()
+        // Keep all foreground chrome strictly in front of the tilted 3D artwork plane
+        grabberBtn.layer.zPosition = 520
+        stationLabel.layer.zPosition = 520
+        miniHeader.layer.zPosition = 520
+        panelHost.layer.zPosition = 520
+        playerMetaBlock.layer.zPosition = 520
+        bottomControls.layer.zPosition = 520
         observePlayer()
         applyTheme()
         syncAllUI()
@@ -154,16 +165,19 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
 
     private func setupBackdrop() {
         bgGrad.locations = [0.0, 0.45, 1.0]
+        bgGrad.zPosition = -600
         view.layer.insertSublayer(bgGrad, at: 0)
 
         ambientArtView.translatesAutoresizingMaskIntoConstraints = false
         ambientArtView.contentMode = .scaleAspectFill
         ambientArtView.clipsToBounds = true
         ambientArtView.alpha = 0.0
+        ambientArtView.layer.zPosition = -550
         view.addSubview(ambientArtView)
 
         ambientDimView.translatesAutoresizingMaskIntoConstraints = false
         ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.36)
+        ambientDimView.layer.zPosition = -500
         view.addSubview(ambientDimView)
 
         NSLayoutConstraint.activate([
@@ -178,19 +192,33 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             ambientDimView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
 
+        // Stationary stage holds the alpha fade mask so 3D rotation never clips diagonally
+        artworkStageView.translatesAutoresizingMaskIntoConstraints = false
+        artworkStageView.clipsToBounds = true
+        artworkStageView.backgroundColor = .clear
+        artworkStageView.layer.zPosition = 0
+        view.addSubview(artworkStageView)
+
+        let hCons = artworkStageView.heightAnchor.constraint(equalToConstant: 420)
+        artHeightConstraint = hCons
+        NSLayoutConstraint.activate([
+            artworkStageView.topAnchor.constraint(equalTo: view.topAnchor),
+            artworkStageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            artworkStageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            hCons
+        ])
+
         artworkView.translatesAutoresizingMaskIntoConstraints = false
         artworkView.contentMode = .scaleAspectFill
         artworkView.clipsToBounds = true
         artworkView.backgroundColor = .clear
-        view.addSubview(artworkView)
+        artworkStageView.addSubview(artworkView)
 
-        let hCons = artworkView.heightAnchor.constraint(equalToConstant: 420)
-        artHeightConstraint = hCons
         NSLayoutConstraint.activate([
-            artworkView.topAnchor.constraint(equalTo: view.topAnchor),
-            artworkView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            artworkView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            hCons
+            artworkView.topAnchor.constraint(equalTo: artworkStageView.topAnchor),
+            artworkView.bottomAnchor.constraint(equalTo: artworkStageView.bottomAnchor),
+            artworkView.leadingAnchor.constraint(equalTo: artworkStageView.leadingAnchor),
+            artworkView.trailingAnchor.constraint(equalTo: artworkStageView.trailingAnchor)
         ])
 
         artworkSheenLayer.colors = [
@@ -204,7 +232,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         artworkSheenLayer.opacity = 0.0
         artworkView.layer.addSublayer(artworkSheenLayer)
 
-        // Mask the artwork image alpha directly from 1.0 -> 0.0 so NO hard horizontal seam can ever appear!
+        // Mask the stationary stage alpha from 1.0 -> 0.0 so NO hard horizontal seam can ever appear!
         artAlphaMask.colors = [
             UIColor(white: 1.0, alpha: 1.0).cgColor,
             UIColor(white: 1.0, alpha: 0.96).cgColor,
@@ -213,18 +241,20 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             UIColor(white: 1.0, alpha: 0.0).cgColor
         ]
         artAlphaMask.locations = [0.0, 0.48, 0.72, 0.89, 1.0]
-        artworkView.layer.mask = artAlphaMask
+        artworkStageView.layer.mask = artAlphaMask
 
         topScrim.colors = [
             UIColor(white: 0.0, alpha: 0.36).cgColor,
             UIColor(white: 0.0, alpha: 0.0).cgColor
         ]
         topScrim.locations = [0.0, 1.0]
+        topScrim.zPosition = 500
         view.layer.addSublayer(topScrim)
 
         transitionBlurVeil.translatesAutoresizingMaskIntoConstraints = false
         transitionBlurVeil.alpha = 0.0
         transitionBlurVeil.isUserInteractionEnabled = false
+        transitionBlurVeil.layer.zPosition = 510
         view.addSubview(transitionBlurVeil)
         NSLayoutConstraint.activate([
             transitionBlurVeil.topAnchor.constraint(equalTo: view.topAnchor),
@@ -714,9 +744,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             self.panelHost.isHidden = isPlayer
             self.panelHost.alpha = 1.0
             self.panelHost.transform = .identity
+            self.artworkStageView.isHidden = !isPlayer
+            self.artworkStageView.alpha = isPlayer ? 1.0 : 0.0
             self.artworkView.isHidden = !isPlayer
             self.artworkView.alpha = isPlayer ? 1.0 : 0.0
-            self.artworkView.transform = .identity
+            self.artworkView.layer.transform = CATransform3DIdentity
             self.ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: isPlayer ? 0.30 : 0.44)
             self.stationLabel.isHidden = !isPlayer || (self.svc.activeStationName == nil)
             self.syncStatus()
@@ -750,6 +782,8 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         if isPlayer {
             self.playerMetaBlock.isHidden = false
             self.playerMetaBlock.alpha = 0.0
+            self.artworkStageView.isHidden = false
+            self.artworkStageView.alpha = 1.0
             self.artworkView.isHidden = false
             self.artworkView.alpha = 0.0
             self.artworkView.layer.transform = CATransform3DMakeScale(1.03, 1.03, 1.0)
@@ -793,6 +827,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
                 self.ambientDimView.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.44)
             }, completion: { _ in
                 if self.mode != 0 {
+                    self.artworkStageView.isHidden = true
                     self.artworkView.isHidden = true
                     self.artworkView.layer.transform = CATransform3DIdentity
                     self.playerMetaBlock.isHidden = true
@@ -943,6 +978,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         artworkSheenLayer.opacity = 0.0
+        ambientArtView.layer.transform = CATransform3DIdentity
         if resetTransform {
             artworkView.layer.transform = CATransform3DMakeScale(artBaseScale, artBaseScale, 1.0)
         }
@@ -967,17 +1003,26 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         smoothTiltX += (CGFloat(nx) - smoothTiltX) * 0.16
         smoothTiltY += (CGFloat(ny) - smoothTiltY) * 0.16
 
-        let maxAngle = CGFloat(7.5 * Double.pi / 180.0)
+        let maxAngle = CGFloat(8.5 * Double.pi / 180.0)
         var t = CATransform3DIdentity
-        t.m34 = -1.0 / 850.0
-        t = CATransform3DScale(t, artBaseScale * 1.06, artBaseScale * 1.06, 1.0)
+        t.m34 = -1.0 / 750.0
+        t = CATransform3DTranslate(t, smoothTiltX * 14.0, smoothTiltY * 11.0, 0)
+        t = CATransform3DScale(t, artBaseScale * 1.12, artBaseScale * 1.12, 1.0)
         t = CATransform3DRotate(t, smoothTiltX * maxAngle, 0, 1, 0)
         t = CATransform3DRotate(t, -smoothTiltY * maxAngle, 1, 0, 0)
+
+        let bgParallax = CATransform3DScale(
+            CATransform3DMakeTranslation(-smoothTiltX * 10.0, -smoothTiltY * 8.0, 0),
+            1.08,
+            1.08,
+            1.0
+        )
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         artworkView.layer.transform = t
-        artworkSheenLayer.opacity = 0.22
+        ambientArtView.layer.transform = bgParallax
+        artworkSheenLayer.opacity = 0.24
         artworkSheenLayer.startPoint = CGPoint(x: 0.15 - smoothTiltX * 0.25, y: 0.05 - smoothTiltY * 0.25)
         artworkSheenLayer.endPoint = CGPoint(x: 0.85 - smoothTiltX * 0.25, y: 0.95 - smoothTiltY * 0.25)
         CATransaction.commit()
