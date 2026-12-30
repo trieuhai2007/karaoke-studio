@@ -105,7 +105,7 @@ export function corsHeaders(request, env) {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Range",
-    "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length",
+    "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, X-Seg-Count, X-Seg-Total, X-Seg-Mime",
     "Vary": "Origin",
   };
 }
@@ -157,6 +157,65 @@ export async function verifySignedMedia(path, url, env) {
   if (!exp || !sig || exp < Math.floor(Date.now() / 1000)) return false;
   const expected = await signPath(path, exp, secret);
   return timingSafeEqual(sig, expected);
+}
+
+const ENC_CHUNK_SIZE = 524288; // 512 KB per encrypted segment
+const ENC_SESSION_TTL = 300;   // 5 min per-track ephemeral session
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+function b64urlEncode(str) {
+  return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function b64urlDecode(str) {
+  let s = String(str || "").replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  return decodeURIComponent(escape(atob(s)));
+}
+
+async function deriveChunkAesKey(vid, fname, exp, nonceHex, env) {
+  const secret = String(env.SIGNING_SECRET || "zunni-local-dev-key").trim();
+  const enc = new TextEncoder();
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(`${secret}:enc:${vid}:${fname}:${exp}:${nonceHex}`));
+  const rawKey = new Uint8Array(digest).slice(0, 16);
+  const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["encrypt"]);
+  return { rawKey, cryptoKey };
+}
+
+async function signStreamSession(payloadB64, env) {
+  const secret = String(env.SIGNING_SECRET || "zunni-local-dev-key").trim();
+  const sig = await signPath(`s:${payloadB64}`, 0, secret);
+  return `${payloadB64}.${sig.slice(0, 32)}`;
+}
+
+async function verifyStreamSession(sid, env) {
+  const dot = String(sid || "").indexOf(".");
+  if (dot <= 0) return null;
+  const payloadB64 = sid.slice(0, dot);
+  const sig = sid.slice(dot + 1);
+  const secret = String(env.SIGNING_SECRET || "zunni-local-dev-key").trim();
+  const expected = (await signPath(`s:${payloadB64}`, 0, secret)).slice(0, 32);
+  if (!timingSafeEqual(sig, expected)) return null;
+  try {
+    const obj = JSON.parse(b64urlDecode(payloadB64));
+    const vid = safeId(obj && obj.v);
+    const fname = String((obj && obj.f) || "");
+    const exp = Number((obj && obj.e) || 0);
+    const nonceHex = String((obj && obj.n) || "");
+    if (!vid || !ALLOWED_MEDIA_FILES.has(fname) || !nonceHex || exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return { vid, fname, exp, nonceHex };
+  } catch (_) {
+    return null;
+  }
 }
 
 async function buildSignedMediaUrl(origin, vid, fname, env, exp) {
@@ -955,6 +1014,141 @@ export default {
         else await edgeCache.put(cacheKey, clone);
       }
       return resp;
+    }
+
+    // 3b) POST /api/s/init — Create ephemeral AES-128-GCM encrypted streaming session
+    if (path === "/api/s/init" && request.method === "POST") {
+      let body = {};
+      try { body = await request.json(); } catch (_) {}
+      const vid = safeId(body && body.id);
+      if (!vid) return jsonResponse({ error: "Invalid track id" }, 400, cors);
+      const mode = String((body && body.m) || "music");
+      const fname = mode === "inst" ? "instrumental.mp3" : mode === "orig" ? "original.mp3" : "original.m4a";
+      const nonceBytes = new Uint8Array(16);
+      crypto.getRandomValues(nonceBytes);
+      const nonceHex = [...nonceBytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const exp = Math.floor(Date.now() / 1000) + ENC_SESSION_TTL;
+      const payloadB64 = b64urlEncode(JSON.stringify({ v: vid, f: fname, e: exp, n: nonceHex }));
+      const sid = await signStreamSession(payloadB64, env);
+      const { rawKey } = await deriveChunkAesKey(vid, fname, exp, nonceHex, env);
+      return jsonResponse(
+        { sid, k: bytesToBase64(rawKey), cs: ENC_CHUNK_SIZE, exp },
+        200,
+        { ...cors, "Cache-Control": "no-store" }
+      );
+    }
+
+    // 3c) GET /api/s/c/{sid}/{idx} — Serve AES-128-GCM encrypted 512 KB opaque audio chunk
+    const encSegMatch = /^\/api\/s\/c\/([^/]+)\/(\d+)$/.exec(path);
+    if (encSegMatch) {
+      const sid = decodeURIComponent(encSegMatch[1]);
+      const idx = Number(encSegMatch[2]);
+      if (!Number.isInteger(idx) || idx < 0 || idx > 200) {
+        return jsonResponse({ error: "Invalid segment index" }, 400, cors);
+      }
+      const sess = await verifyStreamSession(sid, env);
+      if (!sess) {
+        return jsonResponse({ error: "Stream session expired or invalid" }, 403, cors);
+      }
+      const { vid, fname, exp, nonceHex } = sess;
+      const start = idx * ENC_CHUNK_SIZE;
+      const end = start + ENC_CHUNK_SIZE - 1;
+      const rangeHeader = `bytes=${start}-${end}`;
+      const canonicalUrl = `${url.origin}/__cache/media/${vid}/${fname}`;
+      const matchReq = new Request(canonicalUrl, { method: "GET", headers: { Range: rangeHeader } });
+      const storeKey = new Request(canonicalUrl, { method: "GET" });
+
+      let upstream = null;
+      let warmFname = fname;
+      if (edgeCache) {
+        const hit = await edgeCache.match(matchReq);
+        if (hit) upstream = hit;
+      }
+      if (!upstream) {
+        const adapter = createAdapter(env);
+        let warmAdapter = adapter;
+        if (fname === "original.m4a" && hasMusicHfConfigured(env)) {
+          const musicAdapter = createMusicAdapter(env);
+          warmAdapter = musicAdapter;
+          upstream = await musicAdapter.getMediaResponse(vid, "original.m4a", rangeHeader);
+          if (upstream.status === 404) {
+            warmFname = "original.mp3";
+            upstream = await musicAdapter.getMediaResponse(vid, "original.mp3", rangeHeader);
+            if (upstream.status === 404) {
+              warmAdapter = adapter;
+              upstream = await adapter.getMediaResponse(vid, "original.mp3", rangeHeader);
+            }
+          }
+        } else if (fname === "original.mp3" && hasMusicHfConfigured(env)) {
+          const musicAdapter = createMusicAdapter(env);
+          warmAdapter = musicAdapter;
+          upstream = await musicAdapter.getMediaResponse(vid, fname, rangeHeader);
+          if (upstream.status === 404) {
+            warmAdapter = adapter;
+            upstream = await adapter.getMediaResponse(vid, fname, rangeHeader);
+          }
+        } else {
+          upstream = await adapter.getMediaResponse(vid, fname, rangeHeader);
+        }
+        if (edgeCache && ctx && typeof ctx.waitUntil === "function" && (upstream.ok || upstream.status === 206)) {
+          if (!warmingMedia.has(canonicalUrl)) {
+            warmingMedia.add(canonicalUrl);
+            ctx.waitUntil(
+              warmAdapter
+                .getMediaResponse(vid, warmFname, "")
+                .then(async (fullResp) => {
+                  if (fullResp && fullResp.ok && fullResp.status === 200) {
+                    const wh = new Headers(fullResp.headers);
+                    wh.set("Accept-Ranges", "bytes");
+                    wh.set("Cache-Control", "public, max-age=86400");
+                    await edgeCache.put(storeKey, new Response(fullResp.body, { status: 200, headers: wh }));
+                  }
+                })
+                .catch(() => {})
+                .finally(() => warmingMedia.delete(canonicalUrl))
+            );
+          }
+        }
+      }
+      if (!upstream || (!upstream.ok && upstream.status !== 206)) {
+        return jsonResponse({ error: "Segment not found" }, upstream && upstream.status === 404 ? 404 : 502, cors);
+      }
+
+      const contentRange = upstream.headers.get("Content-Range") || "";
+      const crMatch = /\/(\d+)\s*$/.exec(contentRange);
+      const totalBytes = crMatch ? Number(crMatch[1]) : Number(upstream.headers.get("Content-Length") || 0);
+      const ct = String(upstream.headers.get("Content-Type") || "").toLowerCase();
+      const isM4a = ct.includes("mp4") || ct.includes("m4a") || warmFname.endsWith(".m4a");
+      let plain = new Uint8Array(await upstream.arrayBuffer());
+      if (upstream.status === 200 && plain.byteLength > ENC_CHUNK_SIZE) {
+        plain = plain.subarray(start, Math.min(end + 1, plain.byteLength));
+      }
+      if (!plain.byteLength) {
+        return jsonResponse({ error: "Segment out of range" }, 416, cors);
+      }
+
+      const { cryptoKey } = await deriveChunkAesKey(vid, fname, exp, nonceHex, env);
+      const iv = new Uint8Array(12);
+      crypto.getRandomValues(iv);
+      const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, cryptoKey, plain);
+      const cipher = new Uint8Array(cipherBuf);
+      const out = new Uint8Array(12 + cipher.byteLength);
+      out.set(iv, 0);
+      out.set(cipher, 12);
+
+      const segTotal = totalBytes > 0 ? totalBytes : plain.byteLength;
+      const segCount = Math.max(1, Math.ceil(segTotal / ENC_CHUNK_SIZE));
+      return new Response(out, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Cache-Control": "no-store",
+          "X-Seg-Total": String(segTotal),
+          "X-Seg-Count": String(segCount),
+          "X-Seg-Mime": isM4a ? "2" : "1",
+          ...cors,
+        },
+      });
     }
 
     // 4) GET /media/{vid}/{file} — Signed URL verified proxy with Edge cache + Range slicing

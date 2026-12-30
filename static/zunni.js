@@ -1380,6 +1380,139 @@
     d.load();
   }
 
+  // -------------------------------------------------------------------
+  // Encrypted Chunked Streaming Engine (AES-128-GCM + Progressive MSE)
+  // -------------------------------------------------------------------
+  const encStreamEngine = {
+    _abortCtrl: null,
+    _activeUrls: new Set(),
+    abort() {
+      if (this._abortCtrl) {
+        try { this._abortCtrl.abort(); } catch (_) {}
+        this._abortCtrl = null;
+      }
+    },
+    revokeOld(keepUrl) {
+      for (const u of Array.from(this._activeUrls)) {
+        if (u !== keepUrl) {
+          try { URL.revokeObjectURL(u); } catch (_) {}
+          this._activeUrls.delete(u);
+        }
+      }
+    },
+    async _fetchDecryptChunk(base, sid, idx, key, signal) {
+      const r = await fetch(`${base}/api/s/c/${encodeURIComponent(sid)}/${idx}`, { signal });
+      if (!r.ok) throw new Error(`seg ${idx} HTTP ${r.status}`);
+      const buf = new Uint8Array(await r.arrayBuffer());
+      if (buf.byteLength <= 12) throw new Error("seg too short");
+      const iv = buf.subarray(0, 12);
+      const cipher = buf.subarray(12);
+      const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipher);
+      return {
+        bytes: new Uint8Array(plainBuf),
+        segCount: Number(r.headers.get("X-Seg-Count") || 1),
+        mimeCode: String(r.headers.get("X-Seg-Mime") || "1"),
+      };
+    },
+    async resolveEncrypted(vid, isInst) {
+      if (!window.crypto || !window.crypto.subtle) return null;
+      this.abort();
+      const ctrl = new AbortController();
+      this._abortCtrl = ctrl;
+      const base = state.apiBase || "";
+      try {
+        const initRes = await fetch(`${base}/api/s/init`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: vid, m: isInst ? "inst" : "music" }),
+          signal: ctrl.signal,
+        });
+        if (!initRes.ok) return null;
+        const init = await initRes.json();
+        if (!init || !init.sid || !init.k) return null;
+
+        const binKey = atob(init.k);
+        const rawKey = new Uint8Array(binKey.length);
+        for (let i = 0; i < binKey.length; i++) rawKey[i] = binKey.charCodeAt(i);
+        const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["decrypt"]);
+
+        const first = await this._fetchDecryptChunk(base, init.sid, 0, cryptoKey, ctrl.signal);
+        const segCount = Math.max(1, first.segCount || 1);
+        const mimeCode = first.mimeCode;
+        const isM4a = mimeCode === "2";
+        const mime = isM4a ? "audio/mp4" : "audio/mpeg";
+        const label = isInst ? "Instrumental · E2E" : (isM4a ? "M4A · E2E" : "MP3 · E2E");
+
+        // Progressive MSE streaming for MP3 (instant start on chunk 0, zero playable URL in DevTools)
+        if (!isM4a && window.MediaSource && MediaSource.isTypeSupported("audio/mpeg") && segCount > 1) {
+          const ms = new MediaSource();
+          const msUrl = URL.createObjectURL(ms);
+          this._activeUrls.add(msUrl);
+          ms.addEventListener("sourceopen", () => {
+            let sb;
+            try { sb = ms.addSourceBuffer("audio/mpeg"); } catch (_) { return; }
+            const append = (bytes) =>
+              new Promise((resolve) => {
+                if (ctrl.signal.aborted || ms.readyState !== "open") return resolve();
+                const onDone = () => { sb.removeEventListener("updateend", onDone); resolve(); };
+                sb.addEventListener("updateend", onDone, { once: true });
+                try { sb.appendBuffer(bytes); } catch (_) { sb.removeEventListener("updateend", onDone); resolve(); }
+              });
+            (async () => {
+              await append(first.bytes);
+              let nextIdx = 1;
+              while (nextIdx < segCount && !ctrl.signal.aborted) {
+                const batchEnd = Math.min(segCount, nextIdx + 2);
+                const promises = [];
+                for (let i = nextIdx; i < batchEnd; i++) {
+                  promises.push(this._fetchDecryptChunk(base, init.sid, i, cryptoKey, ctrl.signal));
+                }
+                const results = await Promise.all(promises);
+                for (const r of results) {
+                  if (ctrl.signal.aborted) break;
+                  await append(r.bytes);
+                }
+                nextIdx = batchEnd;
+              }
+              if (!ctrl.signal.aborted && ms.readyState === "open") {
+                try { ms.endOfStream(); } catch (_) {}
+              }
+            })().catch(() => {
+              if (ms.readyState === "open") {
+                try { ms.endOfStream("network"); } catch (_) {}
+              }
+            });
+          }, { once: true });
+          return { url: msUrl, label, isInst, encrypted: true };
+        }
+
+        // Parallel decrypt + Blob assembly for M4A / single-chunk / Safari
+        const chunks = new Array(segCount);
+        chunks[0] = first.bytes;
+        let nextIdx = 1;
+        while (nextIdx < segCount && !ctrl.signal.aborted) {
+          const batchEnd = Math.min(segCount, nextIdx + 4);
+          const promises = [];
+          for (let i = nextIdx; i < batchEnd; i++) {
+            promises.push(
+              this._fetchDecryptChunk(base, init.sid, i, cryptoKey, ctrl.signal).then((r) => ({ i, bytes: r.bytes }))
+            );
+          }
+          const results = await Promise.all(promises);
+          for (const item of results) chunks[item.i] = item.bytes;
+          nextIdx = batchEnd;
+        }
+        if (ctrl.signal.aborted) return null;
+        const blobUrl = URL.createObjectURL(new Blob(chunks, { type: mime }));
+        this._activeUrls.add(blobUrl);
+        return { url: blobUrl, label, isInst, encrypted: true };
+      } catch (err) {
+        if (err && err.name === "AbortError") return null;
+        return null;
+      }
+    },
+  };
+
   async function playSong(song, options) {
     if (!song) return;
     const opts = options || {};
@@ -1423,6 +1556,7 @@
     let detail = null;
     let resolved = null;
     let useVocalCut = false;
+    encStreamEngine.abort();
     state.useYtIframe = false;
     ytIframeDeck.stop();
     vocalCutEngine.setEnabled(decks[state.activeDeck], false);
@@ -1491,7 +1625,11 @@
       state.currentDetail = detail;
       // Parse lyrics
       loadLyricsFromDetail(detail);
-      resolved = resolveAudioUrl(detail, vid, state.instrumentalMode);
+      resolved = await encStreamEngine.resolveEncrypted(vid, state.instrumentalMode);
+      if (!state.currentSong || state.currentSong.video_id !== vid) return;
+      if (!resolved) {
+        resolved = resolveAudioUrl(detail, vid, state.instrumentalMode);
+      }
     }
     if (!resolved || !resolved.url) {
       state.isBuffering = false;
@@ -1515,6 +1653,7 @@
       other.pause();
       other.removeAttribute("src");
       d.src = resolved.url;
+      encStreamEngine.revokeOld(resolved.url);
       d.volume = targetVol;
       d.currentTime = Number(opts.startTime || 0);
       if (useVocalCut) vocalCutEngine.setEnabled(d, true);
@@ -1690,12 +1829,16 @@
     const d = currentDeck();
     const t = d.currentTime || 0;
     const wasPlaying = !d.paused;
-    const resolved = resolveAudioUrl(state.currentDetail, state.currentSong.video_id, state.instrumentalMode);
-    if (!resolved.url) return;
+    let resolved = await encStreamEngine.resolveEncrypted(state.currentSong.video_id, state.instrumentalMode);
+    if (!resolved || !resolved.url) {
+      resolved = resolveAudioUrl(state.currentDetail, state.currentSong.video_id, state.instrumentalMode);
+    }
+    if (!resolved || !resolved.url) return;
 
     state.isBuffering = true;
     updatePlayerUI();
     d.src = resolved.url;
+    encStreamEngine.revokeOld(resolved.url);
     d.addEventListener(
       "loadedmetadata",
       function onMeta() {
