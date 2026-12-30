@@ -1,4 +1,5 @@
 import UIKit
+import CoreMotion
 
 final class NowPlayingViewController: UIViewController, UIGestureRecognizerDelegate {
     private let svc = MusicPlayerService.shared
@@ -12,10 +13,18 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private let ambientArtView = UIImageView()
     private let ambientDimView = UIView()
     private let artworkView = UIImageView()
+    private let artworkSheenLayer = CAGradientLayer()
     private let artAlphaMask = CAGradientLayer()
     private let topScrim = CAGradientLayer()
     private let panelFadeMask = CAGradientLayer()
     private let transitionBlurVeil = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    private let motionManager = CMMotionManager()
+    private var artBaseScale: CGFloat = 1.0
+    private var tiltNeutralPitch: Double?
+    private var tiltNeutralRoll: Double?
+    private var smoothTiltX: CGFloat = 0
+    private var smoothTiltY: CGFloat = 0
+    private var isMotionTiltActive = false
     private let ambientBlurCache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 12
@@ -83,10 +92,14 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     var isShowingHeroArtwork: Bool { return mode == 0 && svc.currentArtwork != nil }
     func setArtworkHiddenForHero(_ hidden: Bool) {
         if hidden {
-            artworkView.transform = .identity
+            stopMotionTilt(resetTransform: false)
+            artworkView.layer.transform = CATransform3DIdentity
             artworkView.alpha = 1.0
         }
         artworkView.isHidden = hidden || (mode != 0)
+        if !hidden {
+            updateMotionTiltState()
+        }
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
@@ -94,6 +107,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     }
 
     deinit {
+        stopMotionTilt(resetTransform: false)
         stopLyricDisplayLink()
         NotificationCenter.default.removeObserver(self)
     }
@@ -117,6 +131,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         let artH = view.bounds.height * 0.64
         artHeightConstraint?.constant = artH
         artAlphaMask.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: artH)
+        artworkSheenLayer.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: artH)
         topScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 90)
         panelFadeMask.frame = panelHost.bounds
     }
@@ -125,12 +140,14 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         super.viewDidAppear(animated)
         isVisible = true
         updateLyricDisplayLinkState()
+        updateMotionTiltState()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         isVisible = false
         stopLyricDisplayLink()
+        stopMotionTilt(resetTransform: true)
     }
 
     // MARK: - Backdrop (luxurious Apple Music-style pre-blurred artwork glow)
@@ -175,6 +192,17 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             artworkView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             hCons
         ])
+
+        artworkSheenLayer.colors = [
+            UIColor(white: 1.0, alpha: 0.0).cgColor,
+            UIColor(white: 1.0, alpha: 0.20).cgColor,
+            UIColor(white: 1.0, alpha: 0.0).cgColor
+        ]
+        artworkSheenLayer.locations = [0.15, 0.5, 0.85]
+        artworkSheenLayer.startPoint = CGPoint(x: 0.15, y: 0.05)
+        artworkSheenLayer.endPoint = CGPoint(x: 0.85, y: 0.95)
+        artworkSheenLayer.opacity = 0.0
+        artworkView.layer.addSublayer(artworkSheenLayer)
 
         // Mask the artwork image alpha directly from 1.0 -> 0.0 so NO hard horizontal seam can ever appear!
         artAlphaMask.colors = [
@@ -724,11 +752,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             self.playerMetaBlock.alpha = 0.0
             self.artworkView.isHidden = false
             self.artworkView.alpha = 0.0
-            self.artworkView.transform = CGAffineTransform(scaleX: 1.03, y: 1.03)
+            self.artworkView.layer.transform = CATransform3DMakeScale(1.03, 1.03, 1.0)
             self.topScrim.opacity = 1.0
             UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction], animations: {
                 self.artworkView.alpha = 1.0
-                self.artworkView.transform = .identity
+                self.artworkView.layer.transform = CATransform3DMakeScale(self.artBaseScale, self.artBaseScale, 1.0)
                 self.playerMetaBlock.alpha = 1.0
                 self.miniHeader.alpha = 0.0
                 self.panelHost.alpha = 0.0
@@ -741,9 +769,11 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
                     self.panelHost.isHidden = true
                     self.panelHost.alpha = 1.0
                     self.panelHost.transform = .identity
+                    self.updateMotionTiltState()
                 }
             })
         } else {
+            self.stopMotionTilt(resetTransform: false)
             self.miniThumb.isHidden = false
             self.miniHeader.isHidden = false
             self.miniHeader.alpha = 0.0
@@ -754,7 +784,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             self.topScrim.opacity = 0.0
             UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction], animations: {
                 self.artworkView.alpha = 0.0
-                self.artworkView.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+                self.artworkView.layer.transform = CATransform3DMakeScale(1.04, 1.04, 1.0)
                 self.playerMetaBlock.alpha = 0.0
                 self.miniHeader.alpha = 1.0
                 self.miniHeader.transform = .identity
@@ -764,7 +794,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
             }, completion: { _ in
                 if self.mode != 0 {
                     self.artworkView.isHidden = true
-                    self.artworkView.transform = .identity
+                    self.artworkView.layer.transform = CATransform3DIdentity
                     self.playerMetaBlock.isHidden = true
                     self.playerMetaBlock.alpha = 1.0
                 }
@@ -862,10 +892,95 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
         curLyricLabel.updateProgress(curMs: svc.preciseCurrentTimeMs())
     }
 
-    @objc private func onAppDidEnterBackground() { stopLyricDisplayLink() }
+    @objc private func onAppDidEnterBackground() {
+        stopLyricDisplayLink()
+        stopMotionTilt(resetTransform: true)
+    }
+
     @objc private func onAppDidBecomeActive() {
         updateLyricDisplayLinkState()
+        updateMotionTiltState()
         if isVisible && mode == 0 { onLyricDisplayTick() }
+    }
+
+    // MARK: - CoreMotion 3D Artwork Tilt (Web mouse-tilt ported to device gyroscope)
+
+    private func updateMotionTiltState() {
+        let shouldRun = isVisible
+            && mode == 0
+            && !artworkView.isHidden
+            && (svc.isPlaying || svc.currentSong == nil)
+            && UIApplication.shared.applicationState == .active
+            && !UIAccessibility.isReduceMotionEnabled
+            && motionManager.isDeviceMotionAvailable
+
+        if shouldRun {
+            guard !isMotionTiltActive else { return }
+            isMotionTiltActive = true
+            tiltNeutralPitch = nil
+            tiltNeutralRoll = nil
+            smoothTiltX = 0
+            smoothTiltY = 0
+            motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
+            motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+                guard let self = self, let motion = motion else { return }
+                self.handleDeviceMotion(motion)
+            }
+        } else {
+            stopMotionTilt(resetTransform: !artworkView.isHidden && mode == 0)
+        }
+    }
+
+    private func stopMotionTilt(resetTransform: Bool) {
+        if isMotionTiltActive || motionManager.isDeviceMotionActive {
+            motionManager.stopDeviceMotionUpdates()
+        }
+        isMotionTiltActive = false
+        tiltNeutralPitch = nil
+        tiltNeutralRoll = nil
+        smoothTiltX = 0
+        smoothTiltY = 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artworkSheenLayer.opacity = 0.0
+        if resetTransform {
+            artworkView.layer.transform = CATransform3DMakeScale(artBaseScale, artBaseScale, 1.0)
+        }
+        CATransaction.commit()
+    }
+
+    private func handleDeviceMotion(_ motion: CMDeviceMotion) {
+        guard isMotionTiltActive, mode == 0, !artworkView.isHidden else { return }
+        let att = motion.attitude
+        if tiltNeutralPitch == nil || tiltNeutralRoll == nil {
+            tiltNeutralPitch = att.pitch
+            tiltNeutralRoll = att.roll
+        } else {
+            // Gently drift neutral center so changing hand posture re-centers naturally
+            tiltNeutralPitch = tiltNeutralPitch! + (att.pitch - tiltNeutralPitch!) * 0.008
+            tiltNeutralRoll = tiltNeutralRoll! + (att.roll - tiltNeutralRoll!) * 0.008
+        }
+        let maxRad = 0.42
+        let nx = max(-1.0, min(1.0, (att.roll - tiltNeutralRoll!) / maxRad))
+        let ny = max(-1.0, min(1.0, (att.pitch - tiltNeutralPitch!) / maxRad))
+
+        smoothTiltX += (CGFloat(nx) - smoothTiltX) * 0.16
+        smoothTiltY += (CGFloat(ny) - smoothTiltY) * 0.16
+
+        let maxAngle = CGFloat(7.5 * Double.pi / 180.0)
+        var t = CATransform3DIdentity
+        t.m34 = -1.0 / 850.0
+        t = CATransform3DScale(t, artBaseScale * 1.06, artBaseScale * 1.06, 1.0)
+        t = CATransform3DRotate(t, smoothTiltX * maxAngle, 0, 1, 0)
+        t = CATransform3DRotate(t, -smoothTiltY * maxAngle, 1, 0, 0)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artworkView.layer.transform = t
+        artworkSheenLayer.opacity = 0.22
+        artworkSheenLayer.startPoint = CGPoint(x: 0.15 - smoothTiltX * 0.25, y: 0.05 - smoothTiltY * 0.25)
+        artworkSheenLayer.endPoint = CGPoint(x: 0.85 - smoothTiltX * 0.25, y: 0.95 - smoothTiltY * 0.25)
+        CATransaction.commit()
     }
 
     @objc private func syncAllUI() {
@@ -968,11 +1083,14 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
     private func syncArtworkElevation(animated: Bool) {
         guard mode == 0, !artworkView.isHidden else { return }
         let elevated = svc.isPlaying || svc.currentSong == nil
-        let targetTransform = elevated ? CGAffineTransform.identity : CGAffineTransform(scaleX: 0.965, y: 0.965)
+        artBaseScale = elevated ? 1.0 : 0.965
         let targetAlpha: CGFloat = elevated ? 1.0 : 0.92
         let targetDim = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: elevated ? 0.30 : 0.38)
+        updateMotionTiltState()
         let block = {
-            self.artworkView.transform = targetTransform
+            if !self.isMotionTiltActive {
+                self.artworkView.layer.transform = CATransform3DMakeScale(self.artBaseScale, self.artBaseScale, 1.0)
+            }
             self.artworkView.alpha = targetAlpha
             self.ambientDimView.backgroundColor = targetDim
         }
