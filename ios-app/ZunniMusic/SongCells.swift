@@ -586,12 +586,16 @@ final class ArtistRowCell: UITableViewCell {
         countLbl.text = "\(count) bài hát"
         countLbl.textColor = palette.subText
 
-        boundVid = repId
-        if let cached = MusicPlayerService.shared.cachedThumbnail(videoId: repId) {
-            artView.image = cached
+        boundVid = name + "|" + repId
+        if let avatar = MusicPlayerService.shared.cachedArtistAvatar(artistName: name) {
+            artView.image = avatar
         } else {
-            MusicPlayerService.shared.fetchThumbnail(videoId: repId) { [weak self] img in
-                guard let self = self, self.boundVid == repId else { return }
+            if let placeholder = MusicPlayerService.shared.cachedThumbnail(videoId: repId) {
+                artView.image = placeholder
+            }
+            let expectedKey = boundVid
+            MusicPlayerService.shared.fetchArtistAvatar(artistName: name, fallbackVideoId: repId) { [weak self] img in
+                guard let self = self, self.boundVid == expectedKey, let img = img else { return }
                 self.artView.image = img
             }
         }
@@ -1277,7 +1281,16 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
                 }
             }
         } else if let vid = representativeId {
-            if let cached = svc.cachedThumbnail(videoId: vid) {
+            if kind == .artist {
+                if let avatar = svc.cachedArtistAvatar(artistName: pageTitle) {
+                    art.image = avatar
+                } else {
+                    if let placeholder = svc.cachedThumbnail(videoId: vid) { art.image = placeholder }
+                    svc.fetchArtistAvatar(artistName: pageTitle, fallbackVideoId: vid) { [weak art] img in
+                        if let img = img { art?.image = img }
+                    }
+                }
+            } else if let cached = svc.cachedThumbnail(videoId: vid) {
                 art.image = cached
             } else {
                 svc.fetchThumbnail(videoId: vid) { img in art.image = img }
@@ -1607,8 +1620,20 @@ final class MediaDetailViewController: UIViewController, UITableViewDataSource, 
         iv.clipsToBounds = true
         iv.contentMode = .scaleAspectFill
         iv.isUserInteractionEnabled = false
-        if let cached = svc.cachedThumbnail(videoId: vid) { iv.image = cached }
-        else { svc.fetchThumbnail(videoId: vid) { img in iv.image = img } }
+        if circular {
+            if let avatar = svc.cachedArtistAvatar(artistName: title) {
+                iv.image = avatar
+            } else {
+                if let placeholder = svc.cachedThumbnail(videoId: vid) { iv.image = placeholder }
+                svc.fetchArtistAvatar(artistName: title, fallbackVideoId: vid) { [weak iv] img in
+                    if let img = img { iv?.image = img }
+                }
+            }
+        } else if let cached = svc.cachedThumbnail(videoId: vid) {
+            iv.image = cached
+        } else {
+            svc.fetchThumbnail(videoId: vid) { img in iv.image = img }
+        }
         let nLbl = UILabel()
         nLbl.translatesAutoresizingMaskIntoConstraints = false
         nLbl.text = title

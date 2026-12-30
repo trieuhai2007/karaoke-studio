@@ -910,6 +910,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
             badgeLbl.numberOfLines = 1
 
             let vid: String
+            var artistLookupName: String? = nil
             switch top {
             case .song(let s):
                 vid = s.video_id
@@ -918,6 +919,7 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
                 badgeLbl.text = "Bài hát · \(s.displayArtist)"
             case .artist(let name, let repId, let items):
                 vid = repId
+                artistLookupName = name
                 iv.layer.cornerRadius = 31
                 titleLbl.text = name
                 badgeLbl.text = "Nghệ sĩ · \(items.count) bài hát"
@@ -928,7 +930,16 @@ final class SearchViewController: UIViewController, UITableViewDataSource, UITab
                 badgeLbl.text = "Album · \(artist) · \(items.count) bài"
             }
 
-            if let cached = svc.cachedThumbnail(videoId: vid) {
+            if let aname = artistLookupName {
+                if let avatar = svc.cachedArtistAvatar(artistName: aname) {
+                    iv.image = avatar
+                } else {
+                    if let placeholder = svc.cachedThumbnail(videoId: vid) { iv.image = placeholder }
+                    svc.fetchArtistAvatar(artistName: aname, fallbackVideoId: vid) { [weak iv] img in
+                        if let img = img { iv?.image = img }
+                    }
+                }
+            } else if let cached = svc.cachedThumbnail(videoId: vid) {
                 iv.image = cached
             } else {
                 svc.fetchThumbnail(videoId: vid) { img in iv.image = img }

@@ -76,6 +76,9 @@ final class MusicPlayerService: NSObject {
     private var detailRequestToken = UUID()
     private var artworkTask: URLSessionDataTask?
     private let artworkCache = NSCache<NSString, UIImage>()
+    private var artistAvatarInflight: [String: [(UIImage?) -> Void]] = [:]
+    private var artistAvatarMisses = Set<String>()
+    private let artistAvatarLock = NSLock()
 
     private var sleepTimer: Timer?
     private var sleepFadeTimer: Timer?
@@ -2730,6 +2733,127 @@ final class MusicPlayerService: NSObject {
                 self?.saveThumbToDisk(data, videoId: videoId)
                 self?.artworkCache.setObject(img, forKey: key, cost: data.count)
                 DispatchQueue.main.async { completion(img) }
+            }.resume()
+        }
+    }
+
+    private func artistAvatarDiskKey(for artistName: String) -> String {
+        let norm = TextNorm.normalize(artistName).replacingOccurrences(of: " ", with: "_")
+        let safe = String(norm.unicodeScalars.filter {
+            ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57) || $0.value == 95
+        }.prefix(58))
+        return "art_" + safe
+    }
+
+    func cachedArtistAvatar(artistName: String) -> UIImage? {
+        let key = artistAvatarDiskKey(for: artistName)
+        guard key.count > 4 else { return nil }
+        return artworkCache.object(forKey: key as NSString)
+    }
+
+    /// Fetch official high-res artist portrait from Deezer's public studio artist catalog
+    /// (same official label portraits as Spotify, zero API key/login needed) with strict
+    /// accent-insensitive name matching, RAM + disk cache, in-flight dedup, and fallback.
+    func fetchArtistAvatar(artistName: String, fallbackVideoId: String, completion: @escaping (UIImage?) -> Void) {
+        let normTarget = TextNorm.normalize(artistName)
+        let diskKey = artistAvatarDiskKey(for: artistName)
+        guard !normTarget.isEmpty, diskKey.count > 4 else {
+            fetchThumbnail(videoId: fallbackVideoId, completion: completion)
+            return
+        }
+        if let cached = artworkCache.object(forKey: diskKey as NSString) {
+            completion(cached)
+            return
+        }
+        artistAvatarLock.lock()
+        let isKnownMiss = artistAvatarMisses.contains(diskKey)
+        artistAvatarLock.unlock()
+        if isKnownMiss {
+            fetchThumbnail(videoId: fallbackVideoId, completion: completion)
+            return
+        }
+
+        thumbDiskQueue.async { [weak self] in
+            guard let self = self else { return }
+            if let diskImg = self.loadThumbFromDisk(videoId: diskKey) {
+                self.artworkCache.setObject(diskImg, forKey: diskKey as NSString)
+                DispatchQueue.main.async { completion(diskImg) }
+                return
+            }
+
+            self.artistAvatarLock.lock()
+            if self.artistAvatarInflight[diskKey] != nil {
+                self.artistAvatarInflight[diskKey]?.append(completion)
+                self.artistAvatarLock.unlock()
+                return
+            }
+            self.artistAvatarInflight[diskKey] = [completion]
+            self.artistAvatarLock.unlock()
+
+            let finish: (UIImage?) -> Void = { [weak self] img in
+                guard let self = self else { return }
+                self.artistAvatarLock.lock()
+                let callbacks = self.artistAvatarInflight.removeValue(forKey: diskKey) ?? []
+                self.artistAvatarLock.unlock()
+                DispatchQueue.main.async {
+                    for cb in callbacks { cb(img) }
+                }
+            }
+
+            let failToFallback: () -> Void = { [weak self] in
+                guard let self = self else { finish(nil); return }
+                self.artistAvatarLock.lock()
+                self.artistAvatarMisses.insert(diskKey)
+                self.artistAvatarLock.unlock()
+                self.fetchThumbnail(videoId: fallbackVideoId) { img in finish(img) }
+            }
+
+            var comps = URLComponents(string: "https://api.deezer.com/search/artist")
+            comps?.queryItems = [
+                URLQueryItem(name: "q", value: artistName),
+                URLQueryItem(name: "limit", value: "8")
+            ]
+            guard let url = comps?.url else {
+                failToFallback()
+                return
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 8
+            req.setValue("ZunniMusic-iOS12/0.5.5", forHTTPHeaderField: "User-Agent")
+
+            self.session.dataTask(with: req) { [weak self] data, _, _ in
+                guard let self = self,
+                      let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let list = json["data"] as? [[String: Any]] else {
+                    failToFallback()
+                    return
+                }
+                let matched = list.first { item in
+                    guard let candidate = item["name"] as? String else { return false }
+                    return TextNorm.normalize(candidate) == normTarget
+                }
+                let rawPic = (matched?["picture_big"] as? String) ?? (matched?["picture_medium"] as? String) ?? ""
+                guard !rawPic.isEmpty,
+                      !rawPic.contains("d41d8cd98f00b204e9800998ecf8427e"),
+                      !rawPic.contains("/artist//"),
+                      let picURL = URL(string: rawPic) else {
+                    failToFallback()
+                    return
+                }
+                var imgReq = URLRequest(url: picURL)
+                imgReq.timeoutInterval = 10
+                self.session.dataTask(with: imgReq) { [weak self] imgData, _, _ in
+                    guard let self = self,
+                          let imgData = imgData,
+                          let img = UIImage(data: imgData) else {
+                        failToFallback()
+                        return
+                    }
+                    self.saveThumbToDisk(imgData, videoId: diskKey)
+                    self.artworkCache.setObject(img, forKey: diskKey as NSString, cost: imgData.count)
+                    finish(img)
+                }.resume()
             }.resume()
         }
     }
