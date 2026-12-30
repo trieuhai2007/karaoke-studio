@@ -92,6 +92,15 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
 
     var onDismissPanProgress: ((CGFloat) -> Void)?
     var isShowingHeroArtwork: Bool { return mode == 0 && svc.currentArtwork != nil }
+    func heroArtworkFrame(in targetView: UIView) -> CGRect {
+        view.layoutIfNeeded()
+        let raw = artworkStageView.convert(artworkCardView.frame, to: targetView)
+        if raw.width > 40 && raw.height > 40 {
+            return raw
+        }
+        let s = min(targetView.bounds.width - 64, 292)
+        return CGRect(x: (targetView.bounds.width - s) * 0.5, y: 74, width: s, height: s)
+    }
     func setArtworkHiddenForHero(_ hidden: Bool) {
         if hidden {
             stopMotionTilt(resetTransform: false)

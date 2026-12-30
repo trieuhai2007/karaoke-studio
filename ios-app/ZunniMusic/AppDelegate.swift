@@ -45,17 +45,19 @@ private final class NowPlayingSlideAnimator: NSObject, UIViewControllerAnimatedT
         let topGap: CGFloat = 20
         let finalBounds = container.bounds
         let sheetFrame = CGRect(x: 0, y: topGap, width: finalBounds.width, height: finalBounds.height - topGap)
-        let heroTargetFrame = CGRect(x: 0, y: topGap, width: finalBounds.width, height: sheetFrame.height * 0.64)
 
         if presenting, let toVC = transitionContext.viewController(forKey: .to) as? NowPlayingViewController,
            let toView = transitionContext.view(forKey: .to) {
-            toView.frame = sheetFrame.offsetBy(dx: 0, dy: finalBounds.height)
+            toView.frame = sheetFrame
             toView.layer.cornerRadius = 14
             toView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
             toView.clipsToBounds = true
             container.addSubview(toView)
+            toView.layoutIfNeeded()
+            let heroTargetFrame = toVC.heroArtworkFrame(in: container)
+            toView.frame = sheetFrame.offsetBy(dx: 0, dy: finalBounds.height)
 
-            // Hero artwork snapshot flying from 46x46 Mini-Player -> full-bleed Now Playing top
+            // Hero artwork snapshot flying from 46x46 Mini-Player -> Floating 3D card
             let heroView: UIImageView?
             if let img = artworkImage, sourceArtFrame.width > 10 {
                 let iv = UIImageView(image: img)
@@ -79,22 +81,13 @@ private final class NowPlayingSlideAnimator: NSObject, UIViewControllerAnimatedT
                 animations: {
                     toView.frame = sheetFrame
                     heroView?.frame = heroTargetFrame
-                    heroView?.layer.cornerRadius = 14
-                    heroView?.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                    heroView?.layer.cornerRadius = 18
                     self.tabs?.applyBackdropProgress(1.0)
                 },
                 completion: { finished in
                     toVC.setArtworkHiddenForHero(false)
-                    if let hv = heroView {
-                        UIView.animate(withDuration: 0.10, animations: {
-                            hv.alpha = 0
-                        }, completion: { _ in
-                            hv.removeFromSuperview()
-                            transitionContext.completeTransition(finished)
-                        })
-                    } else {
-                        transitionContext.completeTransition(finished)
-                    }
+                    heroView?.removeFromSuperview()
+                    transitionContext.completeTransition(finished)
                 }
             )
         } else if !presenting, let fromVC = transitionContext.viewController(forKey: .from) as? NowPlayingViewController,
@@ -106,18 +99,12 @@ private final class NowPlayingSlideAnimator: NSObject, UIViewControllerAnimatedT
             }
             let heroView: UIImageView?
             if let img = artworkImage, sourceArtFrame.width > 10, fromVC.isShowingHeroArtwork {
-                let currentArtFrame = CGRect(
-                    x: visualFrame.minX,
-                    y: visualFrame.minY,
-                    width: visualFrame.width,
-                    height: sheetFrame.height * 0.64
-                )
+                let currentArtFrame = fromVC.heroArtworkFrame(in: container)
                 let iv = UIImageView(image: img)
                 iv.frame = currentArtFrame
                 iv.contentMode = .scaleAspectFill
                 iv.clipsToBounds = true
-                iv.layer.cornerRadius = 14
-                iv.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                iv.layer.cornerRadius = 18
                 container.addSubview(iv)
                 fromVC.setArtworkHiddenForHero(true)
                 heroView = iv
