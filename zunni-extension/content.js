@@ -2,7 +2,7 @@
 (function () {
   "use strict";
 
-  const EXT_VERSION = "2.0.0";
+  const EXT_VERSION = "2.0.3";
   try {
     document.documentElement.dataset.zunniExt = EXT_VERSION;
   } catch (_) {}

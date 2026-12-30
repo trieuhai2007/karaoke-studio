@@ -6,7 +6,7 @@
  * - Live-verified Innertube player fallback chain: IOS 20.10.4 -> ANDROID_VR 1.65.10 -> VISIONOS 0.1 -> WEB_REMIX.
  */
 
-const EXT_VERSION = "2.0.0";
+const EXT_VERSION = "2.0.3";
 const YTM_ORIGIN = "https://music.youtube.com";
 const YTM_CLIENT_VERSION = "1.20251006.03.00";
 const PAGE_DOMAINS = [
@@ -383,12 +383,12 @@ async function detectActiveAccount(sender, forceRefresh = false) {
   return accountInflight;
 }
 
-async function buildYtmHeaders(sender, overrideAuthUser = null) {
+async function buildYtmHeaders(sender, overrideAuthUser = null, origin = YTM_ORIGIN, clientName = "67", clientVersion = YTM_CLIENT_VERSION) {
   const headers = {
     "Content-Type": "application/json",
-    "X-YouTube-Client-Name": "67",
-    "X-YouTube-Client-Version": YTM_CLIENT_VERSION,
-    "X-Origin": YTM_ORIGIN,
+    "X-YouTube-Client-Name": String(clientName),
+    "X-YouTube-Client-Version": String(clientVersion),
+    "X-Origin": origin,
   };
   const auth = await getYtmAuthCookies(sender);
   if (!auth.token) {
@@ -396,7 +396,7 @@ async function buildYtmHeaders(sender, overrideAuthUser = null) {
   }
   const account = overrideAuthUser === null ? await detectActiveAccount(sender, false) : null;
   const authUser = overrideAuthUser !== null ? String(overrideAuthUser) : (account && account.authUser) || "0";
-  headers["Authorization"] = await buildAuthHeader(auth.token, YTM_ORIGIN);
+  headers["Authorization"] = await buildAuthHeader(auth.token, origin);
   headers["X-Goog-AuthUser"] = authUser;
   if (account && account.pageId) {
     headers["X-Goog-PageId"] = account.pageId;
@@ -615,82 +615,85 @@ function pickBestAudioFormat(streamingData) {
   };
 }
 
+let visitorDataCache = { value: "", at: 0 };
+
+async function getVisitorData(forceRefresh = false) {
+  if (!forceRefresh && visitorDataCache.value && Date.now() - visitorDataCache.at < 30 * 60 * 1000) {
+    return visitorDataCache.value;
+  }
+  try {
+    await ensureSwRules();
+    const resp = await fetchWithTimeout(
+      "https://www.youtube.com/sw.js_data",
+      { credentials: "omit" },
+      5000
+    );
+    const text = await resp.text();
+    const m = /"(Cg[a-zA-Z0-9_%-]{10,})"/.exec(text);
+    if (m && m[1]) {
+      visitorDataCache = { value: m[1], at: Date.now() };
+      return m[1];
+    }
+  } catch (_) {}
+  return visitorDataCache.value || "";
+}
+
 async function handlePlayer(payload, sender) {
   const videoId = String((payload && payload.videoId) || "").trim();
   if (!videoId) throw new Error("Missing videoId");
   await ensureDynamicRules().catch(() => {});
   await ensureSwRules();
 
+  const visitorData = await getVisitorData(false);
+  const visionOsClient = {
+    clientName: "VISIONOS",
+    clientVersion: "0.1",
+    deviceMake: "Apple",
+    deviceModel: "RealityDevice14,1",
+    osName: "visionOS",
+    osVersion: "1.3.21O771",
+    hl: "vi",
+    gl: "VN",
+  };
+  if (visitorData) {
+    visionOsClient.visitorData = visitorData;
+  }
+
+  const visionOsBody = {
+    videoId,
+    context: {
+      client: visionOsClient,
+    },
+    contentCheckOk: true,
+    racyCheckOk: true,
+  };
+
+  const visitorHeaders = visitorData ? { "X-Goog-Visitor-Id": visitorData } : {};
+
   const clients = [
-    {
-      name: "IOS",
-      url: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-      body: {
-        videoId,
-        context: {
-          client: {
-            clientName: "IOS",
-            clientVersion: "20.10.4",
-            deviceMake: "Apple",
-            deviceModel: "iPhone16,2",
-            osName: "iPhone",
-            osVersion: "18.3.2.22D82",
-            hl: "vi",
-            gl: "VN",
-          },
-        },
-        contentCheckOk: true,
-        racyCheckOk: true,
-      },
-      headers: { "Content-Type": "application/json", "X-YouTube-Client-Name": "5", "X-YouTube-Client-Version": "20.10.4" },
-      credentials: "omit",
-    },
-    {
-      name: "ANDROID_VR",
-      url: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-      body: {
-        videoId,
-        context: {
-          client: {
-            clientName: "ANDROID_VR",
-            clientVersion: "1.65.10",
-            deviceMake: "Oculus",
-            deviceModel: "Quest 3",
-            osName: "Android",
-            osVersion: "12L",
-            androidSdkVersion: 32,
-            hl: "vi",
-            gl: "VN",
-          },
-        },
-        contentCheckOk: true,
-        racyCheckOk: true,
-      },
-      headers: { "Content-Type": "application/json", "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.65.10" },
-      credentials: "omit",
-    },
     {
       name: "VISIONOS",
       url: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-      body: {
-        videoId,
-        context: {
-          client: {
-            clientName: "VISIONOS",
-            clientVersion: "0.1",
-            deviceMake: "Apple",
-            deviceModel: "RealityDevice14,1",
-            osName: "visionOS",
-            osVersion: "1.3.21O771",
-            hl: "vi",
-            gl: "VN",
-          },
-        },
-        contentCheckOk: true,
-        racyCheckOk: true,
+      body: visionOsBody,
+      headers: {
+        "Content-Type": "application/json",
+        "X-YouTube-Client-Name": "101",
+        "X-YouTube-Client-Version": "0.1",
+        ...visitorHeaders,
       },
-      headers: { "Content-Type": "application/json", "X-YouTube-Client-Name": "101", "X-YouTube-Client-Version": "0.1" },
       credentials: "omit",
+    },
+    {
+      name: "VISIONOS_AUTH",
+      url: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+      body: visionOsBody,
+      headers: null,
+      authOrigin: "https://www.youtube.com",
+      clientId: "101",
+      clientVer: "0.1",
+      extraHeaders: visitorHeaders,
+      requireAuth: true,
+      credentials: "include",
     },
     {
       name: "WEB_REMIX",
@@ -701,18 +704,22 @@ async function handlePlayer(payload, sender) {
         contentCheckOk: true,
         racyCheckOk: true,
       },
-      headers: null, // populated with SAPISIDHASH below
+      headers: null,
+      authOrigin: YTM_ORIGIN,
+      clientId: "67",
+      clientVer: YTM_CLIENT_VERSION,
       credentials: "include",
     },
   ];
 
-  let lastErr = "Không lấy được luồng audio từ YouTube Music.";
+  const errs = [];
   for (const c of clients) {
     try {
       let headers = c.headers;
-      if (!headers) {
-        const auth = await buildYtmHeaders(sender);
-        headers = auth.headers;
+      if (c.authOrigin) {
+        const auth = await buildYtmHeaders(sender, null, c.authOrigin, c.clientId, c.clientVer);
+        if (c.requireAuth && !auth.signedIn) continue;
+        headers = c.extraHeaders ? Object.assign({}, auth.headers, c.extraHeaders) : auth.headers;
       }
       const resp = await fetchWithTimeout(
         c.url,
@@ -725,7 +732,8 @@ async function handlePlayer(payload, sender) {
         6000
       );
       if (!resp.ok) {
-        lastErr = `${c.name} HTTP ${resp.status}`;
+        if (c.name === "VISIONOS") visitorDataCache.value = "";
+        errs.push(`${c.name} HTTP ${resp.status}`);
         continue;
       }
       const data = await resp.json();
@@ -733,13 +741,17 @@ async function handlePlayer(payload, sender) {
       if (picked) {
         return picked;
       }
-      const status = data && data.playabilityStatus && data.playabilityStatus.status;
-      lastErr = `${c.name}: ${status || "no direct stream"}`;
+      if (c.name === "VISIONOS") visitorDataCache.value = "";
+      const ps = (data && data.playabilityStatus) || {};
+      const status = ps.status || "no direct stream";
+      const reason = ps.reason ? ` — ${ps.reason}` : "";
+      errs.push(`${c.name}: ${status}${reason}`);
     } catch (err) {
-      lastErr = `${c.name}: ${err && err.message ? err.message : err}`;
+      if (c.name === "VISIONOS") visitorDataCache.value = "";
+      errs.push(`${c.name}: ${err && err.message ? err.message : err}`);
     }
   }
-  throw new Error(lastErr);
+  throw new Error(errs.length ? errs.join(" | ") : "Không lấy được luồng audio từ YouTube Music.");
 }
 
 async function handleFetch(payload) {
