@@ -325,7 +325,7 @@ export default {
       return new Response(doResp.body, { status: doResp.status, headers: respHeaders });
     }
 
-    if (request.method !== "GET" && request.method !== "HEAD") {
+    if (request.method !== "GET" && request.method !== "HEAD" && !(path === "/api/s/init" && request.method === "POST")) {
       return jsonResponse({ error: "Method not allowed" }, 405, cors);
     }
 
