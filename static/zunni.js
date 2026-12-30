@@ -242,7 +242,8 @@
         if (res && res.connected) {
           ytBridge.connected = true;
           ytBridge.signedIn = Boolean(res.signedIn);
-          ytBridge.version = res.version || "1.0.0";
+          ytBridge.version = res.version || "2.0.0";
+          ytBridge.account = res.account || null;
           updateYtmDot();
           return true;
         }
@@ -1282,9 +1283,23 @@
         state.isPlaying = true;
         syncAmllPlaybackState(true);
       } catch (err) {
-        state.isPlaying = false;
-        if (err && err.name !== "AbortError") {
-          toast("Không thể phát bài này — thử bài tiếp theo");
+        let blobPlayed = false;
+        if (err && err.name !== "AbortError" && song.source === "ytmusic" && state.currentYtmUrl && !String(resolved.url).startsWith("blob:")) {
+          try {
+            const entry = await ensureYtmAudioBlob(vid, state.currentYtmUrl);
+            d.src = entry.origBlobUrl;
+            d.currentTime = Number(opts.startTime || 0);
+            await d.play();
+            state.isPlaying = true;
+            syncAmllPlaybackState(true);
+            blobPlayed = true;
+          } catch (_) {}
+        }
+        if (!blobPlayed) {
+          state.isPlaying = false;
+          if (err && err.name !== "AbortError") {
+            toast("Không thể phát bài này — thử bài tiếp theo");
+          }
         }
       }
       state.isBuffering = false;
@@ -2943,9 +2958,7 @@
   // View: YouTube Music (via Zunni Bridge Extension)
   // -------------------------------------------------------------------
   async function renderYtMusicView(mv) {
-    if (!ytBridge.connected) {
-      await ytBridge.checkStatus();
-    }
+    await ytBridge.checkStatus();
     if (!ytBridge.connected) {
       mv.innerHTML = `
         <div class="page-header">
@@ -2987,7 +3000,7 @@
         <div>
           <div class="page-kicker">Zunni Bridge v${escapeHtml(ytBridge.version || "1.0.0")}</div>
           <h1 class="page-title">YouTube Music</h1>
-          <div class="page-subtitle"><span class="ytm-status-pill"><span class="ytm-dot connected"></span>${ytBridge.signedIn ? "Đã đăng nhập tài khoản YT Music" : "Chế độ khách (đăng nhập music.youtube.com để đồng bộ Liked)"}</span></div>
+          <div class="page-subtitle"><span class="ytm-status-pill"><span class="ytm-dot connected"></span>${ytBridge.signedIn ? (ytBridge.account && ytBridge.account.name ? `Đã đăng nhập · ${escapeHtml(ytBridge.account.name)}` : "Đã đăng nhập tài khoản YT Music") : "Chế độ khách (đăng nhập music.youtube.com để đồng bộ Liked)"}</span><button type="button" class="chip" id="btn-ytm-refresh-auth" style="margin-left:8px;padding:4px 10px;font-size:12px;">Làm mới</button></div>
         </div>
       </div>
       <div class="topbar-search-wrap" style="max-width:100%;margin-bottom:18px;display:flex;">
@@ -2999,6 +3012,14 @@
       </div>
       <div id="ytm-content-box" style="padding:18px 4px;color:var(--text-2);font-size:14px;">Đang tải từ YouTube Music...</div>
     `;
+
+    const refreshAuthBtn = document.getElementById("btn-ytm-refresh-auth");
+    if (refreshAuthBtn) {
+      refreshAuthBtn.addEventListener("click", async () => {
+        await ytBridge.checkStatus();
+        renderYtMusicView(mv);
+      });
+    }
 
     mv.querySelectorAll("[data-ytm-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -3012,6 +3033,10 @@
       if (!box) return;
       try {
         const res = await promise;
+        if (res && typeof res.signedIn === "boolean" && res.signedIn !== ytBridge.signedIn) {
+          ytBridge.signedIn = res.signedIn;
+          updateYtmDot();
+        }
         const songs = registerYtmSongs(res && res.songs);
         if (!songs.length) {
           box.innerHTML = `<div class="empty-state"><h4>${res && res.error ? escapeHtml(res.error) : "Không có bài hát nào."}</h4></div>`;

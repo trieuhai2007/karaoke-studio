@@ -1,59 +1,211 @@
-/* Zunni Music Bridge — Manifest V3 Service Worker (BitChord-style)
- * Runs YouTube Music Innertube requests directly from the user's browser session.
- * Zero proxy servers needed.
+/* Zunni Music Bridge v2.0.0 — Manifest V3 Service Worker (BitChord 0.4.4 architecture)
+ * - Dynamic DNR rules (initiatorDomains + host_permissions) so <audio crossorigin="anonymous">
+ *   can play googlevideo.com directly without CORS blocks.
+ * - Session DNR rules (tabIds: [-1]) so service-worker Innertube calls carry Origin/Referer.
+ * - BitChord-style SESSION_INDEX + account_menu account detection with cookies.onChanged cache bust.
+ * - Live-verified Innertube player fallback chain: IOS 20.10.4 -> ANDROID_VR 1.65.10 -> VISIONOS 0.1 -> WEB_REMIX.
  */
 
-const EXT_VERSION = "1.0.1";
+const EXT_VERSION = "2.0.0";
 const YTM_ORIGIN = "https://music.youtube.com";
-const DNR_RULE_ID = 7701;
+const YTM_CLIENT_VERSION = "1.20251006.03.00";
+const PAGE_DOMAINS = [
+  "karaoke-studio-el8.pages.dev",
+  "karaoke.is-local.org",
+  "localhost",
+  "127.0.0.1",
+];
+const AUTH_COOKIE_NAMES = ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"];
+const TRACKED_COOKIE_SET = new Set([
+  ...AUTH_COOKIE_NAMES,
+  "SID",
+  "__Secure-1PSID",
+  "__Secure-3PSID",
+  "LOGIN_INFO",
+]);
+const ACCOUNT_CACHE_TTL_MS = 10 * 60 * 1000;
 
-// Attach Origin & Referer on music.youtube.com/youtubei/* so SAPISIDHASH cookie auth passes
-async function installHeaderRules() {
-  try {
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [DNR_RULE_ID],
-      addRules: [
-        {
-          id: DNR_RULE_ID,
-          priority: 1,
-          action: {
-            type: "modifyHeaders",
-            requestHeaders: [
-              { header: "Origin", operation: "set", value: YTM_ORIGIN },
-              { header: "Referer", operation: "set", value: YTM_ORIGIN + "/" },
-            ],
-          },
-          condition: {
-            urlFilter: "||music.youtube.com/youtubei/",
-            resourceTypes: ["xmlhttprequest"],
-          },
-        },
-      ],
+const CORS_RESPONSE_HEADERS = [
+  { header: "Access-Control-Allow-Origin", operation: "set", value: "*" },
+  { header: "Access-Control-Expose-Headers", operation: "set", value: "*" },
+];
+
+function originReqHeaders(origin, includeXOrigin = true) {
+  const list = [
+    { header: "Origin", operation: "set", value: origin },
+    { header: "Referer", operation: "set", value: origin + "/" },
+  ];
+  if (includeXOrigin) {
+    list.push({ header: "X-Origin", operation: "set", value: origin });
+  }
+  return list;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Dynamic DNR rules for Zunni Web tabs (matches BitChord te()/ie())
+// ---------------------------------------------------------------------------
+const DYNAMIC_RULE_IDS = [1, 2, 6, 7, 8];
+
+async function installDynamicRules() {
+  const makeRule = (id, urlFilter, requestHeaders, resourceTypes = ["xmlhttprequest"], priority = 1) => ({
+    id,
+    priority,
+    condition: {
+      urlFilter,
+      initiatorDomains: PAGE_DOMAINS,
+      resourceTypes,
+    },
+    action: {
+      type: "modifyHeaders",
+      ...(requestHeaders ? { requestHeaders } : {}),
+      responseHeaders: CORS_RESPONSE_HEADERS,
+    },
+  });
+
+  const mediaTypes = ["xmlhttprequest", "media", "other"];
+  const stripOrigin = [
+    { header: "Origin", operation: "remove" },
+    { header: "Referer", operation: "remove" },
+  ];
+
+  await chrome.declarativeNetRequest.updateDynamicRules({
+    removeRuleIds: DYNAMIC_RULE_IDS,
+    addRules: [
+      makeRule(1, "||music.youtube.com/youtubei/", originReqHeaders("https://music.youtube.com", true)),
+      makeRule(2, "||www.youtube.com/youtubei/", originReqHeaders("https://www.youtube.com", true)),
+      makeRule(6, "||googlevideo.com/", originReqHeaders("https://www.youtube.com", false), mediaTypes, 1),
+      makeRule(7, "||googlevideo.com/*c=VISIONOS", stripOrigin, mediaTypes, 2),
+      makeRule(8, "||googlevideo.com/*c=IOS", stripOrigin, mediaTypes, 2),
+    ],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 2. Session DNR rules for Service Worker requests (tabIds: [-1], matches BitChord se())
+// ---------------------------------------------------------------------------
+const SW_RULE_IDS = [100, 101, 102, 7701, 7702, 7703, 7704];
+
+async function installSwRules() {
+  const makeSwRule = (id, host, origin) => ({
+    id,
+    priority: 1,
+    condition: {
+      urlFilter: `||${host}/`,
+      tabIds: [-1],
+      resourceTypes: ["xmlhttprequest"],
+    },
+    action: {
+      type: "modifyHeaders",
+      requestHeaders: originReqHeaders(origin, false),
+    },
+  });
+
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: SW_RULE_IDS,
+    addRules: [
+      makeSwRule(100, "www.youtube.com", "https://www.youtube.com"),
+      makeSwRule(101, "music.youtube.com", "https://music.youtube.com"),
+      makeSwRule(102, "s.youtube.com", "https://music.youtube.com"),
+    ],
+  });
+}
+
+let dynamicRulesReady = null;
+function ensureDynamicRules() {
+  if (!dynamicRulesReady) {
+    dynamicRulesReady = installDynamicRules().catch((err) => {
+      dynamicRulesReady = null;
+      console.warn("[ZunniExt] Dynamic DNR setup failed:", err);
+      throw err;
     });
+  }
+  return dynamicRulesReady;
+}
+
+let swRulesReady = null;
+function ensureSwRules() {
+  if (!swRulesReady) {
+    swRulesReady = installSwRules().catch((err) => {
+      swRulesReady = null;
+      console.warn("[ZunniExt] SW DNR setup failed:", err);
+      throw err;
+    });
+  }
+  return swRulesReady;
+}
+
+function initAllRules() {
+  dynamicRulesReady = null;
+  swRulesReady = null;
+  ensureDynamicRules().catch(() => {});
+  ensureSwRules().catch(() => {});
+}
+
+chrome.runtime.onInstalled.addListener(initAllRules);
+chrome.runtime.onStartup.addListener(initAllRules);
+initAllRules();
+
+async function fetchWithTimeout(url, options, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, Object.assign({}, options, { signal: controller.signal }));
   } catch (err) {
-    console.warn("[ZunniExt] DNR setup failed:", err);
+    if (err && err.name === "AbortError") {
+      throw new Error(`Hết thời gian kết nối YouTube (${Math.round(timeoutMs / 1000)}s)`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-chrome.runtime.onInstalled.addListener(installHeaderRules);
-chrome.runtime.onStartup.addListener(installHeaderRules);
-installHeaderRules();
-
-// Compute SAPISIDHASH header from browser YouTube cookies
-async function getSapisidValue() {
-  const candidates = [
-    { url: YTM_ORIGIN, name: "SAPISID" },
-    { url: YTM_ORIGIN, name: "__Secure-3PAPISID" },
-    { url: "https://www.youtube.com", name: "SAPISID" },
-    { url: "https://www.youtube.com", name: "__Secure-3PAPISID" },
-  ];
-  for (const c of candidates) {
-    try {
-      const ck = await chrome.cookies.get(c);
-      if (ck && ck.value) return ck.value;
-    } catch (_) {}
+// ---------------------------------------------------------------------------
+// 3. Auth cookies & BitChord-style SESSION_INDEX + account_menu detection
+// ---------------------------------------------------------------------------
+async function resolveStoreId(sender) {
+  if (!sender || !sender.tab || typeof sender.tab.id !== "number") return undefined;
+  try {
+    const stores = await chrome.cookies.getAllCookieStores();
+    const match = stores.find((s) => Array.isArray(s.tabIds) && s.tabIds.includes(sender.tab.id));
+    return match ? match.id : undefined;
+  } catch (_) {
+    return undefined;
   }
-  return "";
+}
+
+async function getYtmAuthCookies(sender) {
+  const storeId = await resolveStoreId(sender);
+  const queryOpts = (extra) => (storeId ? Object.assign({ storeId }, extra) : extra);
+  const map = new Map();
+
+  const collect = async (filter) => {
+    try {
+      const list = await chrome.cookies.getAll(filter);
+      if (Array.isArray(list)) {
+        for (const ck of list) {
+          if (ck && ck.name && ck.value && !map.has(ck.name)) {
+            map.set(ck.name, ck.value);
+          }
+        }
+      }
+    } catch (_) {}
+  };
+
+  await collect(queryOpts({ url: `${YTM_ORIGIN}/` }));
+  await collect(queryOpts({ domain: "youtube.com" }));
+  if (map.size === 0 && storeId) {
+    await collect({ url: `${YTM_ORIGIN}/` });
+    await collect({ domain: "youtube.com" });
+  }
+
+  const sapisid = map.get("SAPISID") || "";
+  const sapisid1p = map.get("__Secure-1PAPISID") || "";
+  const sapisid3p = map.get("__Secure-3PAPISID") || "";
+  const token = sapisid || sapisid3p || sapisid1p;
+  const foundNames = Array.from(TRACKED_COOKIE_SET).filter((n) => map.has(n));
+
+  return { sapisid, sapisid1p, sapisid3p, token, hasLoginCookie: Boolean(token), foundNames };
 }
 
 async function sha1Hex(str) {
@@ -64,38 +216,22 @@ async function sha1Hex(str) {
     .join("");
 }
 
-async function buildYtmHeaders() {
-  const headers = {
-    "Content-Type": "application/json",
-    "X-YouTube-Client-Name": "67",
-    "X-YouTube-Client-Version": "1.20250115.01.00",
-    "X-Origin": YTM_ORIGIN,
-  };
-  const sapisid = await getSapisidValue();
-  if (sapisid) {
-    const ts = Math.floor(Date.now() / 1000);
-    const digest = await sha1Hex(`${ts} ${sapisid} ${YTM_ORIGIN}`);
-    headers["Authorization"] = `SAPISIDHASH ${ts}_${digest}`;
-  }
-  return { headers, signedIn: Boolean(sapisid) };
+async function buildAuthHeader(token, origin = YTM_ORIGIN) {
+  const ts = Math.floor(Date.now() / 1000);
+  const digest = await sha1Hex(`${ts} ${token} ${origin}`);
+  return `SAPISIDHASH ${ts}_${digest}`;
 }
 
 function webRemixContext() {
   return {
     client: {
       clientName: "WEB_REMIX",
-      clientVersion: "1.20250115.01.00",
+      clientVersion: YTM_CLIENT_VERSION,
       hl: "vi",
       gl: "VN",
     },
+    user: {},
   };
-}
-
-function parseDurationText(txt) {
-  const s = String(txt || "").trim();
-  const m = s.match(/^(?:(\d+):)?(\d+):(\d{2})$/);
-  if (!m) return 0;
-  return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
 function runsText(node) {
@@ -103,6 +239,179 @@ function runsText(node) {
   if (typeof node.simpleText === "string") return node.simpleText;
   if (Array.isArray(node.runs)) return node.runs.map((r) => r.text || "").join("");
   return "";
+}
+
+function findAllByKey(node, targetKey, out = []) {
+  if (Array.isArray(node)) {
+    for (const el of node) findAllByKey(el, targetKey, out);
+  } else if (node && typeof node === "object") {
+    for (const [k, v] of Object.entries(node)) {
+      if (k === targetKey && v && typeof v === "object" && !Array.isArray(v)) out.push(v);
+      else findAllByKey(v, targetKey, out);
+    }
+  }
+  return out;
+}
+
+function findFirstStringByKey(node, targetKey) {
+  if (Array.isArray(node)) {
+    for (const el of node) {
+      const hit = findFirstStringByKey(el, targetKey);
+      if (hit) return hit;
+    }
+  } else if (node && typeof node === "object") {
+    for (const [k, v] of Object.entries(node)) {
+      if (k === targetKey && typeof v === "string" && v) return v;
+      const hit = findFirstStringByKey(v, targetKey);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+let accountCache = null;
+let accountInflight = null;
+
+function clearAccountCache() {
+  accountCache = null;
+}
+
+chrome.cookies.onChanged.addListener(({ cookie }) => {
+  if (!cookie || !TRACKED_COOKIE_SET.has(cookie.name)) return;
+  const domain = String(cookie.domain || "").replace(/^\./, "");
+  if (/(^|\.)youtube\.com$/.test(domain)) {
+    clearAccountCache();
+  }
+});
+
+async function detectSessionIndex(token) {
+  try {
+    await ensureSwRules();
+    const authHeader = await buildAuthHeader(token, YTM_ORIGIN);
+    const resp = await fetchWithTimeout(
+      `${YTM_ORIGIN}/`,
+      {
+        headers: {
+          Accept: "text/html",
+          Authorization: authHeader,
+          "X-Goog-AuthUser": "0",
+          "X-Origin": YTM_ORIGIN,
+        },
+        credentials: "include",
+      },
+      5000
+    );
+    const html = await resp.text();
+    const match = /"SESSION_INDEX":"?(\d+)/.exec(html);
+    return match ? match[1] : "0";
+  } catch (_) {
+    return "0";
+  }
+}
+
+async function fetchAccountMenu(token, authUser) {
+  await ensureSwRules();
+  const authHeader = await buildAuthHeader(token, YTM_ORIGIN);
+  const resp = await fetchWithTimeout(
+    `${YTM_ORIGIN}/youtubei/v1/account/account_menu?prettyPrint=false`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: authHeader,
+        "X-Goog-AuthUser": String(authUser),
+        "X-Origin": YTM_ORIGIN,
+        "X-YouTube-Client-Name": "67",
+        "X-YouTube-Client-Version": YTM_CLIENT_VERSION,
+      },
+      credentials: "include",
+      body: JSON.stringify({ context: webRemixContext() }),
+    },
+    6000
+  );
+  if (!resp.ok) return null;
+  const data = await resp.json();
+  const header = findAllByKey(data, "activeAccountHeaderRenderer")[0];
+  if (!header) return null;
+  const thumbs = (header.accountPhoto && header.accountPhoto.thumbnails) || [];
+  const avatarUrl = thumbs.length ? thumbs[thumbs.length - 1].url || "" : "";
+  return {
+    authUser: String(authUser),
+    pageId: findFirstStringByKey(header, "pageId") || null,
+    name: runsText(header.accountName) || "YouTube Music",
+    email: runsText(header.email) || "",
+    avatarUrl,
+  };
+}
+
+async function detectActiveAccount(sender, forceRefresh = false) {
+  const auth = await getYtmAuthCookies(sender);
+  if (!auth.token) {
+    accountCache = null;
+    return null;
+  }
+  if (!forceRefresh && accountCache && Date.now() - accountCache.at < ACCOUNT_CACHE_TTL_MS) {
+    return accountCache.account;
+  }
+  if (!accountInflight || forceRefresh) {
+    accountInflight = (async () => {
+      const webIndex = await detectSessionIndex(auth.token);
+      let account = null;
+      try {
+        account = await fetchAccountMenu(auth.token, webIndex);
+      } catch (_) {}
+      if (!account && webIndex !== "0") {
+        try {
+          account = await fetchAccountMenu(auth.token, "0");
+        } catch (_) {}
+      }
+      if (!account) {
+        account = {
+          authUser: webIndex,
+          pageId: null,
+          name: "YouTube Music",
+          email: "",
+          avatarUrl: "",
+        };
+      }
+      accountCache = { account, at: Date.now() };
+      return account;
+    })().finally(() => {
+      accountInflight = null;
+    });
+  }
+  return accountInflight;
+}
+
+async function buildYtmHeaders(sender, overrideAuthUser = null) {
+  const headers = {
+    "Content-Type": "application/json",
+    "X-YouTube-Client-Name": "67",
+    "X-YouTube-Client-Version": YTM_CLIENT_VERSION,
+    "X-Origin": YTM_ORIGIN,
+  };
+  const auth = await getYtmAuthCookies(sender);
+  if (!auth.token) {
+    return { headers, signedIn: false, authUser: "0", foundNames: auth.foundNames };
+  }
+  const account = overrideAuthUser === null ? await detectActiveAccount(sender, false) : null;
+  const authUser = overrideAuthUser !== null ? String(overrideAuthUser) : (account && account.authUser) || "0";
+  headers["Authorization"] = await buildAuthHeader(auth.token, YTM_ORIGIN);
+  headers["X-Goog-AuthUser"] = authUser;
+  if (account && account.pageId) {
+    headers["X-Goog-PageId"] = account.pageId;
+  }
+  return { headers, signedIn: true, authUser, foundNames: auth.foundNames };
+}
+
+// ---------------------------------------------------------------------------
+// 4. Innertube response parsing
+// ---------------------------------------------------------------------------
+function parseDurationText(txt) {
+  const s = String(txt || "").trim();
+  const m = s.match(/^(?:(\d+):)?(\d+):(\d{2})$/);
+  if (!m) return 0;
+  return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
 function bestThumb(thumbObj) {
@@ -115,14 +424,13 @@ function bestThumb(thumbObj) {
   return sorted[0].url || "";
 }
 
-// Recursively extract musicResponsiveListItemRenderer songs from Innertube JSON
 function extractSongs(root, limit = 50) {
   const out = [];
   const seen = new Set();
 
   function parseItem(item) {
     if (!item || typeof item !== "object") return;
-    let vid =
+    const vid =
       (item.playlistItemData && item.playlistItemData.videoId) ||
       (item.overlay &&
         item.overlay.musicItemThumbnailOverlayRenderer &&
@@ -189,44 +497,83 @@ function extractSongs(root, limit = 50) {
   return out;
 }
 
-// RPC Handlers
-async function handleStatus() {
-  const sapisid = await getSapisidValue();
-  return { connected: true, signedIn: Boolean(sapisid), version: EXT_VERSION };
+// ---------------------------------------------------------------------------
+// 5. RPC Handlers
+// ---------------------------------------------------------------------------
+async function handleStatus(payload, sender) {
+  await ensureDynamicRules().catch(() => {});
+  const auth = await getYtmAuthCookies(sender);
+  const forceRefresh = Boolean(payload && payload.refresh);
+  const account = auth.hasLoginCookie ? await detectActiveAccount(sender, forceRefresh) : null;
+  return {
+    connected: true,
+    signedIn: auth.hasLoginCookie,
+    version: EXT_VERSION,
+    account,
+    authDebug: auth.foundNames,
+  };
 }
 
-async function handleSearch(payload) {
+async function handleSearch(payload, sender) {
   const query = String((payload && payload.query) || "").trim();
   if (!query) return { songs: [] };
-  const { headers } = await buildYtmHeaders();
+  await ensureSwRules();
+  const { headers } = await buildYtmHeaders(sender);
   const body = {
     context: webRemixContext(),
     query,
     params: "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D", // Songs filter
   };
-  const resp = await fetch(`${YTM_ORIGIN}/youtubei/v1/search?prettyPrint=false`, {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify(body),
-  });
+  const resp = await fetchWithTimeout(
+    `${YTM_ORIGIN}/youtubei/v1/search?prettyPrint=false`,
+    {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify(body),
+    },
+    10000
+  );
   if (!resp.ok) throw new Error(`YT search HTTP ${resp.status}`);
   const data = await resp.json();
   return { songs: extractSongs(data, 30) };
 }
 
-async function handleLibrary(payload) {
+async function handleLibrary(payload, sender) {
   const browseId = String((payload && payload.browseId) || "FEmusic_liked_videos").trim();
-  const { headers, signedIn } = await buildYtmHeaders();
+  await ensureSwRules();
+  let { headers, signedIn, authUser } = await buildYtmHeaders(sender);
   if (!signedIn && browseId !== "FEmusic_home") {
-    return { songs: [], signedIn: false, error: "Chưa đăng nhập YouTube Music trên trình duyệt này." };
+    return {
+      songs: [],
+      signedIn: false,
+      error: "Chưa thấy cookie đăng nhập YouTube Music trên trình duyệt này. Hãy mở music.youtube.com, đăng nhập rồi bấm Làm mới.",
+    };
   }
-  const resp = await fetch(`${YTM_ORIGIN}/youtubei/v1/browse?prettyPrint=false`, {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify({ context: webRemixContext(), browseId }),
-  });
+  const reqBody = JSON.stringify({ context: webRemixContext(), browseId });
+  let resp = await fetchWithTimeout(
+    `${YTM_ORIGIN}/youtubei/v1/browse?prettyPrint=false`,
+    {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: reqBody,
+    },
+    10000
+  );
+  if (signedIn && authUser === "0" && (resp.status === 401 || resp.status === 403)) {
+    ({ headers } = await buildYtmHeaders(sender, "1"));
+    resp = await fetchWithTimeout(
+      `${YTM_ORIGIN}/youtubei/v1/browse?prettyPrint=false`,
+      {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: reqBody,
+      },
+      10000
+    );
+  }
   if (!resp.ok) throw new Error(`YT browse HTTP ${resp.status}`);
   const data = await resp.json();
   return { songs: extractSongs(data, 60), signedIn };
@@ -241,7 +588,7 @@ function pickBestAudioFormat(streamingData) {
   if (!audio.length) return null;
 
   const byItag = (tag) => audio.find((f) => Number(f.itag) === tag);
-  // Prefer AAC 256k Premium (141) -> AAC 128k M4A (140) -> best audio/mp4 -> best audio/webm
+  // Prefer AAC 256k Premium (141) -> AAC 128k M4A (140) -> best audio/mp4 -> best audio/*
   const chosen =
     byItag(141) ||
     byItag(140) ||
@@ -268,9 +615,11 @@ function pickBestAudioFormat(streamingData) {
   };
 }
 
-async function handlePlayer(payload) {
+async function handlePlayer(payload, sender) {
   const videoId = String((payload && payload.videoId) || "").trim();
   if (!videoId) throw new Error("Missing videoId");
+  await ensureDynamicRules().catch(() => {});
+  await ensureSwRules();
 
   const clients = [
     {
@@ -281,11 +630,11 @@ async function handlePlayer(payload) {
         context: {
           client: {
             clientName: "IOS",
-            clientVersion: "19.45.4",
+            clientVersion: "20.10.4",
             deviceMake: "Apple",
             deviceModel: "iPhone16,2",
             osName: "iPhone",
-            osVersion: "18.1.0.22B83",
+            osVersion: "18.3.2.22D82",
             hl: "vi",
             gl: "VN",
           },
@@ -293,7 +642,7 @@ async function handlePlayer(payload) {
         contentCheckOk: true,
         racyCheckOk: true,
       },
-      headers: { "Content-Type": "application/json", "X-YouTube-Client-Name": "5", "X-YouTube-Client-Version": "19.45.4" },
+      headers: { "Content-Type": "application/json", "X-YouTube-Client-Name": "5", "X-YouTube-Client-Version": "20.10.4" },
       credentials: "omit",
     },
     {
@@ -304,7 +653,11 @@ async function handlePlayer(payload) {
         context: {
           client: {
             clientName: "ANDROID_VR",
-            clientVersion: "1.60.19",
+            clientVersion: "1.65.10",
+            deviceMake: "Oculus",
+            deviceModel: "Quest 3",
+            osName: "Android",
+            osVersion: "12L",
             androidSdkVersion: 32,
             hl: "vi",
             gl: "VN",
@@ -313,7 +666,30 @@ async function handlePlayer(payload) {
         contentCheckOk: true,
         racyCheckOk: true,
       },
-      headers: { "Content-Type": "application/json", "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.60.19" },
+      headers: { "Content-Type": "application/json", "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.65.10" },
+      credentials: "omit",
+    },
+    {
+      name: "VISIONOS",
+      url: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+      body: {
+        videoId,
+        context: {
+          client: {
+            clientName: "VISIONOS",
+            clientVersion: "0.1",
+            deviceMake: "Apple",
+            deviceModel: "RealityDevice14,1",
+            osName: "visionOS",
+            osVersion: "1.3.21O771",
+            hl: "vi",
+            gl: "VN",
+          },
+        },
+        contentCheckOk: true,
+        racyCheckOk: true,
+      },
+      headers: { "Content-Type": "application/json", "X-YouTube-Client-Name": "101", "X-YouTube-Client-Version": "0.1" },
       credentials: "omit",
     },
     {
@@ -335,15 +711,19 @@ async function handlePlayer(payload) {
     try {
       let headers = c.headers;
       if (!headers) {
-        const auth = await buildYtmHeaders();
+        const auth = await buildYtmHeaders(sender);
         headers = auth.headers;
       }
-      const resp = await fetch(c.url, {
-        method: "POST",
-        headers,
-        credentials: c.credentials,
-        body: JSON.stringify(c.body),
-      });
+      const resp = await fetchWithTimeout(
+        c.url,
+        {
+          method: "POST",
+          headers,
+          credentials: c.credentials,
+          body: JSON.stringify(c.body),
+        },
+        6000
+      );
       if (!resp.ok) {
         lastErr = `${c.name} HTTP ${resp.status}`;
         continue;
@@ -367,12 +747,17 @@ async function handleFetch(payload) {
   if (!/^https:\/\/(music\.youtube\.com|www\.youtube\.com)\//.test(url)) {
     throw new Error("URL not allowed");
   }
-  const resp = await fetch(url, {
-    method: (payload && payload.method) || "GET",
-    headers: (payload && payload.headers) || {},
-    body: payload && payload.body ? payload.body : undefined,
-    credentials: "include",
-  });
+  await ensureSwRules();
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: (payload && payload.method) || "GET",
+      headers: (payload && payload.headers) || {},
+      body: payload && payload.body ? payload.body : undefined,
+      credentials: "include",
+    },
+    12000
+  );
   const body = await resp.text();
   return { status: resp.status, ok: resp.ok, body };
 }
@@ -391,7 +776,8 @@ async function handleFetchAudio(payload) {
   if (!/^https:\/\/([a-z0-9-]+\.)?(googlevideo\.com|youtube\.com)\//i.test(url)) {
     throw new Error("Audio URL not allowed");
   }
-  const resp = await fetch(url, { credentials: "omit" });
+  await ensureSwRules();
+  const resp = await fetchWithTimeout(url, { credentials: "omit" }, 20000);
   if (!resp.ok) throw new Error(`Audio fetch HTTP ${resp.status}`);
   const buf = await resp.arrayBuffer();
   if (buf.byteLength > 30 * 1024 * 1024) {
@@ -404,16 +790,16 @@ async function handleFetchAudio(payload) {
   };
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const action = msg && msg.action;
   const payload = (msg && msg.payload) || {};
   (async () => {
     try {
       let data;
-      if (action === "yt.status") data = await handleStatus();
-      else if (action === "yt.search") data = await handleSearch(payload);
-      else if (action === "yt.library") data = await handleLibrary(payload);
-      else if (action === "yt.player") data = await handlePlayer(payload);
+      if (action === "yt.status") data = await handleStatus(payload, sender);
+      else if (action === "yt.search") data = await handleSearch(payload, sender);
+      else if (action === "yt.library") data = await handleLibrary(payload, sender);
+      else if (action === "yt.player") data = await handlePlayer(payload, sender);
       else if (action === "yt.fetch") data = await handleFetch(payload);
       else if (action === "yt.fetchAudio") data = await handleFetchAudio(payload);
       else throw new Error(`Unknown action: ${action}`);
