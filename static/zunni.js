@@ -1017,41 +1017,35 @@
 
   async function schedulePostStabilizePrefetch() {
     if (!state.currentSong || !state.isPlaying || state.isBuffering) return;
+    if (state.currentSong.source === "ytmusic") return;
     cancelPrefetch();
     const ac = new AbortController();
     state.prefetchAbort = ac;
 
     try {
-      // 1) Companion mode (Instrumental ↔ Original) of active track
+      // 1) Companion mode (Instrumental ↔ Original) via encrypted Edge-warm (no plaintext /media/ leak)
       const curVid = state.currentSong.video_id;
       const compKey = curVid + (state.instrumentalMode ? ":orig" : ":inst");
-      if (!state.prefetchedVids.has(compKey) && state.currentDetail) {
-        const comp = resolveAudioUrl(state.currentDetail, curVid, !state.instrumentalMode);
-        if (comp.url) {
-          await fetch(comp.url, { signal: ac.signal, mode: "cors" }).catch(() => {});
-          state.prefetchedVids.add(compKey);
-        }
+      if (!state.prefetchedVids.has(compKey)) {
+        await encStreamEngine.warmEdge(curVid, !state.instrumentalMode, ac.signal);
+        state.prefetchedVids.add(compKey);
       }
 
-      // 2) Up to 3 upcoming songs from queue (or Autoplay preview)
-      const upcoming = state.queue.slice(0, 3);
+      // 2) Up to 3 upcoming songs from queue (encrypted Edge-warm only)
+      const upcoming = state.queue.filter((s) => s && s.source !== "ytmusic").slice(0, 3);
       for (const nextSong of upcoming) {
         if (ac.signal.aborted) return;
         const vid = nextSong.video_id;
-        // Thumbnail
         const img = new Image();
         img.src = thumbUrl(vid);
-        // Detail + primary + companion audio
-        const d = await fetchSongDetail(vid, ac.signal).catch(() => null);
-        if (ac.signal.aborted || !d) continue;
-        const pAudio = resolveAudioUrl(d, vid, state.instrumentalMode);
-        if (pAudio.url && !state.prefetchedVids.has(vid + ":p")) {
-          fetch(pAudio.url, { signal: ac.signal, mode: "cors" }).catch(() => {});
+        await fetchSongDetail(vid, ac.signal).catch(() => null);
+        if (ac.signal.aborted) return;
+        if (!state.prefetchedVids.has(vid + ":p")) {
+          encStreamEngine.warmEdge(vid, state.instrumentalMode, ac.signal);
           state.prefetchedVids.add(vid + ":p");
         }
-        const cAudio = resolveAudioUrl(d, vid, !state.instrumentalMode);
-        if (cAudio.url && !state.prefetchedVids.has(vid + ":c")) {
-          fetch(cAudio.url, { signal: ac.signal, mode: "cors" }).catch(() => {});
+        if (!state.prefetchedVids.has(vid + ":c")) {
+          encStreamEngine.warmEdge(vid, !state.instrumentalMode, ac.signal);
           state.prefetchedVids.add(vid + ":c");
         }
       }
@@ -1414,6 +1408,22 @@
         mimeCode: String(r.headers.get("X-Seg-Mime") || "1"),
       };
     },
+    async warmEdge(vid, isInst, signal) {
+      if (!vid || !window.crypto || !window.crypto.subtle) return;
+      const base = state.apiBase || "";
+      try {
+        const initRes = await fetch(`${base}/api/s/init`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: vid, m: isInst ? "inst" : "music" }),
+          signal,
+        });
+        if (!initRes.ok) return;
+        const init = await initRes.json();
+        if (!init || !init.sid) return;
+        await fetch(`${base}/api/s/c/${encodeURIComponent(init.sid)}/0`, { signal }).catch(() => {});
+      } catch (_) {}
+    },
     async resolveEncrypted(vid, isInst) {
       if (!window.crypto || !window.crypto.subtle) return null;
       this.abort();
@@ -1441,7 +1451,7 @@
         const mimeCode = first.mimeCode;
         const isM4a = mimeCode === "2";
         const mime = isM4a ? "audio/mp4" : "audio/mpeg";
-        const label = isInst ? "Instrumental · E2E" : (isM4a ? "M4A · E2E" : "MP3 · E2E");
+        const label = isInst ? "Instrumental" : (isM4a ? "M4A 256k" : "MP3");
 
         // Progressive MSE streaming for MP3 (instant start on chunk 0, zero playable URL in DevTools)
         if (!isM4a && window.MediaSource && MediaSource.isTypeSupported("audio/mpeg") && segCount > 1) {
@@ -1834,6 +1844,12 @@
       resolved = resolveAudioUrl(state.currentDetail, state.currentSong.video_id, state.instrumentalMode);
     }
     if (!resolved || !resolved.url) return;
+
+    const qualityEl = document.getElementById("np-quality-tag");
+    if (qualityEl && resolved.label) {
+      qualityEl.textContent = resolved.label;
+      qualityEl.classList.remove("hidden");
+    }
 
     state.isBuffering = true;
     updatePlayerUI();
@@ -3192,7 +3208,7 @@
         </div>
         <div class="topbar-search-wrap" style="max-width:100%;margin-bottom:22px;display:flex;" id="inline-search-box">
           <svg class="topbar-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
-          <input id="page-search-input" type="search" value="${escapeHtml(state.searchQuery)}" placeholder="Tìm bài hát, nghệ sĩ, album..." style="width:100%;height:44px;padding:0 16px 0 42px;border-radius:12px;border:1px solid var(--hairline-strong);background:var(--bg-elevated);font-size:15px;outline:none;" />
+          <input id="page-search-input" type="search" value="${escapeHtml(state.searchQuery)}" placeholder="Tìm bài hát, nghệ sĩ, album..." style="width:100%;height:44px;padding:0 16px 0 42px;border-radius:12px;border:1px solid var(--hairline-strong);background:var(--bg-elevated);font-size:16px;outline:none;" />
         </div>
         <div id="search-results-wrap"></div>`;
       const ps = document.getElementById("page-search-input");
@@ -3396,7 +3412,7 @@
       </div>
       <div class="topbar-search-wrap" style="max-width:100%;margin-bottom:18px;display:flex;">
         <svg class="topbar-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
-        <input id="ytm-search-input" type="search" placeholder="Tìm trực tiếp trên YouTube Music rồi nhấn Enter..." style="width:100%;height:42px;padding:0 16px 0 42px;border-radius:12px;border:1px solid var(--hairline-strong);background:var(--bg-elevated);font-size:14.5px;outline:none;" />
+        <input id="ytm-search-input" type="search" placeholder="Tìm trực tiếp trên YouTube Music rồi nhấn Enter..." style="width:100%;height:42px;padding:0 16px 0 42px;border-radius:12px;border:1px solid var(--hairline-strong);background:var(--bg-elevated);font-size:16px;outline:none;" />
       </div>
       <div class="chips-row">
         ${tabs.map((t) => `<button type="button" class="chip ${activeTab === t.id ? "active" : ""}" data-ytm-tab="${t.id}">${t.label}</button>`).join("")}
