@@ -451,7 +451,7 @@ async function fetchModelBytesWithCache(modelUrl, modelId, onProgress) {
     cache = null;
   }
 
-  const sizeHint = modelId === "umxhq_vocals.onnx" ? "~35MB" : "~50MB";
+  const sizeHint = modelId === "UVR_MDXNET_1_9703.onnx" ? "~28MB" : modelId === "umxhq_vocals.onnx" ? "~35MB" : "~50MB";
   onProgress({ stage: "model", pct: 2, message: `⬇️ Lần đầu: đang tải model AI ${modelId} (${sizeHint}, chỉ tải 1 lần)...` });
   const isCrossOrigin = /^https?:\/\//i.test(modelUrl);
   const resp = await fetch(modelUrl, { credentials: isCrossOrigin ? "omit" : "same-origin" });
@@ -617,7 +617,7 @@ async function runMdxSeparation(msg) {
     mixR[trim + i] = origRight[i] * normScale;
   }
 
-  const overlap = 0.25;
+  const overlap = Math.max(0.05, Math.min(0.5, Number(params.overlap) || 0.10));
   const step = Math.floor((1 - overlap) * chunkSize);
   const totalChunks = Math.ceil(totalLen / step);
 

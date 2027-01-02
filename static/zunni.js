@@ -66,6 +66,7 @@
     volume: 1,
     vocalVolume: 0,
     playSeq: 0,
+    isSeekingNp: false,
     muted: false,
     queue: [],
     historyPlayed: [],
@@ -115,7 +116,6 @@
       crossfadeSec: 3,
       autoplay: true,
       defaultInstrumental: false,
-      aiModel: "umxhq", // 'umxhq' | 'mdx_hq5'
       apiOverride: "",
     }),
   };
@@ -1352,42 +1352,23 @@
     updateVocalControlUI();
   }
 
-  const AI_SEP_MODELS = {
-    umxhq: {
-      key: "umxhq",
-      label: "Open-Unmix HQ",
-      shortLabel: "UMX-HQ",
-      sizeLabel: "~34 MB",
-      modelId: "umxhq_vocals.onnx",
-      modelUrl: "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx",
-      preferWebGPU: false,
-      mdxParams: {
-        arch: "umxhq",
-        n_fft: 4096,
-        hop_length: 1024,
-        dim_f: 2049,
-        dim_t: 256,
-        compensate: 1.0,
-        primary_stem: "Vocals",
-      },
-    },
-    mdx_hq5: {
-      key: "mdx_hq5",
-      label: "UVR MDX-Net Inst HQ 5",
-      shortLabel: "MDX-HQ5",
-      sizeLabel: "~56 MB",
-      modelId: "UVR-MDX-NET-Inst_HQ_5.onnx",
-      modelUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/UVR-MDX-NET-Inst_HQ_5.onnx",
-      preferWebGPU: true,
-      mdxParams: {
-        arch: "mdx",
-        n_fft: 5120,
-        hop_length: 1024,
-        dim_f: 2560,
-        dim_t: 256,
-        compensate: 1.019,
-        primary_stem: "Instrumental",
-      },
+  const AI_SEP_MODEL = {
+    key: "mdx_9703",
+    label: "UVR MDX-Net 9703",
+    shortLabel: "MDX-9703",
+    sizeLabel: "~28 MB",
+    modelId: "UVR_MDXNET_1_9703.onnx",
+    modelUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/UVR_MDXNET_1_9703.onnx",
+    preferWebGPU: true,
+    mdxParams: {
+      arch: "mdx",
+      n_fft: 6144,
+      hop_length: 1024,
+      dim_f: 2048,
+      dim_t: 256,
+      compensate: 1.03,
+      overlap: 0.10,
+      primary_stem: "Vocals",
     },
   };
 
@@ -1452,11 +1433,11 @@
     _rejectActive: null,
     _killTimer: 0,
     _pendingReason: "",
-    modelId: "umxhq_vocals.onnx",
-    modelUrl: "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx",
-    mdxParams: AI_SEP_MODELS.umxhq.mdxParams,
+    modelId: AI_SEP_MODEL.modelId,
+    modelUrl: AI_SEP_MODEL.modelUrl,
+    mdxParams: AI_SEP_MODEL.mdxParams,
     getSelectedModel() {
-      return AI_SEP_MODELS[state.prefs.aiModel] || AI_SEP_MODELS.umxhq;
+      return AI_SEP_MODEL;
     },
     promptCancel() {
       if (!state.aiSepRunningVid || this._stopping) return;
@@ -1636,7 +1617,7 @@
         if (this._cancelled) return;
 
         if (!this.worker) {
-          this.worker = new Worker("/static/client-sep-worker.js?v=3");
+          this.worker = new Worker("/static/client-sep-worker.js?v=4");
         }
         const worker = this.worker;
 
@@ -3399,7 +3380,7 @@
     } catch (_) {}
     const bufEl = document.getElementById("pb-progress-buf");
     if (bufEl) bufEl.style.width = bufPct + "%";
-    if (seek && document.activeElement !== seek) {
+    if (seek && !state.isSeekingNp) {
       seek.value = pct;
       seek.style.background = `linear-gradient(90deg, #FFFFFF ${pct}%, rgba(255,255,255,0.42) ${pct}% ${bufPct}%, rgba(255,255,255,0.2) ${bufPct}%)`;
     }
@@ -4939,15 +4920,9 @@
         <div><div class="setting-label">Mặc định phát Instrumental</div><div class="setting-desc">Phù hợp nghe đi ngủ / thư giãn</div></div>
         <input type="checkbox" id="set-inst" ${state.prefs.defaultInstrumental ? "checked" : ""} style="width:18px;height:18px;accent-color:var(--accent);" />
       </div>
-      <div class="setting-row">
-        <div><div class="setting-label">Bộ tách beat AI (trên máy)</div><div class="setting-desc">MDX-Net HQ 5 tách sạch hơn nhưng tải nặng hơn</div></div>
-        <select id="set-ai-model" class="setting-select">
-          <option value="umxhq" ${(state.prefs.aiModel || "umxhq") === "umxhq" ? "selected" : ""}>Open-Unmix HQ (~34 MB · Nhẹ)</option>
-          <option value="mdx_hq5" ${state.prefs.aiModel === "mdx_hq5" ? "selected" : ""}>UVR MDX-Net HQ 5 (~56 MB · Sạch hơn)</option>
-        </select>
-      </div>
       <div class="setting-row" style="flex-direction:column;align-items:stretch;">
         <div class="setting-label">Bộ nhớ đệm & Model AI</div>
+        <div class="setting-desc">Model mặc định: UVR MDX-Net 9703 (~28 MB · Nhanh &amp; Sạch)</div>
         <div class="setting-desc" id="set-cache-stats">Đang tính dung lượng…</div>
         <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
           <button type="button" class="btn-danger-soft" id="set-clear-models-btn">Xóa Model AI</button>
@@ -4985,12 +4960,6 @@
     };
     refreshCacheStats();
 
-    body.querySelector("#set-ai-model").addEventListener("change", (e) => {
-      state.prefs.aiModel = e.target.value;
-      savePrefs();
-      const m = AI_SEP_MODELS[state.prefs.aiModel] || AI_SEP_MODELS.umxhq;
-      toast("Đã chọn bộ tách AI: " + m.label);
-    });
     body.querySelector("#set-clear-models-btn").addEventListener("click", async () => {
       try {
         if (typeof caches !== "undefined") await caches.delete("karaoke-onnx-models-v1");
@@ -5262,10 +5231,19 @@
       updatePlayerUI();
       toast(state.prefs.autoplay ? "Đã bật ∞ Autoplay" : "Đã tắt Autoplay");
     });
-    document.getElementById("np-seek").addEventListener("input", (e) => {
+    const npSeekEl = document.getElementById("np-seek");
+    ["pointerdown", "mousedown", "touchstart"].forEach((ev) => {
+      npSeekEl.addEventListener(ev, () => { state.isSeekingNp = true; }, { passive: true });
+    });
+    ["pointerup", "pointercancel", "mouseup", "touchend", "change", "blur"].forEach((ev) => {
+      npSeekEl.addEventListener(ev, () => { state.isSeekingNp = false; }, { passive: true });
+    });
+    npSeekEl.addEventListener("input", (e) => {
+      const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+      e.target.style.background = `linear-gradient(90deg, #FFFFFF ${pct}%, rgba(255,255,255,0.2) ${pct}%)`;
       const d = currentDeck();
       if (d.duration) {
-        d.currentTime = (Number(e.target.value) / 100) * d.duration;
+        d.currentTime = (pct / 100) * d.duration;
         syncAmllPlaybackState(true);
       }
     });

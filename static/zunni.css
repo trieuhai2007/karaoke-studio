@@ -1605,6 +1605,7 @@ img {
 .np-seek {
   -webkit-appearance: none;
   appearance: none;
+  display: block;
   width: 100%;
   height: 6px;
   border-radius: 99px;
@@ -1618,15 +1619,18 @@ img {
   -webkit-appearance: none;
   width: 0;
   height: 0;
+  opacity: 0;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-  transition: width 0.14s ease, height 0.14s ease;
+  box-shadow: none;
+  transition: width 0.14s ease, height 0.14s ease, opacity 0.14s ease;
 }
 .np-seek:hover::-webkit-slider-thumb,
 .np-seek:active::-webkit-slider-thumb {
   width: 15px;
   height: 15px;
+  opacity: 1;
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.18), 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 .np-times {
   display: flex;
@@ -2343,7 +2347,6 @@ body.np-is-open .app-shell {
 }
 .np-seek-box { position: relative; }
 .np-seek-box .seek-tip { bottom: calc(100% + 10px); }
-.np-seek::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.18), 0 2px 8px rgba(0, 0, 0, 0.45); }
 .np-play-btn { transition: transform 0.2s var(--ease-bounce), box-shadow 0.2s ease; }
 .np-play-btn:hover { box-shadow: 0 16px 38px rgba(0, 0, 0, 0.46), 0 0 0 6px rgba(255, 255, 255, 0.1); }
 
