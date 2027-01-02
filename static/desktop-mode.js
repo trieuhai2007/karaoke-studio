@@ -130,19 +130,19 @@
     const connected = Boolean(_ytAuthStatus.connected);
 
     const statusBadge = connected
-      ? `<span style="color:#86efac;font-weight:700;">● Đã kết nối${_ytAuthStatus.cookies_browser ? ` (${_esc(_ytAuthStatus.cookies_browser)})` : ""}</span>`
-      : `<span style="color:#fcd34d;font-weight:600;">● Chưa đăng nhập</span>`;
+      ? `<span style="color:#86efac;font-weight:700;">Đã kết nối${_ytAuthStatus.cookies_browser ? ` (${_esc(_ytAuthStatus.cookies_browser)})` : ""}</span>`
+      : `<span style="color:#fcd34d;font-weight:600;">Chưa đăng nhập</span>`;
 
     const tauriRow = _isTauri()
       ? `
         <div class="st-row">
           <div class="st-row-info">
-            <div class="st-row-label">Đăng nhập Google ngay trong app</div>
-            <div class="st-row-desc">Khuyên dùng — mở cửa sổ YouTube Music chính chủ, sau đó bấm Lưu phiên.</div>
+            <div class="st-row-label">Đăng nhập trong ứng dụng</div>
+            <div class="st-row-desc">Mở cửa sổ YouTube Music, đăng nhập xong bấm Lưu phiên.</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="st-pill-btn primary" id="dm-btn-yt-login">🔑 Đăng nhập Google</button>
-            <button type="button" class="st-pill-btn" id="dm-btn-yt-export" style="${_loginWinOpen ? "" : "opacity:0.88;"}">✅ Lưu phiên</button>
+            <button type="button" class="st-pill-btn primary" id="dm-btn-yt-login">Đăng nhập</button>
+            <button type="button" class="st-pill-btn" id="dm-btn-yt-export" style="${_loginWinOpen ? "" : "opacity:0.88;"}">Lưu phiên</button>
           </div>
         </div>`
       : "";
@@ -151,14 +151,14 @@
       ? `
         <div class="st-row">
           <div class="st-row-info">
-            <div class="st-row-label">Tự dùng phiên từ trình duyệt trên máy</div>
-            <div class="st-row-desc">Tự đọc cookie YouTube từ trình duyệt bạn đã đăng nhập sẵn.</div>
+            <div class="st-row-label">Dùng phiên từ trình duyệt</div>
+            <div class="st-row-desc">Lấy phiên đăng nhập YouTube sẵn có trên trình duyệt.</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <select id="dm-cookie-browser" class="st-select">
-              <option value="" ${!_ytAuthStatus.cookies_browser ? "selected" : ""}>— Tắt —</option>
+              <option value="" ${!_ytAuthStatus.cookies_browser ? "selected" : ""}>Tắt</option>
               <option value="chrome" ${_ytAuthStatus.cookies_browser === "chrome" ? "selected" : ""}>Google Chrome</option>
-              <option value="safari" ${_ytAuthStatus.cookies_browser === "safari" ? "selected" : ""}>Safari (macOS)</option>
+              <option value="safari" ${_ytAuthStatus.cookies_browser === "safari" ? "selected" : ""}>Safari</option>
               <option value="edge" ${_ytAuthStatus.cookies_browser === "edge" ? "selected" : ""}>Microsoft Edge</option>
               <option value="firefox" ${_ytAuthStatus.cookies_browser === "firefox" ? "selected" : ""}>Firefox</option>
               <option value="brave" ${_ytAuthStatus.cookies_browser === "brave" ? "selected" : ""}>Brave</option>
@@ -174,37 +174,37 @@
           <div style="font-size:14.5px;font-weight:700;margin-bottom:3px;">Tài khoản YouTube Music</div>
           <div style="font-size:12.5px;color:rgba(235,240,255,0.75);">${statusBadge}</div>
         </div>
-        <div style="font-size:12px;color:rgba(235,240,255,0.7);">Kho chung <strong>3,500+ bài HQ</strong> luôn sẵn sàng ngay cả khi chưa đăng nhập</div>
+        <div style="font-size:12px;color:rgba(235,240,255,0.7);">Thư viện chung luôn sẵn sàng kể cả khi chưa đăng nhập.</div>
       </div>
 
       <div class="dm-guide">
-        <strong>💡 Vì sao nên đăng nhập YouTube Music?</strong>
+        <strong>Lợi ích khi đăng nhập YouTube Music</strong>
         <ul>
-          <li><strong>Hát bài mới tinh chưa có trong kho chung:</strong> vượt lỗi kiểm tra bot của YouTube khi tải nhạc mới.</li>
-          <li><strong>Giữ chất lượng âm thanh cao nhất</strong> từ tài khoản YouTube Music (kể cả gói Premium) và tách beat siêu tốc bằng model nhẹ <strong>Open-Unmix HQ (~34 MB)</strong>.</li>
-          <li><strong>Riêng tư tuyệt đối:</strong> phiên đăng nhập chỉ lưu cục bộ trên máy bạn (<code>0600</code>), không gửi ra ngoài.</li>
+          <li>Phát được bài mới chưa có trong thư viện chung.</li>
+          <li>Giữ chất lượng âm thanh ổn định khi tải bài mới.</li>
+          <li>Phiên đăng nhập chỉ lưu trên máy của bạn, không gửi đi nơi khác.</li>
         </ul>
       </div>
 
       <div class="st-group">
-        <div class="st-group-title">Phương thức kết nối</div>
+        <div class="st-group-title">Cách kết nối</div>
         ${tauriRow}
         ${browserRow}
         ${!tauriRow && !browserRow ? `
         <div class="st-row">
           <div class="st-row-info">
-            <div class="st-row-label">Bản Web đang chạy chế độ Kho nhạc chung</div>
-            <div class="st-row-desc">Tải ứng dụng Karaoke Studio Desktop để đăng nhập YouTube Music và tách bài mới trực tiếp trên máy.</div>
+            <div class="st-row-label">Đang dùng thư viện chung trên web</div>
+            <div class="st-row-desc">Tải ứng dụng máy tính để đăng nhập YouTube Music và thêm bài mới trực tiếp.</div>
           </div>
         </div>` : ""}
       </div>
 
       <details class="dm-guide">
-        <summary>📋 Hoặc dán cookies.txt thủ công (dự phòng)</summary>
+        <summary>Nhập phiên đăng nhập thủ công</summary>
         <div style="margin-top:8px;">
-          <textarea id="dm-cookies" class="dm-textarea" placeholder="Dán nội dung cookies.txt (Netscape format)..."></textarea>
+          <textarea id="dm-cookies" class="dm-textarea" placeholder="Dán nội dung tệp đăng nhập tại đây..."></textarea>
           <div style="margin-top:8px;display:flex;justify-content:flex-end;">
-            <button type="button" class="dm-btn" id="dm-btn-save-cookies">💾 Lưu cookies.txt</button>
+            <button type="button" class="dm-btn" id="dm-btn-save-cookies">Lưu</button>
           </div>
         </div>
       </details>
@@ -221,13 +221,13 @@
     const btnYtLogin = mount.querySelector("#dm-btn-yt-login");
     if (btnYtLogin) {
       btnYtLogin.onclick = async () => {
-        setSt("⏳ Đang mở cửa sổ đăng nhập Google / YouTube Music...");
+        setSt("Đang mở cửa sổ đăng nhập YouTube Music...");
         try {
           await _tauriInvoke("open_youtube_login_window", {});
           _loginWinOpen = true;
-          setSt("🔑 Hãy đăng nhập tài khoản Google trong cửa sổ vừa mở. Khi vào trang YouTube Music, bấm '✅ Lưu phiên'.");
+          setSt("Đăng nhập tài khoản Google trong cửa sổ vừa mở, sau đó bấm Lưu phiên.");
         } catch (err) {
-          setSt("⚠️ " + String(err));
+          setSt(String(err));
         }
       };
     }
@@ -235,7 +235,7 @@
     const btnYtExport = mount.querySelector("#dm-btn-yt-export");
     if (btnYtExport) {
       btnYtExport.onclick = async () => {
-        setSt("⏳ Đang đọc phiên đăng nhập YouTube và lưu cục bộ...");
+        setSt("Đang lưu phiên đăng nhập...");
         try {
           const res = await _tauriInvoke("export_youtube_cookies", {});
           if (res && res.cookies_text && (_isLocalOrigin() || _isTauri())) {
@@ -248,11 +248,11 @@
           _loginWinOpen = false;
           _ytAuthStatus = { ..._ytAuthStatus, has_cookie_file: true, connected: true };
           _syncHeaderAccountPill();
-          _statusMsg = `✅ Đã lưu ${res?.count || ""} cookies YouTube cục bộ thành công!`;
+          _statusMsg = "Đã lưu phiên đăng nhập.";
           _renderAccountMount();
-          if (typeof showToast === "function") showToast("✅ Đã kết nối tài khoản YouTube Music!");
+          if (typeof showToast === "function") showToast("Đã kết nối tài khoản YouTube Music.");
         } catch (err) {
-          setSt("⚠️ " + String(err));
+          setSt(String(err));
         }
       };
     }
@@ -261,7 +261,7 @@
     if (btnSaveBrowser) {
       btnSaveBrowser.onclick = async () => {
         const browser = document.getElementById("dm-cookie-browser")?.value || "";
-        setSt("⏳ Đang áp dụng cấu hình trình duyệt...");
+        setSt("Đang áp dụng...");
         try {
           const r = await fetch(`${_localApiBase()}/api/system/cookies-browser`, {
             method: "POST",
@@ -276,10 +276,10 @@
             connected: Boolean(browser || _ytAuthStatus.has_cookie_file),
           };
           _syncHeaderAccountPill();
-          _statusMsg = d.message || "✅ Đã cập nhật!";
+          _statusMsg = d.message || "Đã cập nhật.";
           _renderAccountMount();
         } catch (err) {
-          setSt("⚠️ Cần chạy backend Local để dùng tính năng này: " + err.message);
+          setSt("Cần chạy ứng dụng máy tính để dùng tính năng này: " + err.message);
         }
       };
     }
@@ -288,8 +288,8 @@
     if (btnSaveCookies) {
       btnSaveCookies.onclick = async () => {
         const txt = (document.getElementById("dm-cookies")?.value || "").trim();
-        if (!txt) { setSt("⚠️ Hãy dán nội dung cookies.txt trước."); return; }
-        setSt("⏳ Đang lưu cookies.txt...");
+        if (!txt) { setSt("Vui lòng dán nội dung trước khi lưu."); return; }
+        setSt("Đang lưu...");
         try {
           const r = await fetch(`${_localApiBase()}/api/system/cookies`, {
             method: "POST",
@@ -297,13 +297,13 @@
             body: JSON.stringify({ cookies_text: txt }),
           });
           const d = window.safeJson ? await window.safeJson(r) : await r.json();
-          if (!r.ok) throw new Error(d.detail || "Cookies không hợp lệ.");
+          if (!r.ok) throw new Error(d.detail || "Nội dung không hợp lệ.");
           _ytAuthStatus = { ..._ytAuthStatus, has_cookie_file: true, connected: true };
           _syncHeaderAccountPill();
-          _statusMsg = d.message || "✅ Đã lưu cookies.txt!";
+          _statusMsg = d.message || "Đã lưu.";
           _renderAccountMount();
         } catch (err) {
-          setSt("⚠️ " + err.message);
+          setSt(err.message);
         }
       };
     }
@@ -319,45 +319,45 @@
       ? `
         <div class="st-row">
           <div class="st-row-info">
-            <div class="st-row-label">Bộ nhớ đệm nhạc trên SSD</div>
-            <div class="st-row-desc">Đang dùng <strong>${(_cacheStats.bytes / (1024 * 1024)).toFixed(1)} MB</strong> (${_cacheStats.files} file / tối đa ${_cacheStats.max_cache_gb || "∞"} GB).</div>
+            <div class="st-row-label">Bộ nhớ đệm nhạc trên máy</div>
+            <div class="st-row-desc">Đang dùng <strong>${(_cacheStats.bytes / (1024 * 1024)).toFixed(1)} MB</strong> (${_cacheStats.files} tệp / tối đa ${_cacheStats.max_cache_gb || "∞"} GB).</div>
           </div>
-          <button type="button" class="st-pill-btn" id="dm-clear-mp3-cache">🧹 Dọn cache MP3</button>
+          <button type="button" class="st-pill-btn" id="dm-clear-mp3-cache">Xóa bộ nhớ đệm</button>
         </div>`
       : "";
 
     mount.innerHTML = `
       <div class="st-group">
-        <div class="st-group-title">Model tách beat &amp; Lưu trữ cục bộ</div>
+        <div class="st-group-title">Tách nhạc nền &amp; Lưu trữ</div>
         ${canTalkLocal ? `
         <div class="st-row">
           <div class="st-row-info">
-            <div class="st-row-label">Model tách bài mới trên máy</div>
-            <div class="st-row-desc">Open-Unmix HQ (~34 MB) chạy nhanh không cần GPU rời.</div>
+            <div class="st-row-label">Chế độ tách bài mới</div>
+            <div class="st-row-desc">Chọn nhanh (nhẹ máy) hoặc chất lượng cao.</div>
           </div>
           <select id="dm-local-model" class="st-select">
-            <option value="umxhq_vocals.onnx" ${profile.local_model !== "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ? "selected" : ""}>⚡ Open-Unmix HQ (~34MB)</option>
-            <option value="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ${profile.local_model === "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ? "selected" : ""}>🏆 Mel-Roformer (~450MB)</option>
+            <option value="umxhq_vocals.onnx" ${profile.local_model !== "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ? "selected" : ""}>Nhanh (nhẹ máy)</option>
+            <option value="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ${profile.local_model === "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt" ? "selected" : ""}>Chất lượng cao</option>
           </select>
         </div>` : ""}
         ${ssdRow}
         <div class="st-row">
           <div class="st-row-info">
-            <div class="st-row-label">Giới hạn dung lượng cache SSD (GB)</div>
-            <div class="st-row-desc">Nhập 0 để không giới hạn; tự dọn bài cũ nhất khi vượt ngưỡng.</div>
+            <div class="st-row-label">Giới hạn lưu trữ (GB)</div>
+            <div class="st-row-desc">Nhập 0 để không giới hạn. Tự xóa bài cũ khi đầy.</div>
           </div>
           <input id="dm-max-cache" class="dm-input" style="width:96px;text-align:center;" type="number" min="0" max="500" value="${Number(profile.max_cache_gb ?? 20)}" />
         </div>
         ${_isTauri() ? `
         <div class="st-row">
           <div class="st-row-info">
-            <div class="st-row-label">Thư mục repo Local (tùy chọn)</div>
-            <div class="st-row-desc">Chứa <code>app.py</code> &amp; <code>venv/</code> để tự khởi chạy backend cục bộ.</div>
+            <div class="st-row-label">Thư mục mã nguồn (tùy chọn)</div>
+            <div class="st-row-desc">Dùng khi muốn tự khởi động dịch vụ trên máy.</div>
           </div>
           <input id="dm-repo-dir" class="dm-input" style="width:230px;" type="text" placeholder="/Users/ban/Documents/karaoke-local" value="${_esc(profile.repo_dir || "")}" />
         </div>` : ""}
         <div class="st-row" style="justify-content:flex-end;">
-          <button type="button" class="st-pill-btn primary" id="dm-save-advanced">💾 Lưu cài đặt</button>
+          <button type="button" class="st-pill-btn primary" id="dm-save-advanced">Lưu cài đặt</button>
         </div>
       </div>
     `;
@@ -370,7 +370,7 @@
           _cacheStats = await _tauriInvoke("get_media_cache_stats", {});
           _renderCacheMount();
           if (typeof showToast === "function") {
-            showToast(`🧹 Đã dọn ${(Number(freed || 0) / (1024 * 1024)).toFixed(1)} MB cache MP3.`);
+            showToast(`Đã giải phóng ${(Number(freed || 0) / (1024 * 1024)).toFixed(1)} MB.`);
           }
         } catch (_) {}
       };
@@ -420,7 +420,7 @@
             });
           } catch (_) {}
         }
-        if (typeof showToast === "function") showToast("✅ Đã lưu cài đặt tách beat & cache!");
+        if (typeof showToast === "function") showToast("Đã lưu cài đặt.");
       };
     }
   }

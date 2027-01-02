@@ -10,12 +10,55 @@ const HostScoreboard = (() => {
   let _summaryOpen = false;
   let _lastRankOrder = "";
   let _countUpRaf = 0;
+  let _autoSkipTimer = 0;
+  let _autoSkipInterval = 0;
+  let _autoSkipRemaining = 0;
+
+  function _clearAutoSkip() {
+    if (_autoSkipTimer) {
+      clearTimeout(_autoSkipTimer);
+      _autoSkipTimer = 0;
+    }
+    if (_autoSkipInterval) {
+      clearInterval(_autoSkipInterval);
+      _autoSkipInterval = 0;
+    }
+    _autoSkipRemaining = 0;
+  }
+
+  function _updateAutoSkipBtnLabel() {
+    const btn = document.getElementById("ssum-next-btn");
+    if (!btn) return;
+    btn.textContent = _autoSkipRemaining > 0
+      ? `Bài tiếp theo (${_autoSkipRemaining}s)`
+      : "Bài tiếp theo";
+  }
+
+  function _startAutoSkipCountdown(seconds = 5) {
+    _clearAutoSkip();
+    if (!_summaryOpen) return;
+    _autoSkipRemaining = seconds;
+    _updateAutoSkipBtnLabel();
+    _autoSkipInterval = setInterval(() => {
+      if (!_summaryOpen) {
+        _clearAutoSkip();
+        return;
+      }
+      _autoSkipRemaining -= 1;
+      if (_autoSkipRemaining <= 0) {
+        _clearAutoSkip();
+        continueNext();
+        return;
+      }
+      _updateAutoSkipBtnLabel();
+    }, 1000);
+  }
 
   function _rankInfo(score) {
-    if (score >= 90) return { grade: "S", cls: "rank-s", msg: "🔥 Hát đỉnh quá! Cả phòng vỗ tay nào!" };
-    if (score >= 80) return { grade: "A", cls: "rank-a", msg: "✨ Quá hay! Chuẩn ca sĩ luôn rồi!" };
-    if (score >= 68) return { grade: "B", cls: "rank-b", msg: "👏 Rất tốt! Thêm chút tự tin nữa là S nhé!" };
-    return { grade: "C", cls: "rank-c", msg: "🎤 Cháy hết mình là thắng rồi! Thử lại nhé!" };
+    if (score >= 90) return { grade: "S", cls: "rank-s", msg: "Xuất sắc!" };
+    if (score >= 80) return { grade: "A", cls: "rank-a", msg: "Rất hay!" };
+    if (score >= 68) return { grade: "B", cls: "rank-b", msg: "Khá tốt, cố thêm chút nữa nhé." };
+    return { grade: "C", cls: "rank-c", msg: "Cố gắng hơn ở bài sau nhé." };
   }
 
   function _getSortedEntries() {
@@ -115,7 +158,7 @@ const HostScoreboard = (() => {
       const top = entries.slice(0, 5);
       hud.className = `host-score-hud visible group${rankChanged ? " rank-pop" : ""}`;
       hud.innerHTML = `
-        <div class="sh-group-head">🎙 ĐANG HÁT • ${entries.length} NGƯỜI</div>
+        <div class="sh-group-head">ĐANG HÁT • ${entries.length} NGƯỜI</div>
         <div class="sh-group-list">
           ${top.map((e) => {
             const gradeLabel = e.last_grade && e.last_grade !== "MISS" ? e.last_grade : "SINGING";
@@ -187,7 +230,7 @@ const HostScoreboard = (() => {
     card.innerHTML = `
       <div class="ssum-buildup">
         <div class="ssum-spinner-ring"></div>
-        <div class="ssum-buildup-txt">🥁 Đang tổng kết điểm...</div>
+        <div class="ssum-buildup-txt">Đang tổng kết điểm...</div>
         <div class="ssum-sweep-track"><div class="ssum-sweep-bar"></div></div>
       </div>
     `;
@@ -207,7 +250,7 @@ const HostScoreboard = (() => {
       const startNum = animate ? Math.max(0, Math.min(50, e.score - 32)) : e.score;
       card.className = "ssum-card solo";
       card.innerHTML = `
-        <div class="ssum-badge ssum-reveal-item" style="animation-delay:0.04s">🎤 KẾT QUẢ HÁT — ${esc(e.name.toUpperCase())}</div>
+        <div class="ssum-badge ssum-reveal-item" style="animation-delay:0.04s">KẾT QUẢ — ${esc(e.name.toUpperCase())}</div>
         <div class="ssum-hero">
           <div class="ssum-score-wrap">
             <span id="ssum-solo-num" class="ssum-score-num">${startNum}</span>
@@ -226,15 +269,21 @@ const HostScoreboard = (() => {
         </div>
         <div class="ssum-tagline ssum-reveal-item" style="animation-delay:0.62s">${esc(rk.msg)}</div>
         <div class="ssum-actions ssum-reveal-item" style="animation-delay:0.74s">
-          <button type="button" class="primary" onclick="HostScoreboard.continueNext()">▶ Bài tiếp theo</button>
-          <button type="button" onclick="HostScoreboard.replaySong()">⟲ Hát lại</button>
+          <button type="button" id="ssum-next-btn" class="primary" onclick="HostScoreboard.continueNext()">Bài tiếp theo</button>
+          <button type="button" onclick="HostScoreboard.replaySong()">Hát lại</button>
         </div>
       `;
+      if (_autoSkipInterval) {
+        _updateAutoSkipBtnLabel();
+      } else if (!animate) {
+        _startAutoSkipCountdown(5);
+      }
       if (animate) {
         _animateCountUp(document.getElementById("ssum-solo-num"), e.score, startNum, 1020, () => {
           document.getElementById("ssum-rank-badge")?.classList.remove("is-waiting");
           document.getElementById("ssum-rank-badge")?.classList.add("slam-in");
           document.getElementById("ssum-rank-burst")?.classList.add("burst-go");
+          if (!_autoSkipInterval) _startAutoSkipCountdown(5);
           if (e.score >= 90 && window.PartyMode) {
             for (let i = 0; i < 6; i++) {
               setTimeout(() => window.PartyMode.spawnReaction({ emoji: i % 2 === 0 ? "🎉" : "🏆" }), i * 160);
@@ -268,7 +317,7 @@ const HostScoreboard = (() => {
 
       card.className = "ssum-card group";
       card.innerHTML = `
-        <div class="ssum-badge ssum-reveal-item" style="animation-delay:0.05s">🏆 BẢNG XẾP HẠNG PHÒNG HÁT</div>
+        <div class="ssum-badge ssum-reveal-item" style="animation-delay:0.05s">BẢNG XẾP HẠNG PHÒNG HÁT</div>
         <div class="ssum-song ssum-reveal-item" style="animation-delay:0.12s">${esc(songLine)} • ${entries.length} người tham gia</div>
         <div class="pod-grid">
           ${podSlot(p2, 2, "#2")}
@@ -287,15 +336,25 @@ const HostScoreboard = (() => {
           </div>
         ` : ""}
         <div class="ssum-highlight ssum-reveal-item" style="animation-delay:1.4s">
-          🔥 Combo cao nhất: <strong>${esc(bestCombo.name)} (x${bestCombo.max_combo})</strong>
+          Chuỗi đúng cao nhất: <strong>${esc(bestCombo.name)} (x${bestCombo.max_combo})</strong>
           &nbsp;•&nbsp;
-          ✨ Cả nhóm đồng điệu: <strong>${avg}%</strong>
+          Điểm trung bình: <strong>${avg}%</strong>
         </div>
         <div class="ssum-actions ssum-reveal-item" style="animation-delay:1.55s">
-          <button type="button" class="primary" onclick="HostScoreboard.continueNext()">▶ Bài tiếp theo</button>
-          <button type="button" onclick="HostScoreboard.replaySong()">⟲ Hát lại</button>
+          <button type="button" id="ssum-next-btn" class="primary" onclick="HostScoreboard.continueNext()">Bài tiếp theo</button>
+          <button type="button" onclick="HostScoreboard.replaySong()">Hát lại</button>
         </div>
       `;
+      if (_autoSkipInterval) {
+        _updateAutoSkipBtnLabel();
+      } else if (!animate) {
+        _startAutoSkipCountdown(5);
+      } else {
+        if (_autoSkipTimer) clearTimeout(_autoSkipTimer);
+        _autoSkipTimer = setTimeout(() => {
+          if (_summaryOpen && !_autoSkipInterval) _startAutoSkipCountdown(5);
+        }, 1900);
+      }
       if (animate) {
         if (p3) _animateMiniCount(document.getElementById("pod-score-3"), p3.score, 220, 680);
         if (p2) _animateMiniCount(document.getElementById("pod-score-2"), p2.score, 560, 720);
@@ -336,6 +395,7 @@ const HostScoreboard = (() => {
 
   function hideSummary() {
     _summaryOpen = false;
+    _clearAutoSkip();
     clearTimeout(_buildupTimer);
     clearTimeout(_rankTimer);
     if (_countUpRaf) {
@@ -499,12 +559,12 @@ const RemoteMicScorer = (() => {
     _pitchMap = new Map();
     _pitchReady = false;
     _pitchError = "";
-    _setStatus("⏳ Đang tải cao độ bài hát...");
+    _setStatus("Đang tải dữ liệu cao độ...");
     try {
       const res = await fetch(`/api/songs/${encodeURIComponent(vid)}/pitch`);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Bài chưa có dữ liệu cao độ.");
+        throw new Error(err.detail || "Bài này chưa có dữ liệu cao độ.");
       }
       const data = await res.json();
       for (const pt of data.points || []) {
@@ -513,13 +573,13 @@ const RemoteMicScorer = (() => {
         }
       }
       _pitchReady = _pitchMap.size > 0;
-      if (!_pitchReady) _pitchError = "Bài chưa có giọng hát mẫu.";
-      else if (data.source === "original_approx") _setStatus("🎙 Đang chấm (gần đúng từ bản gốc)");
-      else _setStatus("🎙 Đang nghe giọng của bạn...");
+      if (!_pitchReady) _pitchError = "Bài này chưa có giọng hát mẫu.";
+      else if (data.source === "original_approx") _setStatus("Đang chấm điểm (tham khảo từ bản gốc)");
+      else _setStatus("Đang nghe giọng hát...");
       return _pitchReady;
     } catch (e) {
-      _pitchError = e.message || "Không tải được cao độ.";
-      _setStatus(`⚠️ ${_pitchError}`);
+      _pitchError = e.message || "Không tải được dữ liệu cao độ.";
+      _setStatus(_pitchError);
       return false;
     }
   }
@@ -688,9 +748,9 @@ const RemoteMicScorer = (() => {
     }
     if (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
       if (typeof showToast === "function") {
-        showToast("⚠️ Mic điện thoại cần HTTPS (dùng bản Cloud hoặc tunnel HTTPS).");
+        showToast("Mic điện thoại cần mở bằng HTTPS.");
       }
-      _setStatus("⚠️ Trình duyệt chặn mic trên HTTP LAN. Hãy mở qua HTTPS!");
+      _setStatus("Trình duyệt chặn mic trên địa chỉ không bảo mật. Vui lòng mở bằng HTTPS.");
       document.getElementById("guest-mic-panel")?.classList.add("open");
       return;
     }
@@ -721,7 +781,7 @@ const RemoteMicScorer = (() => {
       const btn = document.getElementById("btn-guest-mic-toggle");
       if (btn) {
         btn.classList.add("active");
-        btn.textContent = "⏹ Tắt Mic";
+        btn.textContent = "Tắt mic";
       }
       const vid = (typeof activeGuestRoom !== "undefined" && activeGuestRoom?.track?.video_id) || "";
       if (vid) await _ensurePitchTrack(vid);
@@ -729,7 +789,7 @@ const RemoteMicScorer = (() => {
       _loopId = requestAnimationFrame(_tick);
     } catch (err) {
       if (typeof showToast === "function") {
-        showToast(`⚠️ Không mở được mic: ${err.message || err}`);
+        showToast(`Không mở được mic: ${err.message || err}`);
       }
     }
   }
@@ -752,7 +812,7 @@ const RemoteMicScorer = (() => {
     const btn = document.getElementById("btn-guest-mic-toggle");
     if (btn) {
       btn.classList.remove("active");
-      btn.textContent = "🎙 Chấm điểm";
+      btn.textContent = "Chấm điểm";
     }
   }
 

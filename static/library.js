@@ -54,14 +54,14 @@ async function toggleFavoriteSong(vid) {
     invalidateLibraryCache();
     renderLibraryList();
     window.syncNowPlayingFavBtn?.();
-    showToast(data.favorite ? "❤️ Đã thêm vào Yêu thích" : "🤍 Đã bỏ Yêu thích");
+    showToast(data.favorite ? "Đã thêm vào yêu thích." : "Đã bỏ yêu thích.");
   } catch (_) {}
 }
 
 async function playAllFavorites() {
   const favs = libraryCache.filter(s => s.favorite);
   if (!favs.length) {
-    showToast("⚠️ Chưa có bài nào được đánh dấu ❤️ Yêu thích.");
+    showToast("Chưa có bài yêu thích nào.");
     return;
   }
   closePanel();
@@ -79,7 +79,7 @@ async function playAllFavorites() {
       }
     } catch (_) {}
   }
-  showToast(`❤️ Đã nạp ${favs.length} bài tủ vào hàng chờ!`);
+  showToast(`Đã thêm ${favs.length} bài yêu thích vào hàng chờ.`);
 }
 
 async function openLibrary(toggleIfOpen = false) {
@@ -92,7 +92,7 @@ async function openLibrary(toggleIfOpen = false) {
   currentPanelMode = "library";
   document.getElementById("panel-filter").style.display = "block";
   document.getElementById("library-filter-input").value = "";
-  showPanel("📚 Quản lý thư viện", "library", switchingTab);
+  showPanel("Thư viện", "library", switchingTab);
   const list = document.getElementById("panel-list");
   const hadCache = Array.isArray(libraryCache) && libraryCache.length > 0;
   if (!hadCache) {
@@ -104,7 +104,7 @@ async function openLibrary(toggleIfOpen = false) {
         const firstSongs = pageData.songs || [];
         if (!firstSongs.length) return;
         const total = Number(pageData.total) || firstSongs.length;
-        document.getElementById("panel-title").textContent = `📚 Thư viện (${total} bài)`;
+        document.getElementById("panel-title").textContent = `Thư viện (${total} bài)`;
         list.innerHTML = "";
         const frag = document.createDocumentFragment();
         firstSongs.forEach((s, i) => frag.appendChild(_renderLibraryRow(s, i, true)));
@@ -123,7 +123,7 @@ async function openLibrary(toggleIfOpen = false) {
       playlistsCache = plData.playlists || [];
       playHistoryCache = plData.history || [];
     }
-    document.getElementById("panel-title").textContent = `📚 Thư viện (${libraryCache.length} bài)`;
+    document.getElementById("panel-title").textContent = `Thư viện (${libraryCache.length} bài)`;
     updateHomeLibraryBadge(libraryCache.length);
     renderLibraryCategoryBar();
     renderPlaylistTabs();
@@ -176,12 +176,12 @@ const _libSearchCache = new WeakMap();
 let _libraryFilterTimer = null;
 let _libraryRenderState = { token: 0, items: [], nextIndex: 0, animate: false, list: null };
 const _LIB_CAT_META = [
-  { id: "all", label: "🌐 Tất cả" },
-  { id: "vi", label: "🇻🇳 Việt" },
-  { id: "en", label: "🌍 Âu Mỹ" },
-  { id: "kr", label: "🇰🇷 Hàn" },
-  { id: "jp", label: "🇯🇵 Nhật" },
-  { id: "cn", label: "🇨🇳 Trung" },
+  { id: "all", label: "Tất cả" },
+  { id: "vi", label: "Việt" },
+  { id: "en", label: "Âu Mỹ" },
+  { id: "kr", label: "Hàn" },
+  { id: "jp", label: "Nhật" },
+  { id: "cn", label: "Trung" },
 ];
 
 function renderLibraryCategoryBar() {
@@ -261,24 +261,24 @@ function _renderLibraryRow(s, idx, animate) {
   if (animate && idx < 12) div.style.animationDelay = `${idx * 20}ms`;
   const vid = escapeHtml(s.video_id);
   const modeTag = s.karaoke_mode === "official_inst"
-    ? `<span class="mode-tag official">💿 Official Inst</span>`
+    ? `<span class="mode-tag official">Nhạc nền gốc</span>`
     : s.karaoke_mode === "instrumental"
-      ? `<span class="mode-tag inst">🎹 Thuần Inst</span>`
+      ? `<span class="mode-tag inst">Không bè</span>`
       : s.karaoke_mode === "backing"
-        ? `<span class="mode-tag back">🎤 Có bè</span>`
-        : `<span class="mode-tag legacy">🏷️ Chưa gắn</span>`;
+        ? `<span class="mode-tag back">Có bè</span>`
+        : `<span class="mode-tag legacy">Chưa phân loại</span>`;
   const unrevTag = (!cloudModeActive && !s.approved)
-    ? `<span class="mode-tag unreviewed">🆕 Chưa duyệt</span>`
+    ? `<span class="mode-tag unreviewed">Chưa duyệt</span>`
     : "";
-  const vocalTag = s.has_vocals ? " • Stems" : "";
-  const pitchTag = s.pitch ? ` • Tone ${s.pitch > 0 ? "+" + s.pitch : s.pitch}` : "";
-  const missingTag = s.missing && s.missing.length ? ` • ⚠️ Thiếu: ${escapeHtml(s.missing.join(", "))}` : "";
+  const vocalTag = s.has_vocals ? " • Có giọng mẫu" : "";
+  const pitchTag = s.pitch ? ` • Tông ${s.pitch > 0 ? "+" + s.pitch : s.pitch}` : "";
+  const missingTag = s.missing && s.missing.length ? ` • Thiếu: ${escapeHtml(s.missing.join(", "))}` : "";
   const pcAdminBtns = cloudModeActive
     ? ""
     : `
-      <button class="icon-btn" title="Tách beat lại" data-act="resep">🔄</button>
-      <button class="icon-btn" title="Sửa tên/ca sĩ" data-act="edit">✏️</button>
-      <button class="icon-btn danger" title="Xóa bài khỏi máy" data-act="del">🗑️</button>
+      <button class="icon-btn" title="Tách lại nhạc nền" data-act="resep">Tách lại</button>
+      <button class="icon-btn" title="Sửa thông tin" data-act="edit">Sửa</button>
+      <button class="icon-btn danger" title="Xóa bài" data-act="del">Xóa</button>
     `;
   const thumbVer = Math.floor(Number(s.updated_at) || 0);
   const thumbSrc = `/api/thumb/${vid}${thumbVer > 0 ? `?v=${thumbVer}` : ""}`;
@@ -357,7 +357,7 @@ function _mountLibraryExploreStrip(list, renderToken) {
   sec.className = "lib-explore-strip";
   sec.innerHTML = `
     <div class="lib-explore-head">
-      <span>✨ Gợi ý hôm nay</span>
+      <span>Gợi ý hôm nay</span>
       <button type="button" class="lib-explore-refresh" title="Làm mới gợi ý">↻</button>
     </div>
     <div class="lib-explore-rail"><div class="lib-explore-loading">Đang tải gợi ý...</div></div>
@@ -380,7 +380,7 @@ function _mountLibraryExploreStrip(list, renderToken) {
       card.innerHTML = `
         <div class="lec-thumb">
           <img src="${escapeHtml(item.thumbnail || "")}" alt="" loading="lazy" />
-          ${cachedVid ? `<span class="lec-badge">✅ Sẵn</span>` : ""}
+          ${cachedVid ? `<span class="lec-badge">Có sẵn</span>` : ""}
         </div>
         <div class="lec-title">${escapeHtml(item.title || "")}</div>
         <div class="lec-artist">${escapeHtml(item.artist || "YouTube Music")}</div>
@@ -465,12 +465,12 @@ function renderLibraryList(animate = false) {
   }
   if (!filtered.length) {
     const emptyMsg = activeLibraryView === "unreviewed"
-      ? "✅ Tuyệt vời! Tất cả bài hát trong thư viện đều đã được duyệt."
+      ? "Tất cả bài hát trong thư viện đã được duyệt."
       : activeLibraryView === "recent"
         ? "Chưa có lịch sử hát gần đây."
         : activeLibraryView.startsWith("pl:")
-          ? "Playlist này chưa có bài nào — bấm nút 📂 trên bài hát để thêm nhé!"
-          : "Không có bài hát nào khớp.";
+          ? "Danh sách này chưa có bài nào."
+          : "Không tìm thấy bài hát phù hợp.";
     const emptyEl = document.createElement("div");
     emptyEl.style.cssText = "padding:12px;color:var(--muted)";
     emptyEl.textContent = emptyMsg;

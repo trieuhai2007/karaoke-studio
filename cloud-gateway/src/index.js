@@ -911,7 +911,7 @@ export default {
       const upstream = await adapter.getMediaResponse(vid, "pitch.json");
       if (!upstream.ok) {
         return jsonResponse(
-          { detail: "Bài này chưa có dữ liệu cao độ (pitch.json) trên kho Cloud." },
+          { detail: "Bài này chưa có dữ liệu cao độ." },
           404,
           cors
         );
@@ -1308,6 +1308,66 @@ export default {
         status: upstream.status,
         headers: hdrs,
       });
+    }
+
+    // 6) POST /api/process — Resolve existing library songs instead of returning 404
+    if (path === "/api/process" && request.method === "POST") {
+      let body = {};
+      try {
+        body = await request.json();
+      } catch (_) {}
+      let vid = safeId(String(body.video_id || "").trim());
+      if (!vid) {
+        const rawUrl = String(body.url || "").trim();
+        const m = rawUrl.match(/(?:v=|youtu\.be\/|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{6,20})/);
+        if (m) vid = safeId(m[1]);
+        else if (/^[A-Za-z0-9_-]{11}$/.test(rawUrl)) vid = safeId(rawUrl);
+      }
+      if (vid) {
+        const metaTtl = Math.max(30, Number(env.META_CACHE_TTL_SEC || 300));
+        const metaCacheKey = new Request(`${url.origin}/__cache/meta/${vid}`, { method: "GET" });
+        let meta = null;
+        if (edgeCache) {
+          const hit = await edgeCache.match(metaCacheKey);
+          if (hit) meta = await hit.json();
+        }
+        if (!meta) {
+          const adapter = createAdapter(env);
+          meta = await adapter.getSongMeta(vid);
+          if (meta && edgeCache) {
+            const toStore = jsonResponse(meta, 200, {
+              "Cache-Control": `public, max-age=${metaTtl}, s-maxage=${metaTtl}`,
+            });
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(edgeCache.put(metaCacheKey, toStore));
+            else await edgeCache.put(metaCacheKey, toStore);
+          }
+        }
+        if (meta) {
+          const ttlSec = Math.max(300, Math.min(Number(env.SIGNED_URL_TTL_SEC || 480), 600));
+          const exp = Math.floor(Date.now() / 1000) + ttlSec;
+          const out = { ...meta };
+          out.video_id = out.video_id || vid;
+          out.instrumental_url = await buildSignedMediaUrl(url.origin, vid, "instrumental.mp3", env, exp);
+          if (out.vocals_url) out.vocals_url = await buildSignedMediaUrl(url.origin, vid, "vocals.mp3", env, exp);
+          if (out.original_url) out.original_url = await buildSignedMediaUrl(url.origin, vid, "original.mp3", env, exp);
+          if (hasMusicHfConfigured(env)) {
+            out.music_url = await buildSignedMediaUrl(url.origin, vid, "original.m4a", env, exp);
+            out.music_mp3_url = await buildSignedMediaUrl(url.origin, vid, "original.mp3", env, exp);
+          }
+          const ver = Math.floor(Number(out.updated_at || 0));
+          out.thumbnail = `${url.origin}/api/thumb/${encodeURIComponent(vid)}${ver > 0 ? `?v=${ver}` : ""}`;
+          out.signed_expires_at = exp;
+          return jsonResponse({ status: "done", data: out }, 200, {
+            "Cache-Control": "private, max-age=60",
+            ...cors,
+          });
+        }
+      }
+      return jsonResponse(
+        { detail: "Bài này chưa có trong thư viện. Bạn có thể gửi yêu cầu thêm bài." },
+        404,
+        cors
+      );
     }
 
     return jsonResponse({ error: "Not found" }, 404, cors);

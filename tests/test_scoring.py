@@ -66,3 +66,45 @@ def test_get_or_create_pitch_track_falls_back_to_original(tmp_path, monkeypatch)
     assert called == {"name": "original.mp3", "is_approx": True}
     assert res["source"] == "original_approx"
     assert (song_dir / "pitch.json").exists()
+
+
+def test_api_pitch_track_local_and_gateway_fallback(monkeypatch):
+    import json
+    from fastapi.testclient import TestClient
+    import app as app_mod
+
+    client = TestClient(app_mod.app)
+
+    # 1) Local pitch.json hit
+    vid_local = "locPitch123"
+    sdir = app_mod.CACHE_DIR / vid_local
+    sdir.mkdir(parents=True, exist_ok=True)
+    local_payload = {"step_ms": 100, "source": "vocals", "points": [[5, 330.0]]}
+    (sdir / "pitch.json").write_text(json.dumps(local_payload), encoding="utf-8")
+
+    r1 = client.get(f"/api/songs/{vid_local}/pitch")
+    assert r1.status_code == 200
+    assert r1.json() == local_payload
+
+    # 2) Missing locally (no song_dir) -> SHARED_GATEWAY_URL fallback
+    vid_remote = "remPitch456"
+    remote_payload = {"step_ms": 100, "source": "vocals", "points": [[12, 440.0]]}
+
+    class FakeResp:
+        ok = True
+        def json(self):
+            return remote_payload
+
+    seen = {}
+
+    def fake_get(url, timeout=8.0):
+        seen["url"] = url
+        return FakeResp()
+
+    monkeypatch.setattr(app_mod, "SHARED_GATEWAY_URL", "https://gw.example.test")
+    monkeypatch.setattr(app_mod.requests, "get", fake_get)
+
+    r2 = client.get(f"/api/songs/{vid_remote}/pitch")
+    assert r2.status_code == 200
+    assert r2.json() == remote_payload
+    assert seen["url"] == f"https://gw.example.test/api/songs/{vid_remote}/pitch"

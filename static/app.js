@@ -1308,7 +1308,7 @@ function initAMLL() {
   amllContainer.appendChild(el);
 
   if (lyricPlayer.setEnableSpring) lyricPlayer.setEnableSpring(true);
-  if (lyricPlayer.setEnableBlur) lyricPlayer.setEnableBlur(true);
+  if (lyricPlayer.setEnableBlur) lyricPlayer.setEnableBlur(false);
   if (lyricPlayer.setEnableScale) lyricPlayer.setEnableScale(true);
   setLyricFontSize(_currentFontSizeKey);
 
@@ -1324,7 +1324,7 @@ function initAMLL() {
     } catch (_) {}
   });
 
-  // Lightweight 64x40 2D MeshBackdrop (BitChord-PC style): 4x4 cover color extraction, <=30fps, 0% CPU when paused!
+  // Lightweight 64x40 2D MeshBackdrop driven by the single main rAF loop (<=24fps, 0% CPU when paused)
   function _createLightweightMeshBackdrop() {
     const canvas = document.createElement("canvas");
     canvas.width = 64;
@@ -1337,56 +1337,53 @@ function initAMLL() {
       [24, 62, 92],
       [92, 22, 74],
     ];
-    let rafId = null;
     let lastDraw = 0;
     let phase = 0;
     let running = false;
 
     const drawFrame = (now) => {
-      rafId = null;
       if (!ctx) return;
       if (liteMode || document.hidden || (_hasActiveAudio() && _clockPaused() && currentSong)) {
         running = false;
         return;
       }
-      if (now - lastDraw >= 33) {
-        const dt = Math.min(0.1, (now - (lastDraw || now)) / 1000);
-        lastDraw = now;
-        phase += dt * 0.42;
-        const w = canvas.width;
-        const h = canvas.height;
-        ctx.fillStyle = `rgb(${Math.round(colors[0][0] * 0.25)},${Math.round(colors[0][1] * 0.25)},${Math.round(colors[0][2] * 0.28)})`;
+      if (now - lastDraw < 42) return;
+      const dt = Math.min(0.1, (now - (lastDraw || now)) / 1000);
+      lastDraw = now;
+      phase += dt * 0.42;
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.fillStyle = `rgb(${Math.round(colors[0][0] * 0.25)},${Math.round(colors[0][1] * 0.25)},${Math.round(colors[0][2] * 0.28)})`;
+      ctx.fillRect(0, 0, w, h);
+      const blobs = [
+        { cx: 0.28 + Math.sin(phase * 0.9) * 0.18, cy: 0.30 + Math.cos(phase * 0.7) * 0.16, r: 0.68, c: colors[0] },
+        { cx: 0.74 + Math.cos(phase * 0.8) * 0.17, cy: 0.34 + Math.sin(phase * 1.1) * 0.18, r: 0.66, c: colors[1] },
+        { cx: 0.34 + Math.cos(phase * 1.05) * 0.19, cy: 0.72 + Math.sin(phase * 0.75) * 0.16, r: 0.65, c: colors[2] },
+        { cx: 0.72 + Math.sin(phase * 0.65) * 0.16, cy: 0.70 + Math.cos(phase * 0.95) * 0.17, r: 0.62, c: colors[3] },
+      ];
+      ctx.globalCompositeOperation = "lighter";
+      for (const b of blobs) {
+        const g = ctx.createRadialGradient(b.cx * w, b.cy * h, 0, b.cx * w, b.cy * h, b.r * w);
+        g.addColorStop(0, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0.62)`);
+        g.addColorStop(1, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0)`);
+        ctx.fillStyle = g;
         ctx.fillRect(0, 0, w, h);
-        const blobs = [
-          { cx: 0.28 + Math.sin(phase * 0.9) * 0.18, cy: 0.30 + Math.cos(phase * 0.7) * 0.16, r: 0.68, c: colors[0] },
-          { cx: 0.74 + Math.cos(phase * 0.8) * 0.17, cy: 0.34 + Math.sin(phase * 1.1) * 0.18, r: 0.66, c: colors[1] },
-          { cx: 0.34 + Math.cos(phase * 1.05) * 0.19, cy: 0.72 + Math.sin(phase * 0.75) * 0.16, r: 0.65, c: colors[2] },
-          { cx: 0.72 + Math.sin(phase * 0.65) * 0.16, cy: 0.70 + Math.cos(phase * 0.95) * 0.17, r: 0.62, c: colors[3] },
-        ];
-        ctx.globalCompositeOperation = "lighter";
-        for (const b of blobs) {
-          const g = ctx.createRadialGradient(b.cx * w, b.cy * h, 0, b.cx * w, b.cy * h, b.r * w);
-          g.addColorStop(0, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0.62)`);
-          g.addColorStop(1, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0)`);
-          ctx.fillStyle = g;
-          ctx.fillRect(0, 0, w, h);
-        }
-        ctx.globalCompositeOperation = "source-over";
       }
-      if (running) rafId = requestAnimationFrame(drawFrame);
+      ctx.globalCompositeOperation = "source-over";
     };
 
+    const tick = (now) => {
+      if (running) drawFrame(now);
+    };
     const resume = () => {
       if (liteMode || document.hidden) return;
       if (!running) {
         running = true;
         lastDraw = performance.now();
-        if (!rafId) rafId = requestAnimationFrame(drawFrame);
       }
     };
     const pause = () => {
       running = false;
-      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     };
     const setAlbum = (url) => {
       if (!url) return;
@@ -1419,7 +1416,7 @@ function initAMLL() {
     };
     // Initial static paint so background is never blank
     drawFrame(performance.now());
-    return { getElement: () => canvas, setAlbum, resume, pause, setFPS: () => {}, setRenderScale: () => {}, setFlowSpeed: () => {} };
+    return { getElement: () => canvas, setAlbum, resume, pause, tick, setFPS: () => {}, setRenderScale: () => {}, setFlowSpeed: () => {} };
   }
 
   try {
@@ -1489,11 +1486,13 @@ function initAMLL() {
         if (Math.abs(rawSec - _lastAudioRaw) > 0.0005) {
           _lastAudioRaw = rawSec;
           _lastAudioMoveMs = now;
-          _smoothMs = Math.abs(_smoothMs - targetMs) > 40 ? targetMs : _smoothMs + (targetMs - _smoothMs) * 0.45;
-        } else if (now - _lastAudioMoveMs < 65) {
-          // Chỉ nội suy tối đa 65ms khi audio thực sự đang tiến; nếu audio bị khựng/đệm thì dừng chữ lại theo nhạc!
+          _smoothMs = Math.abs(_smoothMs - targetMs) > 90
+            ? targetMs
+            : _smoothMs + (targetMs - _smoothMs) * 0.14;
+        } else if (now - _lastAudioMoveMs < 120) {
+          // Nội suy mượt ở 120Hz khi audio đang phát bình thường; dừng chữ nếu audio bị khựng
           _smoothMs += delta * rate;
-          if (_smoothMs > targetMs + 45) _smoothMs = targetMs;
+          if (_smoothMs > targetMs + 60) _smoothMs = targetMs;
         } else {
           _smoothMs = targetMs;
         }
@@ -1514,6 +1513,9 @@ function initAMLL() {
       }
       lyricPlayer.update(delta);
       _applyTv5LineFocusClasses();
+    }
+    if (bgRender && bgRender.tick && !liteMode && isPlayingNow) {
+      bgRender.tick(now);
     }
     if (isPlayingNow && now - _lastCountdownCheckMs >= 100) {
       _lastCountdownCheckMs = now;
@@ -2482,6 +2484,10 @@ function loadSong(data, fromAutoplay = false) {
   applyLyricsToPlayer(data);
   resetRapAssistForSong(data);
   closeReviewConfirmBar();
+  if (reviewModeActive) {
+    _applyReviewVocalIfNeeded(data);
+    _preloadNextUnreviewedSongs(data.video_id || "");
+  }
   updateReviewQuickButton();
   updateUpNextBanner();
 }
@@ -2793,18 +2799,27 @@ function _pickEngineSlot() {
   return "";
 }
 
+function _extractYoutubeVideoId(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const m = s.match(/(?:v=|youtu\.be\/|\/shorts\/|\/embed\/)([A-Za-z0-9_-]{6,20})/);
+  if (m) return m[1];
+  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  return "";
+}
+
 async function _processSingleQueueItem(nextItem, assignedEngine) {
   activeJobs.add(nextItem);
   nextItem.status = "processing";
   nextItem._assignedEngine = assignedEngine;
   nextItem._engine = assignedEngine;
   nextItem.message = assignedEngine === "client"
-    ? "🖥️ Đang chuẩn bị tách beat bằng AI trên trình duyệt..."
+    ? "Đang chuẩn bị tách nhạc nền trên trình duyệt..."
     : assignedEngine === "local"
-      ? "⚡ Đang gửi sang Local Mac GPU..."
+      ? "Đang gửi xử lý trên máy..."
       : assignedEngine === "mvsep"
-        ? "☁️ Đang gửi song song sang MVSep..."
-        : "Đang gửi yêu cầu lên server...";
+        ? "Đang gửi xử lý trực tuyến..."
+        : "Đang gửi yêu cầu...";
   const abortCtrl = new AbortController();
   nextItem._abortCtrl = abortCtrl;
   updateQueueBadge();
@@ -2812,6 +2827,22 @@ async function _processSingleQueueItem(nextItem, assignedEngine) {
   prefetchNextQueuedSong();
 
   try {
+    // Kiểm tra trước xem bài đã có sẵn trong thư viện chưa (tránh lỗi 404 khi gọi /api/process trên web)
+    const checkVid = nextItem.video_id || _extractYoutubeVideoId(nextItem.url);
+    if (checkVid) {
+      try {
+        const stRes = await fetch(`/api/status/${encodeURIComponent(checkVid)}`, { signal: abortCtrl.signal });
+        if (stRes.ok) {
+          const st = await stRes.json();
+          if (st.status === "done" && st.data) {
+            finishQueueItem(nextItem, st.data);
+            return;
+          }
+        }
+      } catch (_) {}
+      if (nextItem._cancelled) return;
+    }
+
     // Nhánh tách beat trực tiếp trên trình duyệt (WebGPU / WASM ONNX)
     let serverEngine = assignedEngine;
     if (assignedEngine === "client" && window.KaraokeClientSep) {
@@ -2906,10 +2937,10 @@ async function _processSingleQueueItem(nextItem, assignedEngine) {
       nextItem.message = outcome.message;
       updateQueueBadge();
       if (cloudModeActive && outcome.auto_requested_shop) {
-        showToast(`📩 "${nextItem.title}": Đã tự động đẩy sang PC Chủ Shop xử lý giúp bạn!`);
+        showToast(`Đã gửi yêu cầu xử lý bài "${nextItem.title}".`);
       } else {
-        showToast(`❌ Lỗi tách "${nextItem.title}": ${outcome.message}`);
-        if (cloudModeActive) _showCloudSongErrorShopNudge(nextItem);
+        showToast(`Không tách được "${nextItem.title}": ${outcome.message}`);
+        if (cloudModeActive && nextItem.source !== "library") _showCloudSongErrorShopNudge(nextItem);
       }
     }
   } catch (e) {
@@ -2919,7 +2950,7 @@ async function _processSingleQueueItem(nextItem, assignedEngine) {
     nextItem.status = "error";
     nextItem.message = e.message;
     updateQueueBadge();
-    if (cloudModeActive) _showCloudSongErrorShopNudge(nextItem);
+    if (cloudModeActive && nextItem.source !== "library") _showCloudSongErrorShopNudge(nextItem);
   } finally {
     delete nextItem._abortCtrl;
     activeJobs.delete(nextItem);
@@ -3156,7 +3187,7 @@ function closeSearchPanel() {
 function renderSourceBadge(item) {
   if (!item) return "";
   if (item.source === "library" || item.is_cached) {
-    return `<span class="src-badge lib">📚 Có sẵn</span>`;
+    return `<span class="src-badge lib">Có sẵn</span>`;
   }
   if (!item.badge) return "";
   const cls = item.source === "ytmusic" ? "ytm"
@@ -3168,23 +3199,30 @@ function renderSourceBadge(item) {
 async function selectSearchResult(item) {
   closeSearchPanel();
   const channelName = item.artist || item.channel || "YouTube Music";
+  const isLibItem = Boolean(item.is_cached || item.source === "library");
   const targetVid = (item.is_cached && item.cached_video_id) ? item.cached_video_id : item.video_id;
-  if (item.is_cached && targetVid) {
-    try {
-      const st = await (await fetch(`/api/status/${encodeURIComponent(targetVid)}`)).json();
-      if (st.status === "done" && st.data) {
-        enqueueSong({
-          url: `https://www.youtube.com/watch?v=${targetVid}`,
-          video_id: targetVid,
-          title: st.data.title || item.title,
-          artist: st.data.artist || channelName,
-          thumbnail: `/api/thumb/${targetVid}`,
-          source: "library",
-          data: st.data,
-        }, true);
-        return;
-      }
-    } catch (_) {}
+  if (isLibItem && targetVid) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(`/api/status/${encodeURIComponent(targetVid)}`);
+        if (!res.ok) continue;
+        const st = await res.json();
+        if (st.status === "done" && st.data) {
+          enqueueSong({
+            url: `https://www.youtube.com/watch?v=${targetVid}`,
+            video_id: targetVid,
+            title: st.data.title || item.title,
+            artist: st.data.artist || channelName,
+            thumbnail: `/api/thumb/${targetVid}`,
+            source: "library",
+            data: st.data,
+          }, true);
+          return;
+        }
+      } catch (_) {}
+    }
+    showToast("Không tải được bài hát, vui lòng thử lại.");
+    return;
   }
   enqueueSong({
     url: item.url,
@@ -3198,7 +3236,7 @@ async function selectSearchResult(item) {
 
 function buildZunniSecretSearchRow() {
   const isEn = (() => { try { return localStorage.getItem("ks_lang") === "en"; } catch (_) { return false; } })();
-  const sub = isEn ? "this is app's secrectt" : "sít rịc của app đóooo";
+  const sub = isEn ? "Zunni Music Player" : "Trình phát nhạc Zunni";
   const row = document.createElement("div");
   row.className = "song-item clickable stagger-in";
   row.style.cssText = "border:1px solid rgba(250,36,60,0.35);background:linear-gradient(90deg,rgba(250,36,60,0.14),rgba(124,58,237,0.08));";
@@ -3229,7 +3267,10 @@ async function runDirectSearch(queryText) {
   if (!panel) return;
   const isZunniSecret = String(queryText || "").trim().toLowerCase().includes("zunni");
   panel.classList.add("open");
-  panel.innerHTML = `<div style="padding:10px;font-size:13px;color:var(--muted);">🔍 Đang tìm trong thư viện & YouTube Music cho "${escapeHtml(queryText)}"...</div>`;
+  const searchWaitMsg = cloudModeActive
+    ? `Đang tìm trong thư viện cho "${escapeHtml(queryText)}"...`
+    : `Đang tìm cho "${escapeHtml(queryText)}"...`;
+  panel.innerHTML = `<div style="padding:10px;font-size:13px;color:var(--muted);">${searchWaitMsg}</div>`;
   if (isZunniSecret) {
     panel.innerHTML = "";
     panel.appendChild(buildZunniSecretSearchRow());
@@ -3266,7 +3307,7 @@ async function runDirectSearch(queryText) {
       const durText = item.duration || (item.duration_sec ? fmtTime(item.duration_sec) : "");
       const srcBadge = renderSourceBadge(item);
       const shopBtnHtml = (cloudModeActive && !item.is_cached)
-        ? `<button type="button" class="icon-btn" data-act="shop-song" title="Nhờ chủ shop (máy Mac M1) tải, tách beat & làm lời chạy chữ hộ">📩</button>`
+        ? `<button type="button" class="icon-btn" data-act="shop-song" title="Gửi yêu cầu thêm bài này">Yêu cầu</button>`
         : "";
       row.innerHTML = `
         ${item.thumbnail ? `<img src="${escapeHtml(item.thumbnail)}" alt="" onerror="this.style.display='none'" style="width:46px;height:46px;border-radius:8px;object-fit:cover;" />` : ""}
@@ -3882,7 +3923,7 @@ function applyLiteMode(enabled, persist = true) {
     if (!showBg && bgRender.pause) bgRender.pause();
   }
   if (lyricPlayer && lyricPlayer.setEnableBlur) {
-    try { lyricPlayer.setEnableBlur(!liteMode); } catch (_) {}
+    try { lyricPlayer.setEnableBlur(false); } catch (_) {}
   }
   if (liteMode) {
     const _nt = document.getElementById("np-thumb");
@@ -5525,9 +5566,9 @@ function applyCloudModeUI(authInfo) {
   // Đổi nút "Chỉnh / Nhập lời" thành "🙋 Nhắc chủ shop sửa lời" trên bản Web
   const btnEditLyr = document.getElementById("btn-edit-lyrics");
   if (btnEditLyr) {
-    btnEditLyr.textContent = cloudModeActive ? "🙋 Nhắc chủ shop sửa lời" : "📝 Chỉnh / Nhập lời";
+    btnEditLyr.textContent = cloudModeActive ? "Yêu cầu sửa lời" : "Chỉnh / Nhập lời";
     btnEditLyr.title = cloudModeActive
-      ? "Gửi yêu cầu để chủ shop sửa hoặc căn lại lời chạy chữ"
+      ? "Gửi yêu cầu chỉnh sửa hoặc đồng bộ lại lời bài hát"
       : "Chỉnh sửa hoặc nhập lời bài hát (TTML / LRC / YAML)";
   }
 
@@ -5980,11 +6021,11 @@ function _maybeShowShopNudge(song) {
   const cta = banner.querySelector(".shop-nudge-cta");
   if (txt) {
     txt.textContent = alreadyPending
-      ? "⏳ Bài này đã nhắc chủ shop làm lời chạy chữ rồi!"
-      : "💬 Không thấy chạy chữ rồi kìa!";
+      ? "Đã gửi yêu cầu đồng bộ lời cho bài này."
+      : "Bài này chưa có lời chạy theo chữ.";
   }
   if (cta) {
-    cta.textContent = alreadyPending ? "📩 Xem trạng thái" : "🙋 Nhắc chủ shop làm lời";
+    cta.textContent = alreadyPending ? "Xem trạng thái" : "Yêu cầu đồng bộ lời";
     cta.onclick = alreadyPending ? openShopInboxModal : openShopRequestModal;
   }
   setTimeout(() => {
@@ -6004,9 +6045,9 @@ function _showCloudSongErrorShopNudge(queueItem) {
   if (!banner) return;
   const txt = banner.querySelector(".shop-nudge-txt");
   const cta = banner.querySelector(".shop-nudge-cta");
-  if (txt) txt.textContent = `⚠️ Cloud bị YouTube chặn bài "${queueItem.title || queueItem.video_id}"!`;
+  if (txt) txt.textContent = `Chưa tải được bài "${queueItem.title || queueItem.video_id}".`;
   if (cta) {
-    cta.textContent = "💻 Nhờ chủ shop tải & tách hộ";
+    cta.textContent = "Yêu cầu thêm bài";
     cta.onclick = () => {
       dismissShopNudge();
       openShopSongRequestModal({
@@ -6039,27 +6080,27 @@ function _openShopRequestModalWithDraft(draft) {
   const titleEl = document.getElementById("shop-req-title");
   if (titleEl) {
     titleEl.textContent = isSong
-      ? "💻 Nhờ chủ shop tải & tách bài mới"
-      : "🙋 Nhắc chủ shop làm lời chạy chữ";
+      ? "Yêu cầu thêm bài mới"
+      : "Yêu cầu đồng bộ lời";
   }
   const descEl = document.getElementById("shop-req-desc");
   if (descEl) {
     descEl.textContent = isSong
-      ? "Gửi bài này về máy Mac của chủ shop (kèm tin Discord): máy Mac dùng IP nhà tải YouTube + tách bằng GPU M1 + tự căn lời chạy từng chữ rồi đẩy thẳng lên Cloud cho bạn hát!"
-      : "Bài này hiện chỉ có lời từng dòng. Gửi yêu cầu về máy Mac của chủ shop (kèm thông báo Discord) để AI tự căn khớp từng chữ siêu mượt nhé!";
+      ? "Gửi yêu cầu để thêm bài này vào thư viện kèm lời đồng bộ."
+      : "Bài này hiện chỉ có lời theo từng dòng. Gửi yêu cầu để đồng bộ lời theo từng chữ.";
   }
   const chipsEl = document.getElementById("shop-req-chips");
   if (chipsEl) {
     const presets = isSong
       ? [
-          ["🔥 Tách gấp nha chủ shop", "🔥 Chủ shop ơi tách gấp bài này giúp tui nha, Cloud bị YouTube chặn rùi!"],
-          ["🎤 Bài tủ không thể thiếu", "🎤 Bài tủ của tui đó, nhờ chủ shop tách M1 + làm chạy chữ luôn nha!"],
-          ["💖 Cảm ơn chủ shop", "💖 Cảm ơn chủ shop nhiều lắm nha!"],
+          ["Ưu tiên giúp mình", "Ưu tiên thêm bài này giúp mình."],
+          ["Mong sớm có bài", "Mong sớm có bài này trong thư viện."],
+          ["Cảm ơn bạn", "Cảm ơn bạn."],
         ]
       : [
-          ["🔥 Gấp nha chủ shop", "🔥 Bài này điệp khúc cháy quá, làm gấp giúp tui nha chủ shop!"],
-          ["🎤 Bài tủ của tui", "🎤 Bài tủ của tui đó, nhờ chủ shop căn chạy từng chữ nha!"],
-          ["💖 Cảm ơn chủ shop", "💖 Cảm ơn chủ shop trước nha!"],
+          ["Ưu tiên giúp mình", "Ưu tiên đồng bộ lời bài này giúp mình."],
+          ["Mong sớm có lời", "Mong sớm có lời đồng bộ cho bài này."],
+          ["Cảm ơn bạn", "Cảm ơn bạn."],
         ];
     chipsEl.innerHTML = presets
       .map(([lbl, val]) => `<button type="button" class="chip-btn" onclick="pickShopNotePreset('${escapeHtml(val).replace(/'/g, "\\'")}')">${escapeHtml(lbl)}</button>`)
@@ -6109,7 +6150,7 @@ async function submitShopRequestNow() {
   if (!d || (!d.video_id && !d.url)) return;
   const btn = document.getElementById("btn-submit-shop-req");
   const note = (document.getElementById("shop-req-note")?.value || "").trim();
-  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang gửi..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "Đang gửi..."; }
   try {
     const res = await fetch("/api/shop-requests", {
       method: "POST",
@@ -6128,16 +6169,16 @@ async function submitShopRequestNow() {
     closeShopRequestModal();
     await refreshShopRequestsState(false);
     const reqInfo = data.request || {};
-    const actionTxt = d.kind === "song" ? "nhờ chủ shop tải & tách bài mới" : "nhắc chủ shop làm lời";
+    const actionTxt = d.kind === "song" ? "thêm bài mới" : "đồng bộ lời";
     if (reqInfo.discord_sent) {
-      showToast(`📨 Đã ${actionTxt} & bắn thông báo về Discord thành công!`);
+      showToast(`Đã gửi yêu cầu ${actionTxt}.`);
     } else {
-      showToast(`📨 Đã lưu yêu cầu ${actionTxt} lên Cloud (máy Mac sẽ tự xử lý khi mở app)!`);
+      showToast(`Đã lưu yêu cầu ${actionTxt}.`);
     }
   } catch (e) {
-    showToast("❌ Lỗi gửi yêu cầu: " + e.message);
+    showToast("Không gửi được yêu cầu: " + e.message);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "📨 Gửi cho chủ shop"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Gửi yêu cầu"; }
   }
 }
 
@@ -6254,7 +6295,7 @@ async function deleteShopRequestItem(vid) {
 
 async function testDiscordWebhookNow() {
   const btn = document.getElementById("btn-test-discord");
-  if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang gửi..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "Đang gửi..."; }
   try {
     const res = await fetch("/api/shop-requests/test-discord", { method: "POST" });
     const data = await res.json();
@@ -8663,6 +8704,81 @@ let reviewModeActive = false;
 let _reviewConfirmSong = null;
 let _reviewAfterEnded = false;
 let _reviewHudHidden = false;
+const _reviewPreloadCache = new Map();
+const _reviewPreloadInFlight = new Set();
+const _REVIEW_PRELOAD_TTL_MS = 240000;
+let _reviewPreloadInst = null;
+let _reviewPreloadVoc = null;
+let _reviewPreloadedAudioVid = "";
+
+function _clearReviewAudioPreload() {
+  if (_reviewPreloadInst) {
+    try { _reviewPreloadInst.removeAttribute("src"); _reviewPreloadInst.load(); } catch (_) {}
+  }
+  if (_reviewPreloadVoc) {
+    try { _reviewPreloadVoc.removeAttribute("src"); _reviewPreloadVoc.load(); } catch (_) {}
+  }
+  _reviewPreloadedAudioVid = "";
+}
+
+async function _preloadNextUnreviewedSongs(excludeVid = "") {
+  if (cloudModeActive || !reviewModeActive) return;
+  const targets = libraryCache.filter(s => !s.approved && s.video_id && s.video_id !== excludeVid).slice(0, 2);
+  if (!targets.length) return;
+  const now = Date.now();
+  for (let i = 0; i < targets.length; i++) {
+    const vid = targets[i].video_id;
+    let entry = _reviewPreloadCache.get(vid);
+    let data = (entry && (now - entry.ts < _REVIEW_PRELOAD_TTL_MS)) ? entry.data : null;
+    if (!data && !_reviewPreloadInFlight.has(vid)) {
+      _reviewPreloadInFlight.add(vid);
+      try {
+        const res = await fetch(`/api/status/${encodeURIComponent(vid)}`);
+        if (res.ok) {
+          const st = await res.json();
+          if (st?.status === "done" && st.data) {
+            data = st.data;
+            _reviewPreloadCache.set(vid, { data, ts: Date.now() });
+            while (_reviewPreloadCache.size > 6) {
+              const oldest = _reviewPreloadCache.keys().next().value;
+              _reviewPreloadCache.delete(oldest);
+            }
+          }
+        }
+      } catch (_) {} finally {
+        _reviewPreloadInFlight.delete(vid);
+      }
+    }
+    if (!reviewModeActive) return;
+    if (i === 0 && data && _reviewPreloadedAudioVid !== vid) {
+      _reviewPreloadedAudioVid = vid;
+      const thumbUrl = data.thumbnail || `/api/thumb/${encodeURIComponent(vid)}`;
+      const im = new Image();
+      im.src = thumbUrl;
+      if (!_reviewPreloadInst) {
+        _reviewPreloadInst = new Audio();
+        _reviewPreloadInst.preload = "auto";
+        _reviewPreloadInst.muted = true;
+        _reviewPreloadInst.crossOrigin = "anonymous";
+      }
+      if (!_reviewPreloadVoc) {
+        _reviewPreloadVoc = new Audio();
+        _reviewPreloadVoc.preload = "auto";
+        _reviewPreloadVoc.muted = true;
+        _reviewPreloadVoc.crossOrigin = "anonymous";
+      }
+      if (data.instrumental_url) {
+        _reviewPreloadInst.src = data.instrumental_url;
+        try { _reviewPreloadInst.load(); } catch (_) {}
+      }
+      const vocUrl = data.vocals_url || data.original_url || "";
+      if (vocUrl) {
+        _reviewPreloadVoc.src = vocUrl;
+        try { _reviewPreloadVoc.load(); } catch (_) {}
+      }
+    }
+  }
+}
 
 function hideReviewShortcutsHud() {
   _reviewHudHidden = true;
@@ -8673,14 +8789,14 @@ function hideReviewShortcutsHud() {
 async function toggleReviewMode() {
   if (cloudModeActive) return;
   reviewModeActive = !reviewModeActive;
+  if (reviewModeActive) _reviewHudHidden = false;
   const btn = document.getElementById("btn-lib-review-mode");
   if (btn) {
     btn.classList.toggle("active", reviewModeActive);
-    btn.textContent = reviewModeActive ? "🧐 Duyệt bài: Bật" : "🧐 Duyệt bài: Tắt";
+    btn.textContent = reviewModeActive ? "Duyệt bài: Bật" : "Duyệt bài: Tắt";
   }
   updateReviewQuickButton();
   if (reviewModeActive) {
-    _reviewHudHidden = false;
     if (!libraryCache.length && typeof fetchLibraryCached === "function") {
       try {
         const lib = await fetchLibraryCached();
@@ -8689,15 +8805,20 @@ async function toggleReviewMode() {
     }
     selectLibraryView("unreviewed");
     const unrev = libraryCache.filter(s => !s.approved);
-    showToast(`🧐 Duyệt bài BẬT (${unrev.length} chưa duyệt) — 1/2/3 nhảy • [ ] lệch lời • D duyệt • E sửa • X xóa • K bỏ qua`);
+    showToast(`Đã bật duyệt bài (${unrev.length} bài chưa duyệt) — 1/2/3 nhảy đoạn, [ ] chỉnh lệch lời, D duyệt, E sửa, X xóa, K bỏ qua.`);
     if (!currentSong && unrev.length) {
       playLibrarySong(unrev[0].video_id);
     } else if (currentSong) {
+      _applyReviewVocalIfNeeded(currentSong);
       syncOffsetSelect(syncOffsetMs);
     }
+    _preloadNextUnreviewedSongs(currentSong?.video_id || "");
   } else {
+    _clearReviewAudioPreload();
+    _reviewPreloadCache.clear();
     closeReviewConfirmBar();
-    showToast("Đã tắt Chế độ duyệt bài.");
+    _restoreReviewVocalIfNeeded();
+    showToast("Đã tắt chế độ duyệt bài.");
   }
 }
 
@@ -8728,7 +8849,7 @@ function updateReviewQuickButton() {
   if (reviewModeActive || !isApproved) {
     btn.style.display = "inline-flex";
     btn.classList.toggle("active", reviewModeActive || !isApproved);
-    btn.textContent = reviewModeActive ? "🧐 Đang duyệt" : (isApproved ? "✅ Đã duyệt" : "🧐 Duyệt bài");
+    btn.textContent = reviewModeActive ? "Đang duyệt" : (isApproved ? "Đã duyệt" : "Duyệt bài");
   } else {
     btn.style.display = "none";
   }
@@ -8740,6 +8861,24 @@ function openReviewConfirmForCurrent() {
 }
 
 let _reviewSavedVocalLevel = null;
+
+function _applyReviewVocalIfNeeded(song) {
+  if (cloudModeActive || !song) return;
+  if (_reviewSavedVocalLevel === null && vocalLevel < 0.05 && (song.vocals_url || song.original_url)) {
+    _reviewSavedVocalLevel = vocalLevel;
+    setVocalLevel(0.25, false);
+  }
+}
+
+function _restoreReviewVocalIfNeeded() {
+  const bar = document.getElementById("review-confirm-bar");
+  const barOpen = Boolean(bar && bar.style.display !== "none");
+  if (!reviewModeActive && !barOpen && _reviewSavedVocalLevel !== null) {
+    const restore = _reviewSavedVocalLevel;
+    _reviewSavedVocalLevel = null;
+    setVocalLevel(restore, false);
+  }
+}
 
 function reviewJumpTo(point = "first") {
   if (!currentSong) return;
@@ -8769,33 +8908,30 @@ function openReviewConfirmForSong(song, afterEnded = false) {
   _reviewAfterEnded = Boolean(afterEnded);
   const bar = document.getElementById("review-confirm-bar");
   if (!bar) return;
-  // Tự bật giọng gốc 25% để nghe đối chiếu beat & lời ngay (lưu lại mức cũ để khôi phục khi đóng)
-  if (_reviewSavedVocalLevel === null && vocalLevel < 0.05 && (song.vocals_url || song.original_url)) {
-    _reviewSavedVocalLevel = vocalLevel;
-    setVocalLevel(0.25, false);
-  }
+  // Tự bật giọng gốc 25% để nghe đối chiếu beat & lời ngay (lưu lại mức cũ để khôi phục khi thoát duyệt bài)
+  _applyReviewVocalIfNeeded(song);
   const libItem = libraryCache.find(s => s.video_id === song.video_id);
   const isApp = song.approved === true || (libItem && libItem.approved === true);
   bar.style.display = "flex";
   bar.innerHTML = `
     <div class="review-confirm-head">
-      <span>🧐 Xác nhận duyệt bài hát</span>
+      <span>Xác nhận duyệt bài hát</span>
       <button type="button" onclick="dismissReviewConfirm()" style="padding:3px 8px;font-size:12px;">✕</button>
     </div>
     <div class="review-confirm-sub">
       <strong>${escapeHtml(song.title || song.video_id)}</strong> — ${escapeHtml(song.artist || "YouTube")}<br/>
-      Beat & lời chạy chữ của bài này đã hoàn thiện chưa? ${isApp ? "(Đang gắn: Đã duyệt)" : "(Đang gắn: 🆕 Chưa duyệt)"}
+      Nhạc nền và lời chạy chữ của bài này đã hoàn thiện chưa? ${isApp ? "(Đã duyệt)" : "(Chưa duyệt)"}
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
-      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('first')" title="Phím tắt: 1">⚡ Câu đầu (1)</button>
-      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('chorus')" title="Phím tắt: 2">🎯 Điệp khúc (2)</button>
-      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('late')" title="Phím tắt: 3">🏁 Cuối bài (3)</button>
+      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('first')" title="Phím tắt: 1">Câu đầu (1)</button>
+      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('chorus')" title="Phím tắt: 2">Điệp khúc (2)</button>
+      <button type="button" class="st-pill-btn" style="flex:1;padding:5px 8px;font-size:12px;" onclick="reviewJumpTo('late')" title="Phím tắt: 3">Cuối bài (3)</button>
     </div>
     <div class="review-confirm-actions">
-      <button type="button" class="primary" onclick="confirmReviewSong(true)" title="Phím tắt: D">✅ Đã hoàn thiện (D)</button>
-      <button type="button" onclick="openLyricsFromReview()" title="Phím tắt: E">✏️ Sửa lời (E)</button>
-      <button type="button" class="danger" onclick="deleteSongFromReview()" title="Phím tắt: X">🗑️ Xóa (X)</button>
-      <button type="button" onclick="dismissReviewConfirm()" title="Phím tắt: K">⏭ Để sau (K)</button>
+      <button type="button" class="primary" onclick="confirmReviewSong(true)" title="Phím tắt: D">Đã hoàn thiện (D)</button>
+      <button type="button" onclick="openLyricsFromReview()" title="Phím tắt: E">Sửa lời (E)</button>
+      <button type="button" class="danger" onclick="deleteSongFromReview()" title="Phím tắt: X">Xóa (X)</button>
+      <button type="button" onclick="dismissReviewConfirm()" title="Phím tắt: K">Để sau (K)</button>
     </div>
   `;
   updateReviewQuickButton();
@@ -8805,16 +8941,12 @@ function openReviewConfirmForSong(song, afterEnded = false) {
 function closeReviewConfirmBar() {
   _reviewConfirmSong = null;
   _reviewAfterEnded = false;
-  if (_reviewSavedVocalLevel !== null) {
-    const restore = _reviewSavedVocalLevel;
-    _reviewSavedVocalLevel = null;
-    setVocalLevel(restore, false);
-  }
   const bar = document.getElementById("review-confirm-bar");
   if (bar) {
     bar.style.display = "none";
     bar.innerHTML = "";
   }
+  _restoreReviewVocalIfNeeded();
   updateReviewQuickButton();
 }
 
@@ -8856,7 +8988,7 @@ async function confirmReviewSong(approved = true) {
     if (currentPanelMode === "library") renderLibraryList(false);
     updateReviewQuickButton();
     closeReviewConfirmBar();
-    showToast(d.approved ? `✅ Đã duyệt hoàn thiện "${song.title}" (đồng bộ Cloud)!` : `🆕 Đã giữ trạng thái Chưa duyệt cho "${song.title}".`);
+    showToast(d.approved ? `Đã duyệt bài "${song.title}".` : `Đã giữ trạng thái chưa duyệt cho "${song.title}".`);
     if (reviewModeActive) {
       _playNextUnreviewedSong(vid);
     } else if (wasEnded) {
@@ -8898,15 +9030,23 @@ async function deleteSongFromReview() {
 function _playNextUnreviewedSong(excludeVid = "") {
   const next = libraryCache.find(s => !s.approved && s.video_id !== excludeVid);
   if (next) {
-    showToast(`🧐 Chuyển sang bài chưa duyệt tiếp theo: "${next.title}"`);
+    showToast(`Chuyển sang bài tiếp theo: "${next.title}"`);
+    const cached = _reviewPreloadCache.get(next.video_id);
+    if (cached && (Date.now() - cached.ts < _REVIEW_PRELOAD_TTL_MS) && cached.data) {
+      _reviewPreloadCache.delete(next.video_id);
+      loadSong(cached.data);
+      return;
+    }
     playLibrarySong(next.video_id);
   } else {
-    showToast("🎉 Đã duyệt xong tất cả các bài trong thư viện!");
+    _clearReviewAudioPreload();
+    _reviewPreloadCache.clear();
+    showToast("Đã duyệt xong tất cả bài trong thư viện.");
     reviewModeActive = false;
     const btn = document.getElementById("btn-lib-review-mode");
     if (btn) {
       btn.classList.remove("active");
-      btn.textContent = "🧐 Duyệt bài: Tắt";
+      btn.textContent = "Duyệt bài: Tắt";
     }
     _advanceAfterSongEnded();
   }
