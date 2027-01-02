@@ -6,7 +6,7 @@
  * - Live-verified Innertube player fallback chain: IOS 20.10.4 -> ANDROID_VR 1.65.10 -> VISIONOS 0.1 -> WEB_REMIX.
  */
 
-const EXT_VERSION = "2.0.3";
+const EXT_VERSION = "2.0.4";
 const YTM_ORIGIN = "https://music.youtube.com";
 const YTM_CLIENT_VERSION = "1.20251006.03.00";
 const PAGE_DOMAINS = [
@@ -789,7 +789,7 @@ async function handleFetchAudio(payload) {
     throw new Error("Audio URL not allowed");
   }
   await ensureSwRules();
-  const resp = await fetchWithTimeout(url, { credentials: "omit" }, 20000);
+  const resp = await fetchWithTimeout(url, { credentials: "omit" }, 40000);
   if (!resp.ok) throw new Error(`Audio fetch HTTP ${resp.status}`);
   const buf = await resp.arrayBuffer();
   if (buf.byteLength > 30 * 1024 * 1024) {

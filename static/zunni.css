@@ -1754,6 +1754,26 @@ img {
   --amll-lp-color: #FFFFFF;
   --amll-lp-hover-bg-color: rgba(255, 255, 255, 0.09);
 }
+/* Compact Side Drawer AMLL LyricPlayer */
+.drawer-body.drawer-amll-active {
+  padding: 0;
+  overflow: hidden;
+  --amll-lp-font-size: 19px;
+  --amll-lyric-player-font-size: 19px;
+  --amll-lp-color: var(--text);
+  --amll-lp-hover-bg-color: var(--hover-bg);
+}
+#drawer-amll-host {
+  width: 100%;
+  height: 100%;
+  position: relative;
+}
+#drawer-amll-host [class*="lyricLine"] {
+  font-family: var(--font-sans) !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.02em;
+}
+
 #np-amll-host {
   width: 100%;
   height: 100%;

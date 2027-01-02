@@ -290,9 +290,24 @@
     for (const r of rawList || []) {
       const vid = r && r.video_id;
       if (!vid) continue;
-      // Prefer existing full HF library song if already cached in library
+      // Prefer existing full HF library song, and enrich placeholder VideoID/Karaoke Library metadata
       const existing = state.songById.get(vid);
       if (existing && existing.source !== "ytmusic") {
+        const isPlaceholder =
+          !existing.title ||
+          existing.title === vid ||
+          existing.artist === "Karaoke Library";
+        if (isPlaceholder && r.title) {
+          const enrichedArtists = splitArtists(r.artist || existing.artist || "YouTube Music");
+          existing.title = String(r.title);
+          existing.artists = enrichedArtists;
+          existing.artist = enrichedArtists.join(" & ");
+          existing.artistRaw = r.artist || existing.artistRaw || "";
+          if (!existing.album && r.album) existing.album = String(r.album);
+          if (!existing.duration && r.duration) existing.duration = Number(r.duration || 0);
+          if (!existing.thumbUrlOverride && r.thumbnail) existing.thumbUrlOverride = r.thumbnail;
+          existing._searchNorm = normalizeText(existing.title + " " + existing.artist);
+        }
         out.push(existing);
         continue;
       }
@@ -1102,8 +1117,24 @@
     }
     const url = streamUrl || state.currentYtmUrl;
     if (!url) throw new Error("Không có đường dẫn audio YT Music.");
+
+    // 1) Try direct browser fetch first (zero base64/postMessage overhead thanks to Extension DNR CORS)
+    try {
+      const directRes = await fetch(url, { mode: "cors", credentials: "omit" });
+      if (directRes.ok) {
+        const buf = await directRes.arrayBuffer();
+        if (buf.byteLength > 1024) {
+          const origBytes = new Uint8Array(buf);
+          const mimeType = directRes.headers.get("content-type") || "audio/mp4";
+          const origBlobUrl = URL.createObjectURL(new Blob([origBytes], { type: mimeType }));
+          return _touchLiveCache(vid, { origBlobUrl, origBytes, mimeType });
+        }
+      }
+    } catch (_) {}
+
+    // 2) Fallback through Extension SW fetchAudio (45s timeout)
     const res = await ytBridge.call("yt.fetchAudio", { url }, 45000);
-    if (!res || !res.base64) throw new Error("Không tải được audio từ Extension (hãy tải lại Extension v1.0.1).");
+    if (!res || !res.base64) throw new Error("Không tải được audio từ Extension (hãy tải lại Extension v2.0.4).");
     const origBytes = base64ToUint8(res.base64);
     const mimeType = res.mimeType || "audio/mp4";
     const origBlobUrl = URL.createObjectURL(new Blob([origBytes], { type: mimeType }));
@@ -1607,13 +1638,10 @@
               if (cached && cached.aiBlobUrl) {
                 resolved = { url: cached.aiBlobUrl, label: "AI Beat (" + (cached.aiProvider || "WebGPU") + ")", isInst: true };
               } else {
-                const entry = await ensureYtmAudioBlob(vid, ytp.url);
-                resolved = { url: entry.origBlobUrl, label: "Live Vocal Cut (0s)", isInst: true };
+                // 0ms instant Mid/Side Vocal Cut directly on CORS-enabled <audio> deck (zero Extension download)
+                resolved = { url: ytp.url, label: "Live Vocal Cut (0s)", isInst: true };
                 useVocalCut = true;
               }
-            } else if (vocalCutEngine.isAttached(decks[state.activeDeck])) {
-              const entry = await ensureYtmAudioBlob(vid, ytp.url);
-              resolved = { url: entry.origBlobUrl, label: ytp.label || "YT Music", isInst: false };
             } else {
               resolved = { url: ytp.url, label: ytp.label || "YT Music", isInst: false };
             }
@@ -1787,37 +1815,17 @@
           toast("Đã chuyển sang Beat AI sạch");
           return;
         }
-        try {
-          state.isBuffering = true;
-          updatePlayerUI();
-          const entry = await ensureYtmAudioBlob(vid, state.currentYtmUrl);
-          if (!state.currentSong || state.currentSong.video_id !== vid || !state.instrumentalMode) {
-            state.isBuffering = false;
-            updatePlayerUI();
-            return;
-          }
-          if (d.src !== entry.origBlobUrl) {
-            swapDeckUrlPreserveTime(entry.origBlobUrl, "Live Vocal Cut (0s)");
-          } else {
-            const qualityEl = document.getElementById("np-quality-tag");
-            if (qualityEl) {
-              qualityEl.textContent = "Live Vocal Cut (0s)";
-              qualityEl.classList.remove("hidden");
-            }
-            state.isBuffering = false;
-            updatePlayerUI();
-          }
-          vocalCutEngine.setEnabled(d, true);
-          toast(isDesktopAiCapable()
-            ? "Đã bật tách beat nhanh (0s) — bấm ✨ Tách AI để tách sạch hơn"
-            : "Đã bật tách beat nhanh (0s)");
-        } catch (err) {
-          state.instrumentalMode = false;
-          state.isBuffering = false;
-          updateInstrumentalButtons();
-          updatePlayerUI();
-          toast("Không bật được tách beat trực tiếp: " + ((err && err.message) || err));
+        // 0ms instant Mid/Side Vocal Cut directly on the playing CORS-enabled <audio> deck
+        // (zero yt.fetchAudio round-trip, zero Extension timeout!)
+        vocalCutEngine.setEnabled(d, true);
+        const qualityEl = document.getElementById("np-quality-tag");
+        if (qualityEl) {
+          qualityEl.textContent = "Live Vocal Cut (0s)";
+          qualityEl.classList.remove("hidden");
         }
+        toast(isDesktopAiCapable()
+          ? "Đã bật tách beat nhanh (0s) — bấm ✨ Tách AI để tách sạch hơn"
+          : "Đã bật tách beat nhanh (0s)");
         return;
       } else {
         vocalCutEngine.setEnabled(d, false);
@@ -2179,6 +2187,7 @@
   }
 
   let amllPlayer = null;
+  let drawerAmllPlayer = null;
   let amllLastFrameMs = 0;
 
   function sanitizeTtmlForAMLL(rawText) {
@@ -2292,16 +2301,43 @@
   }
 
   function syncAmllPlaybackState(isSeek) {
-    if (!amllPlayer) return;
     const curMs = Math.max(0, Math.round(((currentDeck().currentTime || 0) * 1000) + state.lyricsOffsetMs));
-    if (isSeek) {
-      try { amllPlayer.setCurrentTime(curMs, true); } catch (_) {}
-    }
-    if (state.isPlaying && !state.isBuffering) {
-      if (amllPlayer.resume) { try { amllPlayer.resume(); } catch (_) {} }
-    } else {
-      if (amllPlayer.pause) { try { amllPlayer.pause(); } catch (_) {} }
-    }
+    const syncOne = (p) => {
+      if (!p) return;
+      if (isSeek) {
+        try { p.setCurrentTime(curMs, true); } catch (_) {}
+      }
+      if (state.isPlaying && !state.isBuffering) {
+        if (p.resume) { try { p.resume(); } catch (_) {} }
+      } else {
+        if (p.pause) { try { p.pause(); } catch (_) {} }
+      }
+    };
+    syncOne(amllPlayer);
+    syncOne(drawerAmllPlayer);
+  }
+
+  function ensureDrawerAmllPlayer() {
+    if (drawerAmllPlayer) return drawerAmllPlayer;
+    if (!window.AMLL || !window.AMLL.LyricPlayer) return null;
+    drawerAmllPlayer = new window.AMLL.LyricPlayer();
+    const el = drawerAmllPlayer.getElement();
+    el.style.width = "100%";
+    el.style.height = "100%";
+    if (drawerAmllPlayer.setEnableSpring) drawerAmllPlayer.setEnableSpring(true);
+    if (drawerAmllPlayer.setEnableBlur) drawerAmllPlayer.setEnableBlur(true);
+    if (drawerAmllPlayer.setEnableScale) drawerAmllPlayer.setEnableScale(true);
+    if (drawerAmllPlayer.setAlignPosition) drawerAmllPlayer.setAlignPosition(0.35);
+    drawerAmllPlayer.addEventListener("line-click", (e) => {
+      const line = e && e.line && e.line.getLine ? e.line.getLine() : null;
+      if (line && typeof line.startTime === "number") {
+        try {
+          currentDeck().currentTime = Math.max(0, (line.startTime - state.lyricsOffsetMs) / 1000);
+          syncAmllPlaybackState(true);
+        } catch (_) {}
+      }
+    });
+    return drawerAmllPlayer;
   }
 
   function ensureAmllPlayer() {
@@ -2521,15 +2557,20 @@
 
       if (state.lyricsHasSync && state.currentSong && (state.npOpen || (state.drawerOpen && state.drawerTab === "lyrics"))) {
         const curSec = currentDeck().currentTime || 0;
+        const curMs = Math.max(0, Math.round(curSec * 1000 + state.lyricsOffsetMs));
         // Native AMLL LyricPlayer update for Full-Screen Now Playing
         if (amllPlayer && state.npOpen && state.npRightTab === "lyrics" && state.amllRawLines.length) {
-          const curMs = Math.max(0, Math.round(curSec * 1000 + state.lyricsOffsetMs));
           amllPlayer.setCurrentTime(curMs);
           amllPlayer.update(delta);
         }
+        // Native AMLL LyricPlayer update for Side Drawer Lyrics
+        if (drawerAmllPlayer && state.drawerOpen && state.drawerTab === "lyrics" && state.amllRawLines.length) {
+          drawerAmllPlayer.setCurrentTime(curMs);
+          drawerAmllPlayer.update(delta);
+        }
 
-        // Compact side-drawer (or fallback) DOM word sweep
-        const drawerNeedsSweep = state.drawerOpen && state.drawerTab === "lyrics";
+        // Fallback DOM word sweep (only when AMLL is unavailable)
+        const drawerNeedsSweep = state.drawerOpen && state.drawerTab === "lyrics" && !drawerAmllPlayer;
         const npNeedsFallbackSweep = state.npOpen && state.npRightTab === "lyrics" && !amllPlayer;
         if (drawerNeedsSweep || npNeedsFallbackSweep) {
           const t = curSec + state.lyricsOffsetMs / 1000;
@@ -3850,16 +3891,50 @@
     if (!body) return;
     document.querySelectorAll(".drawer-tab").forEach((t) => t.classList.toggle("active", t.dataset.drawerTab === state.drawerTab));
     if (state.drawerTab === "lyrics") {
-      body.innerHTML = buildLyricsHtml(true);
-      body.querySelectorAll(".lyric-line").forEach((el) => {
-        el.addEventListener("click", () => {
-          const line = state.lyricsLines[Number(el.dataset.li)];
-          if (line) currentDeck().currentTime = Math.max(0, line.start - state.lyricsOffsetMs / 1000);
+      if (state.lyricsHasSync && state.amllRawLines.length && window.AMLL && window.AMLL.LyricPlayer) {
+        body.classList.add("drawer-amll-active");
+        const p = ensureDrawerAmllPlayer();
+        let host = document.getElementById("drawer-amll-host");
+        if (!host) {
+          body.innerHTML = `<div id="drawer-amll-host"></div>`;
+          host = document.getElementById("drawer-amll-host");
+        }
+        if (p && host && p.getElement().parentElement !== host) {
+          host.innerHTML = "";
+          host.appendChild(p.getElement());
+        }
+        if (p) {
+          const curMs = Math.max(0, Math.round(((currentDeck().currentTime || 0) * 1000) + state.lyricsOffsetMs));
+          try {
+            p.setLyricLines(state.amllRawLines);
+            requestAnimationFrame(() => {
+              try {
+                if (p.calcLayout) p.calcLayout(true);
+                if (p.rebuildLyricView) p.rebuildLyricView(curMs);
+                p.setCurrentTime(curMs, true);
+                if (state.isPlaying && !state.isBuffering) { if (p.resume) p.resume(); }
+                else { if (p.pause) p.pause(); }
+                p.update(0);
+              } catch (_) {}
+            });
+          } catch (_) {}
+        }
+      } else {
+        body.classList.remove("drawer-amll-active");
+        if (drawerAmllPlayer && drawerAmllPlayer.pause) { try { drawerAmllPlayer.pause(); } catch (_) {} }
+        body.innerHTML = buildLyricsHtml(true);
+        body.querySelectorAll(".lyric-line").forEach((el) => {
+          el.addEventListener("click", () => {
+            const line = state.lyricsLines[Number(el.dataset.li)];
+            if (line) currentDeck().currentTime = Math.max(0, line.start - state.lyricsOffsetMs / 1000);
+          });
         });
-      });
-      const reqBtn = body.querySelector("[data-action='request-lyrics']");
-      if (reqBtn) reqBtn.addEventListener("click", requestSyncedLyrics);
+        const reqBtn = body.querySelector("[data-action='request-lyrics']");
+        if (reqBtn) reqBtn.addEventListener("click", requestSyncedLyrics);
+      }
     } else {
+      body.classList.remove("drawer-amll-active");
+      if (drawerAmllPlayer && drawerAmllPlayer.pause) { try { drawerAmllPlayer.pause(); } catch (_) {} }
       body.innerHTML = buildQueueHtml();
       bindQueueEvents(body);
     }
