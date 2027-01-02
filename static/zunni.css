@@ -2918,6 +2918,71 @@ body.np-is-open .app-shell {
   background: rgba(239, 68, 68, 0.22);
 }
 
+/* =====================================================================
+   v0.5.7.3 — Track Loading Pill & Indeterminate Shimmer Bars
+   ===================================================================== */
+@keyframes zmLoadShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+@keyframes zmLoadDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.72); }
+}
+.pb-loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent, #FA243C);
+  background: rgba(250, 36, 60, 0.12);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.pb-loading-pill.hidden {
+  display: none;
+}
+.pb-load-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: zmLoadDot 1.05s ease-in-out infinite;
+}
+.pb-progress-track.is-loading {
+  overflow: hidden;
+}
+.pb-progress-track.is-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, transparent 0%, var(--accent, #FA243C) 50%, transparent 100%);
+  animation: zmLoadShimmer 1.2s ease-in-out infinite;
+  pointer-events: none;
+}
+.np-seek-box.is-loading {
+  overflow: hidden;
+  border-radius: 99px;
+}
+.np-seek-box.is-loading::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 34%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.92) 50%, transparent 100%);
+  animation: zmLoadShimmer 1.15s ease-in-out infinite;
+  pointer-events: none;
+}
+
 /* Plain Lyrics Styling (YT Music / LRCLIB plain fallback) */
 .lyrics-plain-wrap {
   display: flex;

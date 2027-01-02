@@ -65,6 +65,7 @@
     repeatMode: "off", // 'off' | 'all' | 'one'
     volume: 1,
     vocalVolume: 0,
+    playSeq: 0,
     muted: false,
     queue: [],
     historyPlayed: [],
@@ -1760,8 +1761,9 @@
     },
   };
 
-  function swapDeckUrlPreserveTime(newUrl, qualityLabel) {
+  function swapDeckUrlPreserveTime(newUrl, qualityLabel, expectedSeq) {
     if (!newUrl) return;
+    const seq = expectedSeq != null ? expectedSeq : state.playSeq;
     const d = currentDeck();
     const t = d.currentTime || 0;
     const wasPlaying = !d.paused;
@@ -1777,8 +1779,9 @@
       "loadedmetadata",
       function onMeta() {
         d.removeEventListener("loadedmetadata", onMeta);
+        if (state.playSeq !== seq) return;
         try { d.currentTime = Math.min(t, d.duration || t); } catch (_) {}
-        if (wasPlaying) d.play().then(() => { syncAmllPlaybackState(true); vocalMixer.sync(true); }).catch(() => {});
+        if (wasPlaying) d.play().then(() => { if (state.playSeq !== seq) { d.pause(); return; } syncAmllPlaybackState(true); vocalMixer.sync(true); }).catch(() => {});
         else { syncAmllPlaybackState(true); vocalMixer.sync(true); }
         state.isBuffering = false;
         updatePlayerUI();
@@ -1944,6 +1947,11 @@
     const vid = song.video_id;
     const isCrossfade = Boolean(opts.crossfade);
 
+    // Monotonic generation token prevents any stale audio/metadata/lyrics from overwriting the active song
+    state.playSeq = (state.playSeq || 0) + 1;
+    const seq = state.playSeq;
+    const isStale = () => state.playSeq !== seq;
+
     // Smart track-switch rule for on-device AI separation:
     // <= 50% -> gracefully auto-cancel to save CPU/RAM; > 50% -> finish in background & cache
     if (state.aiSepRunningVid && state.aiSepRunningVid !== vid && !aiSepEngine._stopping) {
@@ -1960,6 +1968,13 @@
     }
 
     cancelPrefetch();
+    // Stop previous track immediately on manual switch so old audio never plays under new info
+    if (!isCrossfade) {
+      decks[0].pause();
+      decks[1].pause();
+      state.isPlaying = false;
+      updateProgressUI(0, Number(song.duration || 0));
+    }
     state.lastStableCheckVid = vid;
     state.stableSeconds = 0;
     state.crossfadeTriggeredFor = null;
@@ -1972,18 +1987,24 @@
     updateAmbientColors(vid);
     refreshPlayingRows();
 
-    // Update lyrics loading state
+    // Update lyrics loading state (clear BOTH Now Playing and Side Drawer immediately)
     state.lyricsLines = [];
     state.amllRawLines = [];
     state.lyricsHasSync = false;
     state.lyricsRawPlain = "";
     state.lyricsSource = "";
-    state.lyricsLoading = song.source === "ytmusic";
+    state.lyricsLoading = true;
     state.activeLyricIdx = -1;
     if (amllPlayer) {
       try {
         amllPlayer.setLyricLines([]);
         if (amllPlayer.pause) amllPlayer.pause();
+      } catch (_) {}
+    }
+    if (drawerAmllPlayer) {
+      try {
+        drawerAmllPlayer.setLyricLines([]);
+        if (drawerAmllPlayer.pause) drawerAmllPlayer.pause();
       } catch (_) {}
     }
     renderLyrics();
@@ -2001,6 +2022,7 @@
     updateVocalControlUI();
 
     const fallbackToYtIframe = () => {
+      if (isStale()) return;
       decks[0].pause();
       decks[0].removeAttribute("src");
       decks[1].pause();
@@ -2022,16 +2044,17 @@
 
     if (song.source === "ytmusic") {
       // Request lyrics in parallel (LRCLIB synced + YouTube Music extension) before any fallback
-      fetchYtmLyrics(song);
+      fetchYtmLyrics(song, false, seq);
       if (ytBridge.connected) {
         try {
           const ytp = await ytBridge.call("yt.player", { videoId: vid }, 18000);
+          if (isStale()) return;
           if (ytp && ytp.url) {
             state.currentYtmUrl = ytp.url;
             const cached = liveInstCache.get(vid);
             if (state.instrumentalMode) {
               if (cached && cached.aiBlobUrl) {
-                resolved = { url: cached.aiBlobUrl, label: "AI Beat (" + (cached.aiProvider || "WebGPU") + ")", isInst: true };
+                resolved = { url: cached.aiBlobUrl, label: "AI Beat (" + (cached.aiProvider || "WASM CPU") + ")", isInst: true };
               } else {
                 // 0ms instant Mid/Side Vocal Cut directly on CORS-enabled <audio> deck (zero Extension download)
                 resolved = { url: ytp.url, label: "Live Vocal Cut (0s)", isInst: true };
@@ -2045,7 +2068,7 @@
         } catch (err) {
           console.warn("[Zunni] yt.player fallback to IFrame:", err);
         }
-        if (!state.currentSong || state.currentSong.video_id !== vid) return;
+        if (isStale() || !state.currentSong || state.currentSong.video_id !== vid) return;
       }
       if (!resolved || !resolved.url) {
         fallbackToYtIframe();
@@ -2057,16 +2080,17 @@
       } catch (_) {
         // Fallback to direct media URL
       }
-      if (!state.currentSong || state.currentSong.video_id !== vid) return;
+      if (isStale() || !state.currentSong || state.currentSong.video_id !== vid) return;
       state.currentDetail = detail;
-      // Parse lyrics
-      loadLyricsFromDetail(detail);
+      // Parse lyrics (guarded by generation token)
+      loadLyricsFromDetail(detail, seq);
       resolved = await encStreamEngine.resolveEncrypted(vid, state.instrumentalMode);
-      if (!state.currentSong || state.currentSong.video_id !== vid) return;
+      if (isStale() || !state.currentSong || state.currentSong.video_id !== vid) return;
       if (!resolved) {
         resolved = resolveAudioUrl(detail, vid, state.instrumentalMode);
       }
     }
+    if (isStale()) return;
     if (!resolved || !resolved.url) {
       state.isBuffering = false;
       state.isPlaying = false;
@@ -2082,7 +2106,8 @@
     const targetVol = state.muted ? 0 : state.volume;
 
     if (isCrossfade && state.prefs.crossfadeSec > 0 && state.playbackContext !== "album") {
-      await runCrossfadeTo(resolved.url, state.prefs.crossfadeSec, targetVol);
+      await runCrossfadeTo(resolved.url, state.prefs.crossfadeSec, targetVol, seq);
+      if (isStale()) return;
     } else {
       const d = currentDeck();
       const other = standbyDeck();
@@ -2104,21 +2129,26 @@
       updateVocalControlUI();
       try {
         await d.play();
+        if (isStale()) { d.pause(); return; }
         state.isPlaying = true;
         syncAmllPlaybackState(true);
       } catch (err) {
+        if (isStale()) { d.pause(); return; }
         let blobPlayed = false;
         if (err && err.name !== "AbortError" && song.source === "ytmusic" && state.currentYtmUrl && !String(resolved.url).startsWith("blob:")) {
           try {
             const entry = await ensureYtmAudioBlob(vid, state.currentYtmUrl);
+            if (isStale()) return;
             d.src = entry.origBlobUrl;
             d.currentTime = Number(opts.startTime || 0);
             await d.play();
+            if (isStale()) { d.pause(); return; }
             state.isPlaying = true;
             syncAmllPlaybackState(true);
             blobPlayed = true;
           } catch (_) {}
         }
+        if (isStale()) return;
         if (!blobPlayed) {
           if (err && err.name !== "AbortError" && song.source === "ytmusic") {
             fallbackToYtIframe();
@@ -2130,6 +2160,7 @@
           }
         }
       }
+      if (isStale()) return;
       state.isBuffering = false;
     }
 
@@ -2140,7 +2171,8 @@
     if (state.npOpen && state.npRightTab === "queue") renderNpQueue();
   }
 
-  function runCrossfadeTo(nextUrl, fadeSec, targetVol) {
+  function runCrossfadeTo(nextUrl, fadeSec, targetVol, expectedSeq) {
+    const seq = expectedSeq != null ? expectedSeq : state.playSeq;
     return new Promise((resolve) => {
       state.isCrossfading = true;
       const outDeck = currentDeck();
@@ -2149,6 +2181,12 @@
       inDeck.volume = 0;
       inDeck.currentTime = 0;
       inDeck.play().then(() => {
+        if (state.playSeq !== seq) {
+          inDeck.pause();
+          state.isCrossfading = false;
+          resolve();
+          return;
+        }
         state.activeDeck = 1 - state.activeDeck;
         state.isPlaying = true;
         state.isBuffering = false;
@@ -2157,6 +2195,12 @@
         const intervalMs = Math.max(40, (fadeSec * 1000) / steps);
         let step = 0;
         const timer = setInterval(() => {
+          if (state.playSeq !== seq) {
+            clearInterval(timer);
+            state.isCrossfading = false;
+            resolve();
+            return;
+          }
           step++;
           const t = Math.min(1, step / steps);
           // Equal-power curve
@@ -2172,7 +2216,7 @@
         }, intervalMs);
       }).catch(() => {
         state.isCrossfading = false;
-        state.isBuffering = false;
+        if (state.playSeq === seq) state.isBuffering = false;
         resolve();
       });
     });
@@ -2263,10 +2307,12 @@
       vocalMixer.detach();
     }
     updateVocalControlUI();
+    const seq = state.playSeq;
     const d = currentDeck();
     const t = d.currentTime || 0;
     const wasPlaying = !d.paused;
     let resolved = await encStreamEngine.resolveEncrypted(state.currentSong.video_id, state.instrumentalMode);
+    if (state.playSeq !== seq) return;
     if (!resolved || !resolved.url) {
       resolved = resolveAudioUrl(state.currentDetail, state.currentSong.video_id, state.instrumentalMode);
     }
@@ -2286,8 +2332,9 @@
       "loadedmetadata",
       function onMeta() {
         d.removeEventListener("loadedmetadata", onMeta);
+        if (state.playSeq !== seq) return;
         try { d.currentTime = Math.min(t, d.duration || t); } catch (_) {}
-        if (wasPlaying) d.play().then(() => { syncAmllPlaybackState(true); vocalMixer.sync(true); }).catch(() => {});
+        if (wasPlaying) d.play().then(() => { if (state.playSeq !== seq) { d.pause(); return; } syncAmllPlaybackState(true); vocalMixer.sync(true); }).catch(() => {});
         else { syncAmllPlaybackState(true); vocalMixer.sync(true); }
         state.isBuffering = false;
         updatePlayerUI();
@@ -2791,6 +2838,9 @@
     if (!npStage) return;
     if (!state.lyricsHasSync || !state.amllRawLines.length) {
       npStage.classList.remove("amll-active");
+      if (drawerAmllPlayer) {
+        try { drawerAmllPlayer.setLyricLines([]); if (drawerAmllPlayer.pause) drawerAmllPlayer.pause(); } catch (_) {}
+      }
       npStage.innerHTML = buildLyricsHtml(false);
       const reqBtn = npStage.querySelector("[data-action='request-lyrics']");
       if (reqBtn) reqBtn.addEventListener("click", requestSyncedLyrics);
@@ -2875,7 +2925,9 @@
     return lines;
   }
 
-  function loadLyricsFromDetail(detail) {
+  function loadLyricsFromDetail(detail, seq) {
+    if (seq != null && state.playSeq !== seq) return;
+    state.lyricsLoading = false;
     state.lyricsLines = [];
     state.amllRawLines = [];
     state.lyricsHasSync = false;
@@ -2958,8 +3010,8 @@
     return null;
   }
 
-  function _applyYtmLyricsResult(vid, res) {
-    if (!state.currentSong || state.currentSong.video_id !== vid) return;
+  function _applyYtmLyricsResult(vid, res, seq) {
+    if ((seq != null && state.playSeq !== seq) || !state.currentSong || state.currentSong.video_id !== vid) return;
     state.lyricsLoading = false;
     state.lyricsLines = [];
     state.amllRawLines = [];
@@ -2978,14 +3030,15 @@
     renderLyrics();
   }
 
-  async function fetchYtmLyrics(song, forceRefresh) {
+  async function fetchYtmLyrics(song, forceRefresh, expectedSeq) {
     if (!song || song.source !== "ytmusic") return;
     const vid = song.video_id;
+    const seq = expectedSeq != null ? expectedSeq : state.playSeq;
     if (!forceRefresh && ytmLyricsCache.has(vid)) {
-      _applyYtmLyricsResult(vid, ytmLyricsCache.get(vid));
+      _applyYtmLyricsResult(vid, ytmLyricsCache.get(vid), seq);
       return;
     }
-    if (state.currentSong && state.currentSong.video_id === vid) {
+    if (state.playSeq === seq && state.currentSong && state.currentSong.video_id === vid) {
       state.lyricsLoading = true;
       renderLyrics();
     }
@@ -3028,12 +3081,13 @@
     }
 
     ytmLyricsCache.set(vid, result);
+    if (state.playSeq !== seq) return;
     if (forceRefresh && state.currentSong && state.currentSong.video_id === vid) {
       if (result.lines.length) toast("Đã tải lời đồng bộ (" + result.source + ")!");
       else if (result.plain) toast("Đã tải lời bài hát (" + result.source + ").");
       else toast("Không tìm thấy lời cho bài hát này.");
     }
-    _applyYtmLyricsResult(vid, result);
+    _applyYtmLyricsResult(vid, result, seq);
   }
 
   function buildLyricsHtml(compact) {
@@ -3225,6 +3279,12 @@
     if (npArtCard) npArtCard.classList.toggle("paused", !state.isPlaying);
     if (pbInstBadge) pbInstBadge.classList.toggle("hidden", !state.instrumentalMode);
     if (npBufPill) npBufPill.classList.toggle("hidden", !state.isBuffering);
+    const pbLoadPill = document.getElementById("pb-loading-pill");
+    if (pbLoadPill) pbLoadPill.classList.toggle("hidden", !state.isBuffering);
+    const pbTrack = document.getElementById("pb-progress-track");
+    if (pbTrack) pbTrack.classList.toggle("is-loading", Boolean(state.isBuffering));
+    const npSeekBox = document.querySelector(".np-seek-box");
+    if (npSeekBox) npSeekBox.classList.toggle("is-loading", Boolean(state.isBuffering));
 
     // Play/Pause/Spinner icons
     ["pb-play", "np-play"].forEach((id) => {
@@ -4811,7 +4871,7 @@
           <button type="button" class="btn-secondary" id="set-export-btn">Xuất backup JSON</button>
         </div>
       </div>
-      <div style="font-size:12px;color:var(--text-3);text-align:center;margin-top:6px;">Zunni Music Web · v0.5.7.2</div>
+      <div style="font-size:12px;color:var(--text-3);text-align:center;margin-top:6px;">Zunni Music Web · v0.5.7.3</div>
     `);
 
     const refreshCacheStats = async () => {
