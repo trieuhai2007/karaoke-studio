@@ -78,6 +78,8 @@
     amllRawLines: [],
     lyricsHasSync: false,
     lyricsRawPlain: "",
+    lyricsSource: "",
+    lyricsLoading: false,
     lyricsOffsetMs: 0,
     activeLyricIdx: -1,
     lyricsUserScrollUntil: 0,
@@ -1232,8 +1234,51 @@
     return !isMobile && typeof Worker !== "undefined" && typeof WebAssembly === "object";
   }
 
+  let _aiSepWidgetHideTimer = 0;
+  function updateAiSepWidget(opts) {
+    const widget = document.getElementById("ai-sep-widget");
+    if (!widget) return;
+    if (_aiSepWidgetHideTimer) {
+      clearTimeout(_aiSepWidgetHideTimer);
+      _aiSepWidgetHideTimer = 0;
+    }
+    const o = opts || {};
+    if (!o.visible) {
+      widget.classList.add("hidden");
+      widget.classList.remove("done", "error");
+      return;
+    }
+    widget.classList.remove("hidden", "done", "error");
+    if (o.status === "done") widget.classList.add("done");
+    else if (o.status === "error") widget.classList.add("error");
+
+    const titleEl = document.getElementById("ai-sep-title");
+    const stageEl = document.getElementById("ai-sep-stage");
+    const pctEl = document.getElementById("ai-sep-pct");
+    const fillEl = document.getElementById("ai-sep-bar-fill");
+    const cancelBtn = document.getElementById("ai-sep-cancel");
+
+    if (titleEl && o.title != null) titleEl.textContent = o.title;
+    if (stageEl && o.stage != null) stageEl.textContent = o.stage;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(o.pct || 0))));
+    if (pctEl) pctEl.textContent = pct + "%";
+    if (fillEl) fillEl.style.width = pct + "%";
+    if (cancelBtn) cancelBtn.style.visibility = o.status === "done" || o.status === "error" ? "hidden" : "visible";
+
+    if (o.autoHideMs && o.autoHideMs > 0) {
+      _aiSepWidgetHideTimer = setTimeout(() => {
+        widget.classList.add("hidden");
+        widget.classList.remove("done", "error");
+        _aiSepWidgetHideTimer = 0;
+      }, o.autoHideMs);
+    }
+  }
+
   const aiSepEngine = {
     worker: null,
+    _cancelled: false,
+    _rejectActive: null,
+    _killTimer: 0,
     modelId: "umxhq_vocals.onnx",
     modelUrl: "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx",
     mdxParams: {
@@ -1244,6 +1289,35 @@
       dim_t: 256,
       compensate: 1.0,
       primary_stem: "Vocals",
+    },
+    cancel() {
+      if (!state.aiSepRunningVid && !this.worker) {
+        updateAiSepWidget({ visible: false });
+        return;
+      }
+      this._cancelled = true;
+      const w = this.worker;
+      if (w) {
+        try { w.postMessage({ type: "cancel" }); } catch (_) {}
+        if (this._killTimer) clearTimeout(this._killTimer);
+        this._killTimer = setTimeout(() => {
+          if (this.worker === w) {
+            try { w.terminate(); } catch (_) {}
+            this.worker = null;
+          }
+          this._killTimer = 0;
+        }, 250);
+      }
+      if (this._rejectActive) {
+        const rej = this._rejectActive;
+        this._rejectActive = null;
+        rej(new Error("CANCELLED"));
+      }
+      state.aiSepRunningVid = "";
+      state.aiSepProgressText = "";
+      updateInstrumentalButtons();
+      updateAiSepWidget({ visible: false });
+      toast("Đã hủy tách beat AI.");
     },
     async _decodeTo44kStereo(bytes) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -1275,12 +1349,12 @@
     async separateYtmSong(song) {
       if (!song || song.source !== "ytmusic") return;
       if (!isDesktopAiCapable()) {
-        toast("Tính năng tách AI WebGPU chỉ khuyên dùng trên máy tính (Desktop).");
+        toast("Tính năng tách AI chỉ khuyên dùng trên máy tính (Desktop).");
         return;
       }
       const vid = song.video_id;
       if (state.aiSepRunningVid && state.aiSepRunningVid !== vid) {
-        toast("Đang tách AI một bài khác, vui lòng chờ chút...");
+        toast("Đang tách AI một bài khác, vui lòng chờ hoặc nhấn Hủy (✕).");
         return;
       }
       if (state.aiSepRunningVid === vid) {
@@ -1293,53 +1367,103 @@
         if (state.currentSong && state.currentSong.video_id === vid) {
           state.instrumentalMode = true;
           vocalCutEngine.setEnabled(currentDeck(), false);
-          swapDeckUrlPreserveTime(cached.aiBlobUrl, "AI Beat (" + (cached.aiProvider || "WebGPU") + ")");
+          swapDeckUrlPreserveTime(cached.aiBlobUrl, "AI Beat (" + (cached.aiProvider || "WASM CPU") + ")");
           updateInstrumentalButtons();
           toast("Đã chuyển sang Beat AI sạch");
         }
         return;
       }
 
+      const trackTitle = song.title || "Bài hát";
+      this._cancelled = false;
       state.aiSepRunningVid = vid;
       state.aiSepProgressText = "Tải…";
       updateInstrumentalButtons();
-      toast("✨ Đang tải audio & tách beat AI trên máy (lần đầu tải model ~50MB)…");
+      updateAiSepWidget({
+        visible: true,
+        title: "Tách AI: " + trackTitle,
+        stage: "Đang tải audio…",
+        pct: 8,
+      });
 
+      let timeoutTimer = 0;
       try {
         let streamUrl = state.currentSong && state.currentSong.video_id === vid ? state.currentYtmUrl : "";
         if (!streamUrl) {
           const ytp = await ytBridge.call("yt.player", { videoId: vid }, 18000);
           streamUrl = ytp && ytp.url ? ytp.url : "";
         }
+        if (this._cancelled) return;
         if (!streamUrl) throw new Error("Không lấy được link audio YT Music.");
 
         const entry = await ensureYtmAudioBlob(vid, streamUrl);
+        if (this._cancelled) return;
         state.aiSepProgressText = "Giải mã…";
         updateInstrumentalButtons();
+        updateAiSepWidget({
+          visible: true,
+          title: "Tách AI: " + trackTitle,
+          stage: "Giải mã 44.1kHz…",
+          pct: 14,
+        });
+
         const { left, right, sampleRate } = await this._decodeTo44kStereo(entry.origBytes);
+        if (this._cancelled) return;
 
         if (!this.worker) {
-          this.worker = new Worker("/static/client-sep-worker.js?v=2");
+          this.worker = new Worker("/static/client-sep-worker.js?v=3");
         }
         const worker = this.worker;
 
         const msg = await new Promise((resolve, reject) => {
+          this._rejectActive = reject;
+          timeoutTimer = setTimeout(() => {
+            try { worker.terminate(); } catch (_) {}
+            if (this.worker === worker) this.worker = null;
+            reject(new Error("Quá thời gian chờ (3 phút). Đã tự dừng để tránh lag máy."));
+          }, 180000);
+
           worker.onmessage = (ev) => {
             const d = ev.data || {};
             if (d.type === "progress") {
               if (d.pct != null) {
-                state.aiSepProgressText = d.stage === "model" ? ("Model " + d.pct + "%") : (d.pct + "%");
+                const isModel = d.stage === "model";
+                state.aiSepProgressText = isModel ? ("Model " + d.pct + "%") : (d.pct + "%");
                 updateInstrumentalButtons();
+                let stageLabel = "Đang tách beat (WASM CPU)…";
+                if (isModel) {
+                  stageLabel = "Tải model AI (lần đầu) · " + d.pct + "%";
+                } else if (d.stage === "init") {
+                  stageLabel = "Khởi tạo AI trên CPU…";
+                } else if (d.stage === "encode") {
+                  stageLabel = "Đóng gói beat…";
+                } else if (d.etaSeconds && d.etaSeconds > 0) {
+                  stageLabel = "Đang tách (" + (d.provider || "WASM CPU") + ") · còn ~" + d.etaSeconds + "s";
+                } else if (d.chunk && d.totalChunks) {
+                  stageLabel = "Đang tách đoạn " + d.chunk + "/" + d.totalChunks + "…";
+                }
+                updateAiSepWidget({
+                  visible: true,
+                  title: "Tách AI: " + trackTitle,
+                  stage: stageLabel,
+                  pct: d.pct,
+                });
               }
             } else if (d.type === "done") {
+              this._rejectActive = null;
               resolve(d);
+            } else if (d.type === "cancelled") {
+              this._rejectActive = null;
+              reject(new Error("CANCELLED"));
             } else if (d.type === "error") {
+              this._rejectActive = null;
               reject(new Error(d.message || "Lỗi tách beat AI"));
             }
           };
           worker.onerror = (err) => {
+            this._rejectActive = null;
             try { worker.terminate(); } catch (_) {}
-            this.worker = null;
+            if (this.worker === worker) this.worker = null;
             reject(new Error((err && err.message) || "Worker tách beat gặp sự cố"));
           };
           worker.postMessage(
@@ -1351,18 +1475,30 @@
               modelUrl: this.modelUrl,
               modelId: this.modelId,
               mdxParams: this.mdxParams,
-              preferWebGPU: true,
+              preferWebGPU: false,
+              skipVocalsWav: true,
             },
             [left.buffer, right.buffer]
           );
         });
 
+        if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = 0; }
+        if (this._cancelled) return;
+
         const aiBlobUrl = URL.createObjectURL(new Blob([msg.instWav], { type: "audio/wav" }));
-        const aiProvider = msg.provider || "WebGPU";
+        const aiProvider = msg.provider || "WASM CPU";
         _touchLiveCache(vid, { aiBlobUrl, aiProvider });
         state.aiSepRunningVid = "";
         state.aiSepProgressText = "";
         updateInstrumentalButtons();
+        updateAiSepWidget({
+          visible: true,
+          title: "Đã xong: " + trackTitle,
+          stage: "Beat AI sạch (" + msg.elapsedSec + "s · " + aiProvider + ")",
+          pct: 100,
+          status: "done",
+          autoHideMs: 2400,
+        });
         toast(`✨ Tách beat AI xong (${msg.elapsedSec}s · ${aiProvider})!`);
 
         if (state.currentSong && state.currentSong.video_id === vid) {
@@ -1372,10 +1508,24 @@
           updateInstrumentalButtons();
         }
       } catch (err) {
+        if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = 0; }
+        this._rejectActive = null;
+        if (this._cancelled || (err && err.message === "CANCELLED")) {
+          return;
+        }
         state.aiSepRunningVid = "";
         state.aiSepProgressText = "";
         updateInstrumentalButtons();
-        toast("Tách AI lỗi: " + ((err && err.message) || err));
+        const errMsg = (err && err.message) || String(err);
+        updateAiSepWidget({
+          visible: true,
+          title: "Tách AI lỗi",
+          stage: errMsg,
+          pct: 100,
+          status: "error",
+          autoHideMs: 3600,
+        });
+        toast("Tách AI lỗi: " + errMsg);
       }
     },
   };
@@ -1588,6 +1738,8 @@
     state.amllRawLines = [];
     state.lyricsHasSync = false;
     state.lyricsRawPlain = "";
+    state.lyricsSource = "";
+    state.lyricsLoading = song.source === "ytmusic";
     state.activeLyricIdx = -1;
     if (amllPlayer) {
       try {
@@ -1628,6 +1780,8 @@
     };
 
     if (song.source === "ytmusic") {
+      // Request lyrics in parallel (LRCLIB synced + YouTube Music extension) before any fallback
+      fetchYtmLyrics(song);
       if (ytBridge.connected) {
         try {
           const ytp = await ytBridge.call("yt.player", { videoId: vid }, 18000);
@@ -2370,6 +2524,8 @@
       npStage.innerHTML = buildLyricsHtml(false);
       const reqBtn = npStage.querySelector("[data-action='request-lyrics']");
       if (reqBtn) reqBtn.addEventListener("click", requestSyncedLyrics);
+      const ytmBtn = npStage.querySelector("[data-action='fetch-ytm-lyrics']");
+      if (ytmBtn) ytmBtn.addEventListener("click", () => state.currentSong && fetchYtmLyrics(state.currentSong, true));
       return;
     }
     const player = ensureAmllPlayer();
@@ -2489,17 +2645,159 @@
     renderLyrics();
   }
 
+  const ytmLyricsCache = new Map();
+
+  function _cleanTitleForLyrics(raw) {
+    return String(raw || "")
+      .replace(/\s*[\(\[](official\s*(music\s*)?(video|audio|mv|lyric\s*video|visualizer)|lyrics?|audio|mv|hd|4k|remaster(ed)?|prod\.?[^\)\]]*)[\)\]]/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  async function _lookupLrclib(title, artist, durationSec) {
+    const cleanT = _cleanTitleForLyrics(title);
+    const cleanA = String(artist || "").split(/[,;&\/]|feat\.?|ft\.?/i)[0].trim();
+    if (!cleanT) return null;
+    try {
+      const qs = new URLSearchParams({ track_name: cleanT });
+      if (cleanA) qs.set("artist_name", cleanA);
+      if (durationSec && durationSec > 0) qs.set("duration", String(Math.round(durationSec)));
+      const r = await fetch("https://lrclib.net/api/get?" + qs.toString(), { mode: "cors" });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && (d.syncedLyrics || d.plainLyrics)) return d;
+      }
+    } catch (_) {}
+    try {
+      const q = encodeURIComponent((cleanT + " " + cleanA).trim());
+      const r = await fetch("https://lrclib.net/api/search?q=" + q, { mode: "cors" });
+      if (r.ok) {
+        const list = await r.json();
+        if (Array.isArray(list) && list.length) {
+          const scored = list.filter((it) => it && (it.syncedLyrics || it.plainLyrics));
+          const synced = scored.filter((it) => it.syncedLyrics);
+          const pool = synced.length ? synced : scored;
+          if (durationSec && durationSec > 0) {
+            pool.sort((a, b) => Math.abs((a.duration || 0) - durationSec) - Math.abs((b.duration || 0) - durationSec));
+            if (Math.abs((pool[0].duration || 0) - durationSec) <= 12) return pool[0];
+          }
+          if (pool.length) return pool[0];
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function _applyYtmLyricsResult(vid, res) {
+    if (!state.currentSong || state.currentSong.video_id !== vid) return;
+    state.lyricsLoading = false;
+    state.lyricsLines = [];
+    state.amllRawLines = [];
+    state.lyricsHasSync = false;
+    state.lyricsRawPlain = "";
+    state.lyricsSource = (res && res.source) || "";
+    state.lyricsOffsetMs = 0;
+
+    if (res && Array.isArray(res.lines) && res.lines.length) {
+      state.lyricsLines = res.lines;
+      state.amllRawLines = convertLinesToAMLL(res.lines);
+      state.lyricsHasSync = true;
+    } else if (res && res.plain) {
+      state.lyricsRawPlain = String(res.plain).trim();
+    }
+    renderLyrics();
+  }
+
+  async function fetchYtmLyrics(song, forceRefresh) {
+    if (!song || song.source !== "ytmusic") return;
+    const vid = song.video_id;
+    if (!forceRefresh && ytmLyricsCache.has(vid)) {
+      _applyYtmLyricsResult(vid, ytmLyricsCache.get(vid));
+      return;
+    }
+    if (state.currentSong && state.currentSong.video_id === vid) {
+      state.lyricsLoading = true;
+      renderLyrics();
+    }
+
+    const lrclibP = _lookupLrclib(song.title, song.artist, Number(song.duration || 0)).catch(() => null);
+    const ytmP = ytBridge.connected
+      ? ytBridge.call("yt.lyrics", { videoId: vid }, 12000).catch(() => null)
+      : Promise.resolve(null);
+
+    const [lrcRes, ytmRes] = await Promise.all([lrclibP, ytmP]);
+
+    let result = { lines: [], plain: "", source: "" };
+    if (lrcRes && lrcRes.syncedLyrics) {
+      const parsed = parseLrcLyrics(lrcRes.syncedLyrics);
+      if (parsed.length) {
+        result = { lines: parsed, plain: "", source: "LRCLIB (Đồng bộ)" };
+      }
+    }
+    if (!result.lines.length && ytmRes && Array.isArray(ytmRes.syncedLines) && ytmRes.syncedLines.length) {
+      result = {
+        lines: ytmRes.syncedLines,
+        plain: "",
+        source: ytmRes.source || "YouTube Music",
+      };
+    }
+    if (!result.lines.length) {
+      if (ytmRes && ytmRes.plain) {
+        result = {
+          lines: [],
+          plain: ytmRes.plain,
+          source: ytmRes.source || "YouTube Music",
+        };
+      } else if (lrcRes && lrcRes.plainLyrics) {
+        result = {
+          lines: [],
+          plain: lrcRes.plainLyrics,
+          source: "LRCLIB",
+        };
+      }
+    }
+
+    ytmLyricsCache.set(vid, result);
+    if (forceRefresh && state.currentSong && state.currentSong.video_id === vid) {
+      if (result.lines.length) toast("Đã tải lời đồng bộ (" + result.source + ")!");
+      else if (result.plain) toast("Đã tải lời bài hát (" + result.source + ").");
+      else toast("Không tìm thấy lời cho bài hát này.");
+    }
+    _applyYtmLyricsResult(vid, result);
+  }
+
   function buildLyricsHtml(compact) {
     if (!state.currentSong) {
       return `<div class="lyrics-empty">Chọn một bài hát để xem lời đồng bộ.</div>`;
     }
+    if (state.lyricsLoading) {
+      return `<div class="lyrics-empty"><div>Đang tải lời bài hát…</div></div>`;
+    }
     if (!state.lyricsHasSync) {
+      const isYtm = state.currentSong.source === "ytmusic";
+      const srcBadge = state.lyricsSource
+        ? `<span class="lyrics-source-badge">${escapeHtml(state.lyricsSource)}</span>`
+        : "";
+      if (isYtm) {
+        if (state.lyricsRawPlain) {
+          return `<div class="lyrics-plain-wrap">
+            ${srcBadge}
+            <div class="lyrics-plain-box">${escapeHtml(state.lyricsRawPlain)}</div>
+            <button type="button" class="np-pill-btn" data-action="fetch-ytm-lyrics">Thử tìm lại lời đồng bộ</button>
+          </div>`;
+        }
+        return `<div class="lyrics-empty">
+          <div>Chưa có lời cho bài hát này.</div>
+          <button type="button" class="btn-primary" data-action="fetch-ytm-lyrics">Tải lời từ YouTube Music</button>
+        </div>`;
+      }
       const plainHtml = state.lyricsRawPlain
-        ? `<div style="white-space:pre-line;line-height:1.7;text-align:left;max-width:520px;">${escapeHtml(state.lyricsRawPlain)}</div>`
+        ? `<div class="lyrics-plain-box">${escapeHtml(state.lyricsRawPlain)}</div>`
         : "";
       return `<div class="lyrics-empty">
         <div>${state.lyricsRawPlain ? "Lời bài hát chưa đồng bộ theo thời gian." : "Chưa có lời đồng bộ cho bài hát này."}</div>
         <button type="button" class="btn-primary" data-action="request-lyrics">Yêu cầu lời đồng bộ</button>
+        ${srcBadge}
         ${plainHtml}
       </div>`;
     }
@@ -3931,6 +4229,8 @@
         });
         const reqBtn = body.querySelector("[data-action='request-lyrics']");
         if (reqBtn) reqBtn.addEventListener("click", requestSyncedLyrics);
+        const ytmBtn = body.querySelector("[data-action='fetch-ytm-lyrics']");
+        if (ytmBtn) ytmBtn.addEventListener("click", () => state.currentSong && fetchYtmLyrics(state.currentSong, true));
       }
     } else {
       body.classList.remove("drawer-amll-active");
@@ -4456,6 +4756,8 @@
     document.getElementById("np-inst-btn").addEventListener("click", hotSwapInstrumental);
     const aiPill = document.getElementById("np-ai-sep-btn");
     if (aiPill) aiPill.addEventListener("click", () => state.currentSong && aiSepEngine.separateYtmSong(state.currentSong));
+    const aiCancelBtn = document.getElementById("ai-sep-cancel");
+    if (aiCancelBtn) aiCancelBtn.addEventListener("click", () => aiSepEngine.cancel());
     document.getElementById("np-roman-btn").addEventListener("click", () => {
       state.showRoman = !state.showRoman;
       updatePlayerUI();

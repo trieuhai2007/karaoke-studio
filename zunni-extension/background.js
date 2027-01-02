@@ -6,7 +6,7 @@
  * - Live-verified Innertube player fallback chain: IOS 20.10.4 -> ANDROID_VR 1.65.10 -> VISIONOS 0.1 -> WEB_REMIX.
  */
 
-const EXT_VERSION = "2.0.4";
+const EXT_VERSION = "2.0.6";
 const YTM_ORIGIN = "https://music.youtube.com";
 const YTM_CLIENT_VERSION = "1.20251006.03.00";
 const PAGE_DOMAINS = [
@@ -802,6 +802,119 @@ async function handleFetchAudio(payload) {
   };
 }
 
+function _findTimedLyricsData(node, depth = 0) {
+  if (!node || typeof node !== "object" || depth > 14) return null;
+  if (Array.isArray(node.timedLyricsData) && node.timedLyricsData.length) {
+    return node.timedLyricsData;
+  }
+  const values = Array.isArray(node) ? node : Object.values(node);
+  for (const val of values) {
+    if (val && typeof val === "object") {
+      const found = _findTimedLyricsData(val, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+async function handleLyrics(payload, sender) {
+  const videoId = String((payload && payload.videoId) || "").trim();
+  if (!videoId) return { plain: "", syncedLines: [], source: "" };
+  await ensureSwRules();
+  const { headers } = await buildYtmHeaders(sender);
+
+  const nextResp = await fetchWithTimeout(
+    `${YTM_ORIGIN}/youtubei/v1/next?prettyPrint=false`,
+    {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify({ context: webRemixContext(), videoId }),
+    },
+    10000
+  );
+  if (!nextResp.ok) throw new Error(`YT next HTTP ${nextResp.status}`);
+  const nextData = await nextResp.json();
+
+  const tabs =
+    (nextData &&
+      nextData.contents &&
+      nextData.contents.singleColumnMusicWatchNextResultsRenderer &&
+      nextData.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer &&
+      nextData.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer &&
+      nextData.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs) ||
+    [];
+  let browseId = "";
+  for (const t of tabs) {
+    const bid =
+      (t &&
+        t.tabRenderer &&
+        t.tabRenderer.endpoint &&
+        t.tabRenderer.endpoint.browseEndpoint &&
+        t.tabRenderer.endpoint.browseEndpoint.browseId) ||
+      "";
+    if (typeof bid === "string" && bid.startsWith("MPLY")) {
+      browseId = bid;
+      break;
+    }
+  }
+  if (!browseId) {
+    return { plain: "", syncedLines: [], source: "" };
+  }
+
+  const browseResp = await fetchWithTimeout(
+    `${YTM_ORIGIN}/youtubei/v1/browse?prettyPrint=false`,
+    {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify({ context: webRemixContext(), browseId }),
+    },
+    10000
+  );
+  if (!browseResp.ok) throw new Error(`YT lyrics browse HTTP ${browseResp.status}`);
+  const browseData = await browseResp.json();
+
+  const syncedLines = [];
+  const rawTimed = _findTimedLyricsData(browseData);
+  if (Array.isArray(rawTimed)) {
+    for (const item of rawTimed) {
+      const text = String((item && item.lyricLine) || "").trim();
+      const cue = item && item.cueRange;
+      if (!text || !cue) continue;
+      const startMs = Number(cue.startTimeMilliseconds);
+      const endMs = Number(cue.endTimeMilliseconds);
+      if (Number.isFinite(startMs)) {
+        syncedLines.push({
+          start: Math.max(0, startMs / 1000),
+          end: Number.isFinite(endMs) && endMs > startMs ? endMs / 1000 : startMs / 1000 + 3,
+          text,
+        });
+      }
+    }
+  }
+
+  let plain = "";
+  let source = "";
+  const sections =
+    (browseData &&
+      browseData.contents &&
+      browseData.contents.sectionListRenderer &&
+      browseData.contents.sectionListRenderer.contents) ||
+    [];
+  for (const s of sections) {
+    const sh = s && s.musicDescriptionShelfRenderer;
+    if (!sh) continue;
+    const descRuns = (sh.description && sh.description.runs) || [];
+    const footRuns = (sh.footer && sh.footer.runs) || [];
+    plain = descRuns.map((r) => (r && r.text) || "").join("").trim();
+    source = footRuns.map((r) => (r && r.text) || "").join("").trim();
+    if (plain) break;
+  }
+
+  return { plain, syncedLines, source };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const action = msg && msg.action;
   const payload = (msg && msg.payload) || {};
@@ -812,6 +925,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       else if (action === "yt.search") data = await handleSearch(payload, sender);
       else if (action === "yt.library") data = await handleLibrary(payload, sender);
       else if (action === "yt.player") data = await handlePlayer(payload, sender);
+      else if (action === "yt.lyrics") data = await handleLyrics(payload, sender);
       else if (action === "yt.fetch") data = await handleFetch(payload);
       else if (action === "yt.fetchAudio") data = await handleFetchAudio(payload);
       else throw new Error(`Unknown action: ${action}`);

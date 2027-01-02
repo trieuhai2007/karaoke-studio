@@ -15,6 +15,9 @@ let _ortBaseUrl = "";
 let _cachedSession = null;
 let _cachedModelId = "";
 let _cachedProvider = "";
+let _cancelRequested = false;
+
+const _yieldTick = (ms = 12) => new Promise((r) => setTimeout(r, ms));
 
 // ================= MIXED-RADIX FFT (N = M * 2^p) =================
 class MixedRadixFFT {
@@ -417,9 +420,9 @@ function ensureOrtLoaded() {
         _ortBaseUrl = base;
         self.ort.env.wasm.wasmPaths = base;
         self.ort.env.wasm.simd = true;
-        // Multi-threaded WASM requires SharedArrayBuffer (COOP/COEP); keep 1 thread when not crossOriginIsolated
+        // Multi-threaded WASM requires SharedArrayBuffer (COOP/COEP); cap threads safely so CPU never locks up
         self.ort.env.wasm.numThreads = self.crossOriginIsolated
-          ? Math.max(1, Math.min(4, (self.navigator && self.navigator.hardwareConcurrency) || 2))
+          ? Math.max(1, Math.min(2, ((self.navigator && self.navigator.hardwareConcurrency) || 4) - 2))
           : 1;
         self.ort.env.logLevel = "error";
         return;
@@ -448,8 +451,10 @@ async function fetchModelBytesWithCache(modelUrl, modelId, onProgress) {
     cache = null;
   }
 
-  onProgress({ stage: "model", pct: 2, message: `⬇️ Lần đầu: đang tải model AI ${modelId} (~50MB, chỉ tải 1 lần)...` });
-  const resp = await fetch(modelUrl, { credentials: "same-origin" });
+  const sizeHint = modelId === "umxhq_vocals.onnx" ? "~35MB" : "~50MB";
+  onProgress({ stage: "model", pct: 2, message: `⬇️ Lần đầu: đang tải model AI ${modelId} (${sizeHint}, chỉ tải 1 lần)...` });
+  const isCrossOrigin = /^https?:\/\//i.test(modelUrl);
+  const resp = await fetch(modelUrl, { credentials: isCrossOrigin ? "omit" : "same-origin" });
   if (!resp.ok) {
     throw new Error(`Tải model ONNX thất bại (HTTP ${resp.status})`);
   }
@@ -540,6 +545,8 @@ async function getOrCreateSession(modelUrl, modelId, preferWebGPU, onProgress) {
       const session = await self.ort.InferenceSession.create(bytes, {
         executionProviders: [ep],
         graphOptimizationLevel: "all",
+        enableCpuMemArena: true,
+        enableMemPattern: true,
       });
       _cachedSession = session;
       _cachedModelId = modelId;
@@ -643,6 +650,10 @@ async function runMdxSeparation(msg) {
   let chunkIdx = 0;
 
   for (let start = 0; start < totalLen; start += step) {
+    if (_cancelRequested) {
+      self.postMessage({ type: "cancelled" });
+      return;
+    }
     chunkIdx++;
     const end = Math.min(start + chunkSize, totalLen);
     const actualLen = end - start;
@@ -694,6 +705,7 @@ async function runMdxSeparation(msg) {
       etaSeconds: etaSec,
       message: `🖥️ Trình duyệt AI (${providerLabel}) đang tách beat: ${pct}% (${chunkIdx}/${totalChunks})...`,
     });
+    await _yieldTick(8);
   }
 
   // Normalize overlap-add and apply compensate scaling
@@ -751,34 +763,50 @@ async function runMdxSeparation(msg) {
 }
 
 // ================= LIGHTWEIGHT OPEN-UNMIX HQ (UMX-HQ) PIPELINE =================
+// Chunked streaming implementation:
+// - Uses WASM SIMD CPU (avoids WebGPU BiLSTM CPU<->GPU sync storms & compositor freezes).
+// - Uses MixedRadixFFT.transform() (matches class API).
+// - Fixed-size scratch buffers (~15MB RAM instead of ~800MB full-song STFT).
+// - Yields to event loop between chunks & supports cooperative cancellation.
 async function runUmxSeparation(msg) {
-  const { leftBuf, rightBuf, sampleRate, modelUrl, modelId, preferWebGPU } = msg;
+  const { leftBuf, rightBuf, sampleRate, modelUrl, modelId, skipVocalsWav } = msg;
   const origLeft = new Float32Array(leftBuf);
   const origRight = new Float32Array(rightBuf);
   const mixLen = origLeft.length;
 
   const postProg = (p) => self.postMessage({ type: "progress", ...p });
+  // Force WASM SIMD CPU for UMX-HQ BiLSTM model (never WebGPU)
   const { session, provider } = await getOrCreateSession(
     modelUrl,
     modelId,
-    preferWebGPU !== false,
+    false,
     postProg
   );
+
+  if (_cancelRequested) {
+    self.postMessage({ type: "cancelled" });
+    return;
+  }
 
   const nFft = 4096;
   const hop = 1024;
   const nBins = (nFft >> 1) + 1; // 2049
-  const half = nFft >> 1;
+  const half = nFft >> 1; // 2048
   const fft = new MixedRadixFFT(nFft);
+
+  // Periodic Hann window matching torch.hann_window(n_fft, periodic=True)
   const win = new Float64Array(nFft);
+  const winSq = new Float64Array(nFft);
   for (let i = 0; i < nFft; i++) {
-    win[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / nFft));
+    const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / nFft));
+    win[i] = w;
+    winSq[i] = w * w;
   }
 
-  // Reflect-pad both channels by half on each side
-  const padLen = mixLen + nFft;
-  const padL = new Float32Array(padLen);
-  const padR = new Float32Array(padLen);
+  // Reflect-pad both channels by half on each end
+  const totalPadLen = mixLen + nFft;
+  const padL = new Float32Array(totalPadLen);
+  const padR = new Float32Array(totalPadLen);
   padL.set(origLeft, half);
   padR.set(origRight, half);
   for (let i = 0; i < half; i++) {
@@ -790,89 +818,165 @@ async function runUmxSeparation(msg) {
     padR[half + mixLen + i] = origRight[srcR];
   }
 
-  const totalFrames = Math.floor((padLen - nFft) / hop) + 1;
-  const specReL = new Float32Array(nBins * totalFrames);
-  const specImL = new Float32Array(nBins * totalFrames);
-  const specReR = new Float32Array(nBins * totalFrames);
-  const specImR = new Float32Array(nBins * totalFrames);
-  const magAll = new Float32Array(2 * nBins * totalFrames);
+  const totalFrames = Math.floor((totalPadLen - nFft) / hop) + 1;
+  const chunkFrames = 192; // ~4.5s context for BiLSTM
+  const overlapFrames = 48; // ~1.1s smooth overlap
+  const stepFrames = chunkFrames - overlapFrames; // 144
+  const chunkSamples = (chunkFrames - 1) * hop + nFft;
+  const totalChunks = Math.max(1, Math.ceil(totalFrames / stepFrames));
 
-  const fRe = new Float64Array(nFft);
-  const fIm = new Float64Array(nFft);
+  // Fixed-size reusable scratch buffers (~15MB total)
+  const inRe = new Float64Array(nFft);
+  const inIm = new Float64Array(nFft);
+  const outRe = new Float64Array(nFft);
+  const outIm = new Float64Array(nFft);
+  const specReL = new Float32Array(nBins * chunkFrames);
+  const specImL = new Float32Array(nBins * chunkFrames);
+  const specReR = new Float32Array(nBins * chunkFrames);
+  const specImR = new Float32Array(nBins * chunkFrames);
+  const magBuf = new Float32Array(2 * nBins * chunkFrames);
+  const chunkAccL = new Float64Array(chunkSamples);
+  const chunkAccR = new Float64Array(chunkSamples);
+  const chunkWinAcc = new Float64Array(chunkSamples);
 
-  for (let ch = 0; ch < 2; ch++) {
-    const src = ch === 0 ? padL : padR;
-    const outRe = ch === 0 ? specReL : specReR;
-    const outIm = ch === 0 ? specImL : specImR;
-    const chOff = ch * nBins * totalFrames;
-    for (let f = 0; f < totalFrames; f++) {
-      const off = f * hop;
-      for (let i = 0; i < nFft; i++) {
-        fRe[i] = src[off + i] * win[i];
-        fIm[i] = 0;
-      }
-      fft.forward(fRe, fIm);
-      for (let b = 0; b < nBins; b++) {
-        const idx = b * totalFrames + f;
-        const re = fRe[b];
-        const im = fIm[b];
-        outRe[idx] = re;
-        outIm[idx] = im;
-        magAll[chOff + idx] = Math.hypot(re, im);
-      }
-    }
-  }
+  // Output vocal accumulators (length = mixLen)
+  const vocL = new Float32Array(mixLen);
+  const vocR = new Float32Array(mixLen);
+  const outWeight = new Float32Array(mixLen);
 
-  const chunkFrames = 256;
-  const overlapFrames = 64;
-  const step = chunkFrames - overlapFrames;
-  const predMag = new Float32Array(2 * nBins * totalFrames);
-  const weight = new Float32Array(totalFrames);
+  const inputName = (session.inputNames && session.inputNames[0]) || "magnitude";
+  const outputName = (session.outputNames && session.outputNames[0]) || "vocals_magnitude";
+  const providerLabel = provider === "webgpu" ? "WebGPU" : "WASM CPU";
 
-  const inputName = (session.inputNames && session.inputNames[0]) || "input";
-  const outputName = (session.outputNames && session.outputNames[0]) || "output";
-  const providerLabel = provider === "webgpu" ? "WebGPU" : "WASM";
-  const totalChunks = Math.max(1, Math.ceil(totalFrames / step));
   const t0 = Date.now();
   let chunkIdx = 0;
 
-  for (let start = 0; start < totalFrames; start += step) {
-    chunkIdx++;
-    const end = Math.min(start + chunkFrames, totalFrames);
-    const fLen = end - start;
-    const inpBuf = new Float32Array(2 * nBins * fLen);
-    for (let ch = 0; ch < 2; ch++) {
-      const srcChOff = ch * nBins * totalFrames;
-      const dstChOff = ch * nBins * fLen;
-      for (let b = 0; b < nBins; b++) {
-        const s0 = srcChOff + b * totalFrames + start;
-        const d0 = dstChOff + b * fLen;
-        inpBuf.set(magAll.subarray(s0, s0 + fLen), d0);
-      }
+  for (let startFrame = 0; startFrame < totalFrames; startFrame += stepFrames) {
+    if (_cancelRequested) {
+      self.postMessage({ type: "cancelled" });
+      return;
     }
+    chunkIdx++;
+    const endFrame = Math.min(startFrame + chunkFrames, totalFrames);
+    const fLen = endFrame - startFrame;
+    const isFirstChunk = startFrame === 0;
+    const isLastChunk = endFrame >= totalFrames;
 
-    const inputTensor = new self.ort.Tensor("float32", inpBuf, [1, 2, nBins, fLen]);
-    const outputs = await session.run({ [inputName]: inputTensor });
-    const outTensor = outputs[outputName];
-    const outData = outTensor.data;
-
-    for (let f = 0; f < fLen; f++) {
-      let w = fLen > 2 ? 0.5 * (1 - Math.cos((2 * Math.PI * f) / (fLen - 1))) : 1.0;
-      if (chunkIdx === 1 && f < fLen >> 1) w = 1.0;
-      if (end === totalFrames && f >= fLen >> 1) w = 1.0;
-      weight[start + f] += w;
-      for (let ch = 0; ch < 2; ch++) {
-        const dstChOff = ch * nBins * totalFrames;
-        const srcChOff = ch * nBins * fLen;
+    // 1) Forward STFT for this chunk only
+    for (let ch = 0; ch < 2; ch++) {
+      const src = ch === 0 ? padL : padR;
+      const dstRe = ch === 0 ? specReL : specReR;
+      const dstIm = ch === 0 ? specImL : specImR;
+      const chMagOff = ch * nBins * fLen;
+      for (let f = 0; f < fLen; f++) {
+        const off = (startFrame + f) * hop;
+        for (let i = 0; i < nFft; i++) {
+          inRe[i] = src[off + i] * win[i];
+          inIm[i] = 0;
+        }
+        fft.transform(inRe, inIm, outRe, outIm, false);
         for (let b = 0; b < nBins; b++) {
-          const v = outData[srcChOff + b * fLen + f];
-          if (v > 0) predMag[dstChOff + b * totalFrames + start + f] += v * w;
+          const idx = b * fLen + f;
+          const re = outRe[b];
+          const im = outIm[b];
+          dstRe[idx] = re;
+          dstIm[idx] = im;
+          magBuf[chMagOff + idx] = Math.hypot(re, im);
         }
       }
     }
 
-    if (typeof outTensor.dispose === "function") outTensor.dispose();
-    if (typeof inputTensor.dispose === "function") inputTensor.dispose();
+    // 2) Run UMX-HQ ONNX inference
+    const neededLen = 2 * nBins * fLen;
+    const magSlice = fLen === chunkFrames ? magBuf : magBuf.subarray(0, neededLen);
+    const inputTensor = new self.ort.Tensor("float32", magSlice, [1, 2, nBins, fLen]);
+    let outputs;
+    try {
+      outputs = await session.run({ [inputName]: inputTensor });
+    } finally {
+      if (typeof inputTensor.dispose === "function") inputTensor.dispose();
+    }
+
+    if (_cancelRequested) {
+      const ot = outputs && outputs[outputName];
+      if (ot && typeof ot.dispose === "function") ot.dispose();
+      self.postMessage({ type: "cancelled" });
+      return;
+    }
+
+    const outTensor = outputs[outputName];
+    const predMag = outTensor.data;
+
+    // 3) Apply ratio mask & inverse STFT into chunk overlap buffer
+    const curSamples = (fLen - 1) * hop + nFft;
+    chunkAccL.fill(0, 0, curSamples);
+    chunkAccR.fill(0, 0, curSamples);
+    chunkWinAcc.fill(0, 0, curSamples);
+
+    for (let f = 0; f < fLen; f++) {
+      const off = f * hop;
+      for (let i = 0; i < nFft; i++) {
+        chunkWinAcc[off + i] += winSq[i];
+      }
+    }
+
+    try {
+      for (let ch = 0; ch < 2; ch++) {
+        const reArr = ch === 0 ? specReL : specReR;
+        const imArr = ch === 0 ? specImL : specImR;
+        const chOff = ch * nBins * fLen;
+        const acc = ch === 0 ? chunkAccL : chunkAccR;
+
+        for (let f = 0; f < fLen; f++) {
+          for (let b = 0; b < nBins; b++) {
+            const idx = b * fLen + f;
+            const m = magBuf[chOff + idx];
+            const p = predMag[chOff + idx];
+            const ratio = p > 0 ? Math.max(0, Math.min(1, p / (m + 1e-10))) : 0;
+            const vre = reArr[idx] * ratio;
+            const vim = imArr[idx] * ratio;
+            inRe[b] = vre;
+            inIm[b] = vim;
+            if (b > 0 && b < nBins - 1) {
+              inRe[nFft - b] = vre;
+              inIm[nFft - b] = -vim;
+            }
+          }
+          fft.transform(inRe, inIm, outRe, outIm, true);
+          const off = f * hop;
+          for (let i = 0; i < nFft; i++) {
+            acc[off + i] += outRe[i] * win[i];
+          }
+        }
+      }
+    } finally {
+      if (typeof outTensor.dispose === "function") outTensor.dispose();
+    }
+
+    // 4) Normalize chunk & overlap-add into output vocal arrays
+    const padStartSample = startFrame * hop;
+    const validStart = Math.max(half, padStartSample);
+    const validEnd = Math.min(half + mixLen, padStartSample + curSamples);
+    const fadeLen = Math.min(curSamples >> 1, overlapFrames * hop);
+
+    for (let p = validStart; p < validEnd; p++) {
+      const localIdx = p - padStartSample;
+      const outIdx = p - half;
+      const d = chunkWinAcc[localIdx];
+      if (d <= 1e-8) continue;
+
+      let env = 1.0;
+      if (!isFirstChunk && localIdx < fadeLen) {
+        env = 0.5 * (1 - Math.cos((Math.PI * localIdx) / fadeLen));
+      } else if (!isLastChunk && localIdx >= curSamples - fadeLen) {
+        const distFromEnd = curSamples - 1 - localIdx;
+        env = 0.5 * (1 - Math.cos((Math.PI * distFromEnd) / fadeLen));
+      }
+
+      vocL[outIdx] += (chunkAccL[localIdx] / d) * env;
+      vocR[outIdx] += (chunkAccR[localIdx] / d) * env;
+      outWeight[outIdx] += env;
+    }
 
     const pct = Math.min(96, Math.round((chunkIdx / totalChunks) * 90) + 5);
     const elapsedSec = (Date.now() - t0) / 1000;
@@ -884,82 +988,72 @@ async function runUmxSeparation(msg) {
       chunk: chunkIdx,
       totalChunks,
       etaSeconds: etaSec,
-      message: `⚡ Open-Unmix HQ (${providerLabel}) đang tách siêu tốc: ${pct}% (${chunkIdx}/${totalChunks})...`,
+      message: `⚡ Open-Unmix HQ (${providerLabel}) đang tách: ${pct}% (${chunkIdx}/${totalChunks})...`,
     });
+
+    // Yield to browser event loop so UI, audio playback & OS never freeze
+    await _yieldTick(16);
   }
 
-  // Inverse STFT with ratio mask for vocals & instrumental = mix - vocals
-  const vocL = new Float32Array(mixLen);
-  const vocR = new Float32Array(mixLen);
+  if (_cancelRequested) {
+    self.postMessage({ type: "cancelled" });
+    return;
+  }
+
+  // Finalize vocals & compute instrumental = mix - vocals
   const instL = new Float32Array(mixLen);
   const instR = new Float32Array(mixLen);
-  const acc = new Float64Array(padLen);
-  const winAcc = new Float64Array(padLen);
-
-  for (let ch = 0; ch < 2; ch++) {
-    acc.fill(0);
-    winAcc.fill(0);
-    const chOff = ch * nBins * totalFrames;
-    const reArr = ch === 0 ? specReL : specReR;
-    const imArr = ch === 0 ? specImL : specImR;
-    for (let f = 0; f < totalFrames; f++) {
-      const wNorm = weight[f] > 1e-8 ? weight[f] : 1.0;
-      for (let b = 0; b < nBins; b++) {
-        const idx = b * totalFrames + f;
-        const m = magAll[chOff + idx];
-        const p = predMag[chOff + idx] / wNorm;
-        const ratio = Math.max(0, Math.min(1, p / (m + 1e-10)));
-        const vre = reArr[idx] * ratio;
-        const vim = imArr[idx] * ratio;
-        fRe[b] = vre;
-        fIm[b] = vim;
-        if (b > 0 && b < nBins - 1) {
-          fRe[nFft - b] = vre;
-          fIm[nFft - b] = -vim;
-        }
-      }
-      fft.inverse(fRe, fIm);
-      const off = f * hop;
-      for (let i = 0; i < nFft; i++) {
-        const w = win[i];
-        acc[off + i] += fRe[i] * w;
-        winAcc[off + i] += w * w;
-      }
-    }
-    const outVoc = ch === 0 ? vocL : vocR;
-    const outInst = ch === 0 ? instL : instR;
-    const origCh = ch === 0 ? origLeft : origRight;
-    for (let i = 0; i < mixLen; i++) {
-      const d = winAcc[half + i];
-      const v = d > 1e-8 ? Math.max(-1, Math.min(1, acc[half + i] / d)) : 0;
-      outVoc[i] = v;
-      outInst[i] = Math.max(-1, Math.min(1, origCh[i] - v));
-    }
+  for (let i = 0; i < mixLen; i++) {
+    const w = outWeight[i] > 1e-8 ? outWeight[i] : 1.0;
+    const vL = Math.max(-1, Math.min(1, vocL[i] / w));
+    const vR = Math.max(-1, Math.min(1, vocR[i] / w));
+    vocL[i] = vL;
+    vocR[i] = vR;
+    instL[i] = Math.max(-1, Math.min(1, origLeft[i] - vL));
+    instR[i] = Math.max(-1, Math.min(1, origRight[i] - vR));
   }
 
   postProg({
     stage: "encode",
     provider: providerLabel,
     pct: 97,
-    message: "📦 Đang đóng gói nhạc nền & giọng hát...",
+    message: skipVocalsWav ? "📦 Đang đóng gói nhạc nền…" : "📦 Đang đóng gói nhạc nền & giọng hát…",
   });
   const instWav = encodeWavStereo16(instL, instR, sampleRate);
-  const vocWav = encodeWavMonoHalfRate16(vocL, vocR, sampleRate);
-  self.postMessage(
-    {
-      type: "done",
-      provider: providerLabel,
-      elapsedSec: Math.round((Date.now() - t0) / 100) / 10,
-      instWav,
-      vocWav,
-    },
-    [instWav, vocWav]
-  );
+  if (skipVocalsWav) {
+    self.postMessage(
+      {
+        type: "done",
+        provider: providerLabel,
+        elapsedSec: Math.round((Date.now() - t0) / 100) / 10,
+        instWav,
+        vocWav: null,
+      },
+      [instWav]
+    );
+  } else {
+    const vocWav = encodeWavMonoHalfRate16(vocL, vocR, sampleRate);
+    self.postMessage(
+      {
+        type: "done",
+        provider: providerLabel,
+        elapsedSec: Math.round((Date.now() - t0) / 100) / 10,
+        instWav,
+        vocWav,
+      },
+      [instWav, vocWav]
+    );
+  }
 }
 
 self.onmessage = async (ev) => {
   const msg = ev.data || {};
+  if (msg.type === "cancel") {
+    _cancelRequested = true;
+    return;
+  }
   if (msg.type === "separate") {
+    _cancelRequested = false;
     try {
       const arch = msg.mdxParams && msg.mdxParams.arch;
       if (arch === "umxhq" || msg.modelId === "umxhq_vocals.onnx") {
@@ -968,10 +1062,14 @@ self.onmessage = async (ev) => {
         await runMdxSeparation(msg);
       }
     } catch (err) {
-      self.postMessage({
-        type: "error",
-        message: err && err.message ? err.message : String(err),
-      });
+      if (_cancelRequested) {
+        self.postMessage({ type: "cancelled" });
+      } else {
+        self.postMessage({
+          type: "error",
+          message: err && err.message ? err.message : String(err),
+        });
+      }
     }
   }
 };

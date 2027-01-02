@@ -2687,3 +2687,177 @@ body.np-is-open .app-shell {
   border: 1px solid rgba(52, 211, 153, 0.55);
   color: #D1FAE5;
 }
+
+/* =====================================================================
+   v0.5.7.0 — Compact Bottom-Right AI Separation Progress Widget
+   ===================================================================== */
+@keyframes aiSepDotPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.65; }
+}
+.ai-sep-widget {
+  position: fixed;
+  right: 18px;
+  bottom: calc(var(--player-h) + 16px);
+  width: 288px;
+  max-width: calc(100vw - 24px);
+  z-index: 290;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: rgba(22, 22, 28, 0.90);
+  color: #F5F5F7;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transition: opacity 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+}
+.ai-sep-widget.hidden {
+  display: none;
+}
+.ai-sep-widget.done {
+  border-color: rgba(52, 211, 153, 0.55);
+}
+.ai-sep-widget.error {
+  border-color: rgba(248, 113, 113, 0.6);
+}
+.ai-sep-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.ai-sep-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.ai-sep-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #A855F7;
+  animation: aiSepDotPulse 1.3s ease-in-out infinite;
+}
+.ai-sep-widget.done .ai-sep-dot {
+  background: #10B981;
+  animation: none;
+}
+.ai-sep-widget.error .ai-sep-dot {
+  background: #EF4444;
+  animation: none;
+}
+.ai-sep-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ai-sep-cancel {
+  width: 22px;
+  height: 22px;
+  border-radius: 99px;
+  border: none;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.ai-sep-cancel:hover {
+  background: rgba(239, 68, 68, 0.85);
+  color: #fff;
+}
+.ai-sep-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: rgba(245, 245, 247, 0.72);
+  margin-bottom: 7px;
+}
+.ai-sep-stage {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ai-sep-pct {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #F5F5F7;
+  flex-shrink: 0;
+}
+.ai-sep-bar-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.ai-sep-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #A855F7 0%, #EC4899 100%);
+  transition: width 0.22s ease;
+}
+.ai-sep-widget.done .ai-sep-bar-fill {
+  background: #10B981;
+}
+.ai-sep-widget.error .ai-sep-bar-fill {
+  background: #EF4444;
+}
+
+/* Plain Lyrics Styling (YT Music / LRCLIB plain fallback) */
+.lyrics-plain-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 6px 4px 28px;
+}
+.lyrics-plain-box {
+  width: 100%;
+  white-space: pre-line;
+  line-height: 1.75;
+  font-size: 15.5px;
+  font-weight: 500;
+  text-align: left;
+  opacity: 0.92;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+.lyrics-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.10);
+  opacity: 0.78;
+}
+
+@media (max-width: 767px) {
+  .ai-sep-widget {
+    right: 12px;
+    bottom: calc(var(--player-h) + 68px);
+    width: calc(100vw - 24px);
+    max-width: 320px;
+  }
+}
