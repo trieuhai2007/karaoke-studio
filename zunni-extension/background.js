@@ -6,7 +6,7 @@
  * - Live-verified Innertube player fallback chain: IOS 20.10.4 -> ANDROID_VR 1.65.10 -> VISIONOS 0.1 -> WEB_REMIX.
  */
 
-const EXT_VERSION = "2.0.6";
+const EXT_VERSION = "2.0.7";
 const YTM_ORIGIN = "https://music.youtube.com";
 const YTM_CLIENT_VERSION = "1.20251006.03.00";
 const PAGE_DOMAINS = [
@@ -421,7 +421,17 @@ function bestThumb(thumbObj) {
     [];
   if (!Array.isArray(arr) || !arr.length) return "";
   const sorted = arr.slice().sort((a, b) => (b.width || 0) - (a.width || 0));
-  return sorted[0].url || "";
+  let url = String(sorted[0].url || "").trim();
+  if (/googleusercontent\.com|ggpht\.com/i.test(url)) {
+    if (/=w\d+-h\d+[^&]*/i.test(url)) {
+      url = url.replace(/=w\d+-h\d+[^&]*/i, "=w800-h800-l90-rj");
+    } else if (/=s\d+[^&]*/i.test(url)) {
+      url = url.replace(/=s\d+[^&]*/i, "=s800-c-k-c0x00ffffff-no-rj");
+    }
+  } else if (/i\.ytimg\.com\/vi\/[^/]+\/(default|mqdefault|hqdefault)\.jpg/i.test(url)) {
+    url = url.replace(/\/(default|mqdefault|hqdefault)\.jpg/i, "/sddefault.jpg");
+  }
+  return url;
 }
 
 function extractSongs(root, limit = 50) {

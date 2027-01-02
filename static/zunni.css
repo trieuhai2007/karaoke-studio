@@ -2817,6 +2817,50 @@ body.np-is-open .app-shell {
 .ai-sep-widget.error .ai-sep-bar-fill {
   background: #EF4444;
 }
+.ai-sep-confirm {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ai-sep-confirm.hidden {
+  display: none;
+}
+.ai-sep-confirm-msg {
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgba(253, 230, 138, 0.92);
+}
+.ai-sep-confirm-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.ai-sep-cbtn {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.10);
+  color: #F5F5F7;
+  border-radius: 99px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.ai-sep-cbtn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+.ai-sep-cbtn.danger {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(239, 68, 68, 0.24);
+  color: #FEE2E2;
+}
+.ai-sep-cbtn.danger:hover {
+  background: rgba(239, 68, 68, 0.82);
+  color: #fff;
+}
 
 /* Plain Lyrics Styling (YT Music / LRCLIB plain fallback) */
 .lyrics-plain-wrap {

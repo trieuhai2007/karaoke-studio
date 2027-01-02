@@ -209,10 +209,25 @@
     return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   }
 
+  function upgradeYtmThumb(url) {
+    if (!url || typeof url !== "string") return "";
+    let u = url.trim();
+    if (/googleusercontent\.com|ggpht\.com/i.test(u)) {
+      if (/=w\d+-h\d+[^&]*/i.test(u)) {
+        u = u.replace(/=w\d+-h\d+[^&]*/i, "=w800-h800-l90-rj");
+      } else if (/=s\d+[^&]*/i.test(u)) {
+        u = u.replace(/=s\d+[^&]*/i, "=s800-c-k-c0x00ffffff-no-rj");
+      }
+    } else if (/i\.ytimg\.com\/vi\/[^/]+\/(default|mqdefault|hqdefault)\.jpg/i.test(u)) {
+      u = u.replace(/\/(default|mqdefault|hqdefault)\.jpg/i, "/sddefault.jpg");
+    }
+    return u;
+  }
+
   function thumbUrl(vid) {
     if (!vid) return fallbackThumbDataUrl("empty");
     const s = state.songById.get(vid);
-    if (s && s.thumbUrlOverride) return s.thumbUrlOverride;
+    if (s && s.thumbUrlOverride) return upgradeYtmThumb(s.thumbUrlOverride);
     return (state.apiBase || "") + "/api/thumb/" + encodeURIComponent(vid);
   }
 
@@ -307,7 +322,7 @@
           existing.artistRaw = r.artist || existing.artistRaw || "";
           if (!existing.album && r.album) existing.album = String(r.album);
           if (!existing.duration && r.duration) existing.duration = Number(r.duration || 0);
-          if (!existing.thumbUrlOverride && r.thumbnail) existing.thumbUrlOverride = r.thumbnail;
+          if (!existing.thumbUrlOverride && r.thumbnail) existing.thumbUrlOverride = upgradeYtmThumb(r.thumbnail);
           existing._searchNorm = normalizeText(existing.title + " " + existing.artist);
         }
         out.push(existing);
@@ -330,7 +345,7 @@
         has_lyrics: false,
         playable: true,
         source: "ytmusic",
-        thumbUrlOverride: r.thumbnail || "",
+        thumbUrlOverride: upgradeYtmThumb(r.thumbnail || ""),
         _searchNorm: normalizeText((r.title || "") + " " + (r.artist || "")),
       };
       state.songById.set(vid, song);
@@ -1246,6 +1261,8 @@
     if (!o.visible) {
       widget.classList.add("hidden");
       widget.classList.remove("done", "error");
+      const cf = document.getElementById("ai-sep-confirm");
+      if (cf) cf.classList.add("hidden");
       return;
     }
     widget.classList.remove("hidden", "done", "error");
@@ -1263,7 +1280,12 @@
     const pct = Math.max(0, Math.min(100, Math.round(Number(o.pct || 0))));
     if (pctEl) pctEl.textContent = pct + "%";
     if (fillEl) fillEl.style.width = pct + "%";
-    if (cancelBtn) cancelBtn.style.visibility = o.status === "done" || o.status === "error" ? "hidden" : "visible";
+    if (cancelBtn) cancelBtn.style.visibility = o.hideCancel || o.status === "done" || o.status === "error" ? "hidden" : "visible";
+
+    if (o.status === "done" || o.status === "error") {
+      const cf = document.getElementById("ai-sep-confirm");
+      if (cf) cf.classList.add("hidden");
+    }
 
     if (o.autoHideMs && o.autoHideMs > 0) {
       _aiSepWidgetHideTimer = setTimeout(() => {
@@ -1277,8 +1299,11 @@
   const aiSepEngine = {
     worker: null,
     _cancelled: false,
+    _stopping: false,
+    _confirmOpen: false,
     _rejectActive: null,
     _killTimer: 0,
+    _pendingReason: "",
     modelId: "umxhq_vocals.onnx",
     modelUrl: "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx",
     mdxParams: {
@@ -1290,14 +1315,57 @@
       compensate: 1.0,
       primary_stem: "Vocals",
     },
-    cancel() {
-      if (!state.aiSepRunningVid && !this.worker) {
+    promptCancel() {
+      if (!state.aiSepRunningVid || this._stopping) return;
+      const cf = document.getElementById("ai-sep-confirm");
+      if (!cf) {
+        this.cancel({ reason: "Đã dừng tách beat AI an toàn." });
+        return;
+      }
+      this._confirmOpen = !this._confirmOpen;
+      cf.classList.toggle("hidden", !this._confirmOpen);
+    },
+    dismissCancelPrompt() {
+      this._confirmOpen = false;
+      const cf = document.getElementById("ai-sep-confirm");
+      if (cf) cf.classList.add("hidden");
+    },
+    _finishCancel() {
+      if (this._killTimer) {
+        clearTimeout(this._killTimer);
+        this._killTimer = 0;
+      }
+      const msg = this._pendingReason || "Đã dừng tách beat AI an toàn.";
+      this._pendingReason = "";
+      this._stopping = false;
+      this._confirmOpen = false;
+      state.aiSepRunningVid = "";
+      state.aiSepProgressText = "";
+      state.aiSepPct = 0;
+      updateInstrumentalButtons();
+      updateAiSepWidget({ visible: false });
+      toast(msg);
+    },
+    cancel(opts) {
+      this.dismissCancelPrompt();
+      const reason = (opts && opts.reason) || "Đã dừng tách beat AI an toàn.";
+      if (!state.aiSepRunningVid && !this._stopping) {
         updateAiSepWidget({ visible: false });
         return;
       }
       this._cancelled = true;
+      this._pendingReason = reason;
+
       const w = this.worker;
-      if (w) {
+      if (w && this._rejectActive) {
+        // Graceful stop: let worker finish current chunk & dispose ONNX tensors without force-kill lag
+        this._stopping = true;
+        updateAiSepWidget({
+          visible: true,
+          stage: "Đang dừng an toàn (dọn RAM)…",
+          pct: state.aiSepPct || 0,
+          hideCancel: true,
+        });
         try { w.postMessage({ type: "cancel" }); } catch (_) {}
         if (this._killTimer) clearTimeout(this._killTimer);
         this._killTimer = setTimeout(() => {
@@ -1305,19 +1373,23 @@
             try { w.terminate(); } catch (_) {}
             this.worker = null;
           }
-          this._killTimer = 0;
-        }, 250);
+          if (this._rejectActive) {
+            const rej = this._rejectActive;
+            this._rejectActive = null;
+            rej(new Error("CANCELLED"));
+          }
+          this._finishCancel();
+        }, 4500);
+        return;
       }
+
+      // Not inside worker inference yet (fetching/decoding audio) — stop immediately
       if (this._rejectActive) {
         const rej = this._rejectActive;
         this._rejectActive = null;
         rej(new Error("CANCELLED"));
       }
-      state.aiSepRunningVid = "";
-      state.aiSepProgressText = "";
-      updateInstrumentalButtons();
-      updateAiSepWidget({ visible: false });
-      toast("Đã hủy tách beat AI.");
+      this._finishCancel();
     },
     async _decodeTo44kStereo(bytes) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -1375,9 +1447,16 @@
       }
 
       const trackTitle = song.title || "Bài hát";
+      if (this._stopping) {
+        toast("Đang dọn RAM từ bài trước, vui lòng đợi 1–2 giây...");
+        return;
+      }
       this._cancelled = false;
+      this._stopping = false;
+      this.dismissCancelPrompt();
       state.aiSepRunningVid = vid;
       state.aiSepProgressText = "Tải…";
+      state.aiSepPct = 0;
       updateInstrumentalButtons();
       updateAiSepWidget({
         visible: true,
@@ -1428,6 +1507,9 @@
             if (d.type === "progress") {
               if (d.pct != null) {
                 const isModel = d.stage === "model";
+                if (!isModel && (d.stage === "separate" || d.stage === "encode")) {
+                  state.aiSepPct = Math.max(0, Math.min(100, Number(d.pct || 0)));
+                }
                 state.aiSepProgressText = isModel ? ("Model " + d.pct + "%") : (d.pct + "%");
                 updateInstrumentalButtons();
                 let stageLabel = "Đang tách beat (WASM CPU)…";
@@ -1442,12 +1524,14 @@
                 } else if (d.chunk && d.totalChunks) {
                   stageLabel = "Đang tách đoạn " + d.chunk + "/" + d.totalChunks + "…";
                 }
-                updateAiSepWidget({
-                  visible: true,
-                  title: "Tách AI: " + trackTitle,
-                  stage: stageLabel,
-                  pct: d.pct,
-                });
+                if (!this._stopping) {
+                  updateAiSepWidget({
+                    visible: true,
+                    title: "Tách AI: " + trackTitle,
+                    stage: stageLabel,
+                    pct: d.pct,
+                  });
+                }
               }
             } else if (d.type === "done") {
               this._rejectActive = null;
@@ -1455,6 +1539,7 @@
             } else if (d.type === "cancelled") {
               this._rejectActive = null;
               reject(new Error("CANCELLED"));
+              if (this._stopping) this._finishCancel();
             } else if (d.type === "error") {
               this._rejectActive = null;
               reject(new Error(d.message || "Lỗi tách beat AI"));
@@ -1490,6 +1575,7 @@
         _touchLiveCache(vid, { aiBlobUrl, aiProvider });
         state.aiSepRunningVid = "";
         state.aiSepProgressText = "";
+        state.aiSepPct = 0;
         updateInstrumentalButtons();
         updateAiSepWidget({
           visible: true,
@@ -1515,6 +1601,7 @@
         }
         state.aiSepRunningVid = "";
         state.aiSepProgressText = "";
+        state.aiSepPct = 0;
         updateInstrumentalButtons();
         const errMsg = (err && err.message) || String(err);
         updateAiSepWidget({
@@ -1712,6 +1799,14 @@
     const opts = options || {};
     const vid = song.video_id;
     const isCrossfade = Boolean(opts.crossfade);
+
+    // Smart track-switch rule for on-device AI separation:
+    // <= 50% -> gracefully auto-cancel to save CPU/RAM; > 50% -> finish in background & cache
+    if (state.aiSepRunningVid && state.aiSepRunningVid !== vid && !aiSepEngine._stopping) {
+      if ((state.aiSepPct || 0) <= 50) {
+        aiSepEngine.cancel({ reason: "Đã tự dừng tách AI (≤50%) khi chuyển bài." });
+      }
+    }
 
     if (opts.context) state.playbackContext = opts.context;
     if (Array.isArray(opts.queue)) state.queue = opts.queue.slice();
@@ -4757,7 +4852,11 @@
     const aiPill = document.getElementById("np-ai-sep-btn");
     if (aiPill) aiPill.addEventListener("click", () => state.currentSong && aiSepEngine.separateYtmSong(state.currentSong));
     const aiCancelBtn = document.getElementById("ai-sep-cancel");
-    if (aiCancelBtn) aiCancelBtn.addEventListener("click", () => aiSepEngine.cancel());
+    if (aiCancelBtn) aiCancelBtn.addEventListener("click", () => aiSepEngine.promptCancel());
+    const aiConfirmKeep = document.getElementById("ai-sep-confirm-keep");
+    if (aiConfirmKeep) aiConfirmKeep.addEventListener("click", () => aiSepEngine.dismissCancelPrompt());
+    const aiConfirmStop = document.getElementById("ai-sep-confirm-stop");
+    if (aiConfirmStop) aiConfirmStop.addEventListener("click", () => aiSepEngine.cancel({ reason: "Đã dừng tách beat AI an toàn." }));
     document.getElementById("np-roman-btn").addEventListener("click", () => {
       state.showRoman = !state.showRoman;
       updatePlayerUI();
