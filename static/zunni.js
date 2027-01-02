@@ -64,6 +64,7 @@
     shuffle: false,
     repeatMode: "off", // 'off' | 'all' | 'one'
     volume: 1,
+    vocalVolume: 0,
     muted: false,
     queue: [],
     historyPlayed: [],
@@ -109,6 +110,7 @@
       crossfadeSec: 3,
       autoplay: true,
       defaultInstrumental: false,
+      aiModel: "umxhq", // 'umxhq' | 'mdx_hq5'
       apiOverride: "",
     }),
   };
@@ -873,6 +875,7 @@
         const cur = this.currentTime;
         const dur = this.duration;
         updateProgressUI(cur, dur);
+      vocalMixer.sync(false);
         if (state.sleepEndTime > 0) {
           const remainMs = state.sleepEndTime - Date.now();
           if (remainMs <= 10000 && remainMs > 0) {
@@ -1113,6 +1116,7 @@
       if (old) {
         if (old.origBlobUrl) { try { URL.revokeObjectURL(old.origBlobUrl); } catch (_) {} }
         if (old.aiBlobUrl) { try { URL.revokeObjectURL(old.aiBlobUrl); } catch (_) {} }
+        if (old.aiVocBlobUrl) { try { URL.revokeObjectURL(old.aiVocBlobUrl); } catch (_) {} }
       }
     }
     return entry;
@@ -1224,7 +1228,19 @@
       this.nodesByDeck.set(deck, entry);
       return entry;
     },
-    setEnabled(deck, enabled) {
+    isActive(deck) {
+      const node = deck && this.nodesByDeck.get(deck);
+      return Boolean(node && node.enabled);
+    },
+    setVocalMix(deck, mix01) {
+      const node = deck && this.nodesByDeck.get(deck);
+      if (!node || !node.enabled || !this.ctx) return;
+      const mix = Math.max(0, Math.min(1, Number(mix01) || 0));
+      const now = this.ctx.currentTime;
+      node.dryGain.gain.setTargetAtTime(mix, now, 0.03);
+      node.wetGain.gain.setTargetAtTime(1 - mix, now, 0.03);
+    },
+    setEnabled(deck, enabled, vocalMix) {
       if (!deck) return;
       if (!enabled && !this.nodesByDeck.has(deck)) return;
       try {
@@ -1234,12 +1250,138 @@
           this.ctx.resume().catch(() => {});
         }
         const now = this.ctx.currentTime;
+        const mix = Math.max(0, Math.min(1, vocalMix != null ? Number(vocalMix) : Number(state.vocalVolume || 0)));
         node.enabled = Boolean(enabled);
-        node.dryGain.gain.setTargetAtTime(enabled ? 0 : 1, now, 0.035);
-        node.wetGain.gain.setTargetAtTime(enabled ? 1 : 0, now, 0.035);
+        node.dryGain.gain.setTargetAtTime(enabled ? mix : 1, now, 0.035);
+        node.wetGain.gain.setTargetAtTime(enabled ? (1 - mix) : 0, now, 0.035);
       } catch (err) {
         console.warn("[VocalCut]", err);
       }
+    },
+  };
+
+  const vocalMixer = {
+    el: null,
+    _getEl() {
+      if (!this.el) this.el = document.getElementById("audio-vocal-deck");
+      return this.el;
+    },
+    hasTrack() {
+      const v = this._getEl();
+      return Boolean(v && v.getAttribute("src"));
+    },
+    attach(url) {
+      const v = this._getEl();
+      if (!v) return;
+      if (!url) {
+        this.detach();
+        return;
+      }
+      if (v.getAttribute("src") !== url) {
+        v.src = url;
+        v.load();
+      }
+      this.applyVolume();
+      this.sync(true);
+    },
+    detach() {
+      const v = this._getEl();
+      if (!v) return;
+      try { v.pause(); } catch (_) {}
+      v.removeAttribute("src");
+    },
+    applyVolume() {
+      const v = this._getEl();
+      if (!v) return;
+      const vv = Math.max(0, Math.min(1, Number(state.vocalVolume || 0)));
+      v.volume = state.muted ? 0 : Math.max(0, Math.min(1, (state.volume || 1) * vv));
+      if (vv <= 0.005) {
+        try { v.pause(); } catch (_) {}
+      } else if (state.instrumentalMode && !state.useYtIframe && v.getAttribute("src")) {
+        this.sync(false);
+      }
+    },
+    sync(forceSeek) {
+      const v = this._getEl();
+      const main = currentDeck();
+      if (!v || !v.getAttribute("src") || !main) return;
+      const vv = Math.max(0, Math.min(1, Number(state.vocalVolume || 0)));
+      if (!state.instrumentalMode || state.useYtIframe || main.paused || vv <= 0.005) {
+        try { if (!v.paused) v.pause(); } catch (_) {}
+        return;
+      }
+      v.playbackRate = main.playbackRate || 1;
+      v.volume = state.muted ? 0 : Math.max(0, Math.min(1, (state.volume || 1) * vv));
+      const drift = Math.abs((v.currentTime || 0) - (main.currentTime || 0));
+      if (forceSeek || drift > 0.14) {
+        try { v.currentTime = Math.max(0, main.currentTime || 0); } catch (_) {}
+      }
+      if (v.paused) v.play().catch(() => {});
+    },
+  };
+
+  function updateVocalControlUI() {
+    const row = document.getElementById("np-vocal-row");
+    const slider = document.getElementById("np-vocal-slider");
+    const valEl = document.getElementById("np-vocal-val");
+    if (!row) return;
+    const pct = Math.round(Math.max(0, Math.min(1, Number(state.vocalVolume || 0))) * 100);
+    if (slider) slider.value = String(pct);
+    if (valEl) valEl.textContent = pct + "%";
+    const canControl = Boolean(
+      state.currentSong &&
+      state.instrumentalMode &&
+      !state.useYtIframe &&
+      (vocalCutEngine.isActive(currentDeck()) ||
+        vocalMixer.hasTrack() ||
+        (state.currentDetail && state.currentDetail.vocals_url))
+    );
+    row.classList.toggle("hidden", !canControl);
+  }
+
+  function setVocalVolume(val01) {
+    state.vocalVolume = Math.max(0, Math.min(1, Number(val01) || 0));
+    vocalCutEngine.setVocalMix(currentDeck(), state.vocalVolume);
+    vocalMixer.applyVolume();
+    updateVocalControlUI();
+  }
+
+  const AI_SEP_MODELS = {
+    umxhq: {
+      key: "umxhq",
+      label: "Open-Unmix HQ",
+      shortLabel: "UMX-HQ",
+      sizeLabel: "~34 MB",
+      modelId: "umxhq_vocals.onnx",
+      modelUrl: "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx",
+      preferWebGPU: false,
+      mdxParams: {
+        arch: "umxhq",
+        n_fft: 4096,
+        hop_length: 1024,
+        dim_f: 2049,
+        dim_t: 256,
+        compensate: 1.0,
+        primary_stem: "Vocals",
+      },
+    },
+    mdx_hq5: {
+      key: "mdx_hq5",
+      label: "UVR MDX-Net Inst HQ 5",
+      shortLabel: "MDX-HQ5",
+      sizeLabel: "~56 MB",
+      modelId: "UVR-MDX-NET-Inst_HQ_5.onnx",
+      modelUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/UVR-MDX-NET-Inst_HQ_5.onnx",
+      preferWebGPU: true,
+      mdxParams: {
+        arch: "mdx",
+        n_fft: 6144,
+        hop_length: 1024,
+        dim_f: 3072,
+        dim_t: 256,
+        compensate: 1.035,
+        primary_stem: "Instrumental",
+      },
     },
   };
 
@@ -1306,14 +1448,9 @@
     _pendingReason: "",
     modelId: "umxhq_vocals.onnx",
     modelUrl: "https://huggingface.co/MixDirective/open-unmix-umxhq-vocals-onnx/resolve/main/model.onnx",
-    mdxParams: {
-      arch: "umxhq",
-      n_fft: 4096,
-      hop_length: 1024,
-      dim_f: 2049,
-      dim_t: 256,
-      compensate: 1.0,
-      primary_stem: "Vocals",
+    mdxParams: AI_SEP_MODELS.umxhq.mdxParams,
+    getSelectedModel() {
+      return AI_SEP_MODELS[state.prefs.aiModel] || AI_SEP_MODELS.umxhq;
     },
     promptCancel() {
       if (!state.aiSepRunningVid || this._stopping) return;
@@ -1434,14 +1571,17 @@
         return;
       }
 
+      const modelCfg = this.getSelectedModel();
       const cached = liveInstCache.get(vid);
-      if (cached && cached.aiBlobUrl) {
+      if (cached && cached.aiBlobUrl && cached.aiModelKey === modelCfg.key) {
         if (state.currentSong && state.currentSong.video_id === vid) {
           state.instrumentalMode = true;
           vocalCutEngine.setEnabled(currentDeck(), false);
-          swapDeckUrlPreserveTime(cached.aiBlobUrl, "AI Beat (" + (cached.aiProvider || "WASM CPU") + ")");
+          swapDeckUrlPreserveTime(cached.aiBlobUrl, "AI Beat · " + modelCfg.shortLabel);
+          if (cached.aiVocBlobUrl) vocalMixer.attach(cached.aiVocBlobUrl);
           updateInstrumentalButtons();
-          toast("Đã chuyển sang Beat AI sạch");
+          updateVocalControlUI();
+          toast("Đã chuyển sang Beat AI sạch (" + modelCfg.shortLabel + ")");
         }
         return;
       }
@@ -1557,11 +1697,11 @@
               leftBuf: left.buffer,
               rightBuf: right.buffer,
               sampleRate,
-              modelUrl: this.modelUrl,
-              modelId: this.modelId,
-              mdxParams: this.mdxParams,
-              preferWebGPU: false,
-              skipVocalsWav: true,
+              modelUrl: modelCfg.modelUrl,
+              modelId: modelCfg.modelId,
+              mdxParams: modelCfg.mdxParams,
+              preferWebGPU: modelCfg.preferWebGPU,
+              skipVocalsWav: false,
             },
             [left.buffer, right.buffer]
           );
@@ -1571,8 +1711,9 @@
         if (this._cancelled) return;
 
         const aiBlobUrl = URL.createObjectURL(new Blob([msg.instWav], { type: "audio/wav" }));
+        const aiVocBlobUrl = msg.vocWav ? URL.createObjectURL(new Blob([msg.vocWav], { type: "audio/wav" })) : "";
         const aiProvider = msg.provider || "WASM CPU";
-        _touchLiveCache(vid, { aiBlobUrl, aiProvider });
+        _touchLiveCache(vid, { aiBlobUrl, aiVocBlobUrl, aiProvider, aiModelKey: modelCfg.key });
         state.aiSepRunningVid = "";
         state.aiSepProgressText = "";
         state.aiSepPct = 0;
@@ -1580,18 +1721,20 @@
         updateAiSepWidget({
           visible: true,
           title: "Đã xong: " + trackTitle,
-          stage: "Beat AI sạch (" + msg.elapsedSec + "s · " + aiProvider + ")",
+          stage: modelCfg.shortLabel + " (" + msg.elapsedSec + "s · " + aiProvider + ")",
           pct: 100,
           status: "done",
           autoHideMs: 2400,
         });
-        toast(`✨ Tách beat AI xong (${msg.elapsedSec}s · ${aiProvider})!`);
+        toast(`✨ Tách beat ${modelCfg.shortLabel} xong (${msg.elapsedSec}s · ${aiProvider})!`);
 
         if (state.currentSong && state.currentSong.video_id === vid) {
           state.instrumentalMode = true;
           vocalCutEngine.setEnabled(currentDeck(), false);
-          swapDeckUrlPreserveTime(aiBlobUrl, "AI Beat (" + aiProvider + ")");
+          swapDeckUrlPreserveTime(aiBlobUrl, "AI Beat · " + modelCfg.shortLabel);
+          if (aiVocBlobUrl) vocalMixer.attach(aiVocBlobUrl);
           updateInstrumentalButtons();
+          updateVocalControlUI();
         }
       } catch (err) {
         if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = 0; }
@@ -1635,10 +1778,11 @@
       function onMeta() {
         d.removeEventListener("loadedmetadata", onMeta);
         try { d.currentTime = Math.min(t, d.duration || t); } catch (_) {}
-        if (wasPlaying) d.play().then(() => syncAmllPlaybackState(true)).catch(() => {});
-        else syncAmllPlaybackState(true);
+        if (wasPlaying) d.play().then(() => { syncAmllPlaybackState(true); vocalMixer.sync(true); }).catch(() => {});
+        else { syncAmllPlaybackState(true); vocalMixer.sync(true); }
         state.isBuffering = false;
         updatePlayerUI();
+        updateVocalControlUI();
       },
       { once: true }
     );
@@ -1852,7 +1996,9 @@
     ytIframeDeck.stop();
     vocalCutEngine.setEnabled(decks[state.activeDeck], false);
     vocalCutEngine.setEnabled(decks[1 - state.activeDeck], false);
+    vocalMixer.detach();
     state.currentYtmUrl = "";
+    updateVocalControlUI();
 
     const fallbackToYtIframe = () => {
       decks[0].pause();
@@ -1946,7 +2092,16 @@
       encStreamEngine.revokeOld(resolved.url);
       d.volume = targetVol;
       d.currentTime = Number(opts.startTime || 0);
-      if (useVocalCut) vocalCutEngine.setEnabled(d, true);
+      if (useVocalCut) vocalCutEngine.setEnabled(d, true, state.vocalVolume);
+      else if (state.instrumentalMode) {
+        if (song.source === "ytmusic") {
+          const cached = liveInstCache.get(vid);
+          if (cached && cached.aiVocBlobUrl) vocalMixer.attach(cached.aiVocBlobUrl);
+        } else if (detail && detail.vocals_url) {
+          vocalMixer.attach(detail.vocals_url);
+        }
+      }
+      updateVocalControlUI();
       try {
         await d.play();
         state.isPlaying = true;
@@ -2060,24 +2215,29 @@
       if (turningOn) {
         if (cached && cached.aiBlobUrl) {
           vocalCutEngine.setEnabled(d, false);
-          swapDeckUrlPreserveTime(cached.aiBlobUrl, "AI Beat (" + (cached.aiProvider || "WebGPU") + ")");
+          swapDeckUrlPreserveTime(cached.aiBlobUrl, "AI Beat (" + (cached.aiProvider || "WASM CPU") + ")");
+          if (cached.aiVocBlobUrl) vocalMixer.attach(cached.aiVocBlobUrl);
+          updateVocalControlUI();
           toast("Đã chuyển sang Beat AI sạch");
           return;
         }
         // 0ms instant Mid/Side Vocal Cut directly on the playing CORS-enabled <audio> deck
         // (zero yt.fetchAudio round-trip, zero Extension timeout!)
-        vocalCutEngine.setEnabled(d, true);
+        vocalMixer.detach();
+        vocalCutEngine.setEnabled(d, true, state.vocalVolume);
         const qualityEl = document.getElementById("np-quality-tag");
         if (qualityEl) {
           qualityEl.textContent = "Live Vocal Cut (0s)";
           qualityEl.classList.remove("hidden");
         }
+        updateVocalControlUI();
         toast(isDesktopAiCapable()
           ? "Đã bật tách beat nhanh (0s) — bấm ✨ Tách AI để tách sạch hơn"
           : "Đã bật tách beat nhanh (0s)");
         return;
       } else {
         vocalCutEngine.setEnabled(d, false);
+        vocalMixer.detach();
         const origUrl = (cached && cached.origBlobUrl) || state.currentYtmUrl;
         if (cached && cached.aiBlobUrl && d.src === cached.aiBlobUrl && origUrl) {
           swapDeckUrlPreserveTime(origUrl, "YT Music");
@@ -2085,6 +2245,7 @@
           const qualityEl = document.getElementById("np-quality-tag");
           if (qualityEl) qualityEl.textContent = "YT Music";
         }
+        updateVocalControlUI();
         toast("Chế độ Bản gốc");
         return;
       }
@@ -2096,6 +2257,12 @@
     if (!state.currentSong) return;
 
     vocalCutEngine.setEnabled(currentDeck(), false);
+    if (state.instrumentalMode && state.currentDetail && state.currentDetail.vocals_url) {
+      vocalMixer.attach(state.currentDetail.vocals_url);
+    } else {
+      vocalMixer.detach();
+    }
+    updateVocalControlUI();
     const d = currentDeck();
     const t = d.currentTime || 0;
     const wasPlaying = !d.paused;
@@ -2120,10 +2287,11 @@
       function onMeta() {
         d.removeEventListener("loadedmetadata", onMeta);
         try { d.currentTime = Math.min(t, d.duration || t); } catch (_) {}
-        if (wasPlaying) d.play().then(() => syncAmllPlaybackState(true)).catch(() => {});
-        else syncAmllPlaybackState(true);
+        if (wasPlaying) d.play().then(() => { syncAmllPlaybackState(true); vocalMixer.sync(true); }).catch(() => {});
+        else { syncAmllPlaybackState(true); vocalMixer.sync(true); }
         state.isBuffering = false;
         updatePlayerUI();
+        updateVocalControlUI();
       },
       { once: true }
     );
@@ -2180,6 +2348,7 @@
       const cur = deck.currentTime || 0;
       const dur = deck.duration || (state.currentSong && state.currentSong.duration) || 0;
       updateProgressUI(cur, dur);
+      vocalMixer.sync(false);
 
       // Post-stabilize 3-song + Instrumental prefetch
       if (state.isPlaying && !state.isBuffering && state.currentSong) {
@@ -2229,6 +2398,11 @@
       updatePlayerUI();
       refreshPlayingRows();
       syncAmllPlaybackState(false);
+      vocalMixer.sync(true);
+    });
+    deck.addEventListener("seeked", () => {
+      if (idx !== state.activeDeck) return;
+      vocalMixer.sync(true);
     });
     deck.addEventListener("pause", () => {
       if (idx !== state.activeDeck || state.isCrossfading) return;
@@ -2236,6 +2410,7 @@
       updatePlayerUI();
       refreshPlayingRows();
       syncAmllPlaybackState(false);
+      vocalMixer.sync(false);
     });
     deck.addEventListener("ended", () => {
       if (idx !== state.activeDeck) return;
@@ -4613,6 +4788,21 @@
         <div><div class="setting-label">Mặc định phát Instrumental</div><div class="setting-desc">Phù hợp nghe đi ngủ / thư giãn</div></div>
         <input type="checkbox" id="set-inst" ${state.prefs.defaultInstrumental ? "checked" : ""} style="width:18px;height:18px;accent-color:var(--accent);" />
       </div>
+      <div class="setting-row">
+        <div><div class="setting-label">Bộ tách beat AI (trên máy)</div><div class="setting-desc">MDX-Net HQ 5 tách sạch hơn nhưng tải nặng hơn</div></div>
+        <select id="set-ai-model" class="setting-select">
+          <option value="umxhq" ${(state.prefs.aiModel || "umxhq") === "umxhq" ? "selected" : ""}>Open-Unmix HQ (~34 MB · Nhẹ)</option>
+          <option value="mdx_hq5" ${state.prefs.aiModel === "mdx_hq5" ? "selected" : ""}>UVR MDX-Net HQ 5 (~56 MB · Sạch hơn)</option>
+        </select>
+      </div>
+      <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+        <div class="setting-label">Bộ nhớ đệm & Model AI</div>
+        <div class="setting-desc" id="set-cache-stats">Đang tính dung lượng…</div>
+        <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-danger-soft" id="set-clear-models-btn">Xóa Model AI</button>
+          <button type="button" class="btn-danger-soft" id="set-clear-cache-btn">Xóa Cache nhạc & lời</button>
+        </div>
+      </div>
       <div class="setting-row" style="flex-direction:column;align-items:stretch;">
         <div class="setting-label">Cloud Gateway</div>
         <div class="setting-desc" id="set-gw-status">${escapeHtml(state.apiBase || "Same-origin Proxy")}</div>
@@ -4621,8 +4811,58 @@
           <button type="button" class="btn-secondary" id="set-export-btn">Xuất backup JSON</button>
         </div>
       </div>
-      <div style="font-size:12px;color:var(--text-3);text-align:center;margin-top:6px;">Zunni Music Web · v0.5.5.2 (parity với iOS 12 build 23)</div>
+      <div style="font-size:12px;color:var(--text-3);text-align:center;margin-top:6px;">Zunni Music Web · v0.5.7.2</div>
     `);
+
+    const refreshCacheStats = async () => {
+      const el = body.querySelector("#set-cache-stats");
+      if (!el) return;
+      let modelMb = 0;
+      let modelCount = 0;
+      try {
+        if (typeof caches !== "undefined") {
+          const c = await caches.open("karaoke-onnx-models-v1");
+          const keys = await c.keys();
+          modelCount = keys.length;
+          for (const k of keys) {
+            const r = await c.match(k);
+            modelMb += Number((r && r.headers && r.headers.get("Content-Length")) || 0) / (1024 * 1024);
+          }
+        }
+      } catch (_) {}
+      el.textContent = `Model AI: ${modelCount} file (~${modelMb.toFixed(1)} MB) · Cache RAM: ${liveInstCache.size} bài · Lời YTM: ${ytmLyricsCache.size} bài`;
+    };
+    refreshCacheStats();
+
+    body.querySelector("#set-ai-model").addEventListener("change", (e) => {
+      state.prefs.aiModel = e.target.value;
+      savePrefs();
+      const m = AI_SEP_MODELS[state.prefs.aiModel] || AI_SEP_MODELS.umxhq;
+      toast("Đã chọn bộ tách AI: " + m.label);
+    });
+    body.querySelector("#set-clear-models-btn").addEventListener("click", async () => {
+      try {
+        if (typeof caches !== "undefined") await caches.delete("karaoke-onnx-models-v1");
+      } catch (_) {}
+      if (aiSepEngine.worker && !state.aiSepRunningVid) {
+        try { aiSepEngine.worker.terminate(); } catch (_) {}
+        aiSepEngine.worker = null;
+      }
+      await refreshCacheStats();
+      toast("Đã xóa toàn bộ Model AI đã lưu.");
+    });
+    body.querySelector("#set-clear-cache-btn").addEventListener("click", async () => {
+      for (const [, val] of liveInstCache) {
+        if (val && val.origBlobUrl) { try { URL.revokeObjectURL(val.origBlobUrl); } catch (_) {} }
+        if (val && val.aiBlobUrl) { try { URL.revokeObjectURL(val.aiBlobUrl); } catch (_) {} }
+        if (val && val.aiVocBlobUrl) { try { URL.revokeObjectURL(val.aiVocBlobUrl); } catch (_) {} }
+      }
+      liveInstCache.clear();
+      ytmLyricsCache.clear();
+      encStreamEngine.revokeOld("");
+      await refreshCacheStats();
+      toast("Đã xóa cache nhạc & lời bài hát.");
+    });
 
     body.querySelector("#set-theme").addEventListener("change", (e) => {
       state.prefs.theme = e.target.value;
@@ -4857,6 +5097,8 @@
     if (aiConfirmKeep) aiConfirmKeep.addEventListener("click", () => aiSepEngine.dismissCancelPrompt());
     const aiConfirmStop = document.getElementById("ai-sep-confirm-stop");
     if (aiConfirmStop) aiConfirmStop.addEventListener("click", () => aiSepEngine.cancel({ reason: "Đã dừng tách beat AI an toàn." }));
+    const vocalSlider = document.getElementById("np-vocal-slider");
+    if (vocalSlider) vocalSlider.addEventListener("input", (e) => setVocalVolume(Number(e.target.value) / 100));
     document.getElementById("np-roman-btn").addEventListener("click", () => {
       state.showRoman = !state.showRoman;
       updatePlayerUI();

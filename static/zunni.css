@@ -2862,6 +2862,62 @@ body.np-is-open .app-shell {
   color: #fff;
 }
 
+/* =====================================================================
+   v0.5.7.2 — Vocal Volume Slider & Soft Danger Buttons
+   ===================================================================== */
+.np-vocal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 340px;
+  margin: 10px auto 0;
+  padding: 6px 12px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.np-vocal-row.hidden {
+  display: none;
+}
+.np-vocal-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.np-vocal-slider {
+  flex: 1;
+  min-width: 80px;
+  height: 4px;
+  accent-color: #FFFFFF;
+  cursor: pointer;
+}
+.np-vocal-val {
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+  text-align: right;
+  opacity: 0.9;
+}
+.btn-danger-soft {
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.12);
+  color: #E53935;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.btn-danger-soft:hover {
+  background: rgba(239, 68, 68, 0.22);
+}
+
 /* Plain Lyrics Styling (YT Music / LRCLIB plain fallback) */
 .lyrics-plain-wrap {
   display: flex;
