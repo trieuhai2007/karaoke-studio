@@ -195,6 +195,9 @@
   }
 
   function fallbackThumbDataUrl(seed) {
+    if (!seed || seed === "empty") {
+      return "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23E8E8ED'/%3E%3Cstop offset='100%25' stop-color='%23D2D2DA'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='200' height='200' fill='url(%23g)'/%3E%3Cpath d='M116 56v62.5a21 21 0 1 1-13-19.4V68l36-9v15l-23 5.8z' fill='%238E8E98'/%3E%3C/svg%3E";
+    }
     let hash = 0;
     const s = String(seed || "zm");
     for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) | 0;
