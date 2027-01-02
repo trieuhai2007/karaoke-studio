@@ -6,7 +6,7 @@
  * - Live-verified Innertube player fallback chain: IOS 20.10.4 -> ANDROID_VR 1.65.10 -> VISIONOS 0.1 -> WEB_REMIX.
  */
 
-const EXT_VERSION = "2.0.7";
+const EXT_VERSION = "2.0.8";
 const YTM_ORIGIN = "https://music.youtube.com";
 const YTM_CLIENT_VERSION = "1.20251006.03.00";
 const PAGE_DOMAINS = [
@@ -925,6 +925,92 @@ async function handleLyrics(payload, sender) {
   return { plain, syncedLines, source };
 }
 
+const TRENDING_CACHE_TTL_MS = 15 * 60 * 1000;
+let _trendingCache = { songs: [], fetchedAt: 0 };
+
+async function handleTrending(payload, sender) {
+  const forceRefresh = Boolean(payload && payload.refresh);
+  if (!forceRefresh && _trendingCache.songs.length && Date.now() - _trendingCache.fetchedAt < TRENDING_CACHE_TTL_MS) {
+    return {
+      songs: _trendingCache.songs,
+      source: "YouTube Music VN",
+      updatedAt: _trendingCache.fetchedAt,
+    };
+  }
+  await ensureSwRules();
+  const { headers } = await buildYtmHeaders(sender);
+
+  let songs = [];
+  try {
+    const chResp = await fetchWithTimeout(
+      `${YTM_ORIGIN}/youtubei/v1/browse?prettyPrint=false`,
+      {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: JSON.stringify({
+          context: webRemixContext(),
+          browseId: "FEmusic_charts",
+          formData: { selectedValues: ["VN"] },
+        }),
+      },
+      10000
+    );
+    if (chResp.ok) {
+      const chText = await chResp.text();
+      const matches = Array.from(chText.matchAll(/"browseId"\s*:\s*"(VL(?:PL|OLAK)[A-Za-z0-9_-]+)"/g)).map((m) => m[1]);
+      const uniqueBids = Array.from(new Set(matches));
+      const preferred =
+        uniqueBids.find((b) => b === "VLPL4fGSI1pDJn4FPCRZtojwqQro5GPY6cuV") ||
+        uniqueBids.find((b) => b.startsWith("VLPL")) ||
+        uniqueBids[0] ||
+        "";
+      if (preferred) {
+        const plResp = await fetchWithTimeout(
+          `${YTM_ORIGIN}/youtubei/v1/browse?prettyPrint=false`,
+          {
+            method: "POST",
+            headers,
+            credentials: "include",
+            body: JSON.stringify({ context: webRemixContext(), browseId: preferred }),
+          },
+          10000
+        );
+        if (plResp.ok) {
+          const plData = await plResp.json();
+          songs = extractSongs(plData, 20);
+        }
+      }
+    }
+  } catch (_) {}
+
+  if (!songs.length) {
+    const expResp = await fetchWithTimeout(
+      `${YTM_ORIGIN}/youtubei/v1/browse?prettyPrint=false`,
+      {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: JSON.stringify({ context: webRemixContext(), browseId: "FEmusic_explore" }),
+      },
+      10000
+    );
+    if (expResp.ok) {
+      const expData = await expResp.json();
+      songs = extractSongs(expData, 20);
+    }
+  }
+
+  if (songs.length) {
+    _trendingCache = { songs, fetchedAt: Date.now() };
+  }
+  return {
+    songs,
+    source: "YouTube Music VN",
+    updatedAt: _trendingCache.fetchedAt || Date.now(),
+  };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const action = msg && msg.action;
   const payload = (msg && msg.payload) || {};
@@ -936,6 +1022,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       else if (action === "yt.library") data = await handleLibrary(payload, sender);
       else if (action === "yt.player") data = await handlePlayer(payload, sender);
       else if (action === "yt.lyrics") data = await handleLyrics(payload, sender);
+      else if (action === "yt.trending") data = await handleTrending(payload, sender);
       else if (action === "yt.fetch") data = await handleFetch(payload);
       else if (action === "yt.fetchAudio") data = await handleFetchAudio(payload);
       else throw new Error(`Unknown action: ${action}`);

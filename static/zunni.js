@@ -83,6 +83,10 @@
     lyricsSource: "",
     lyricsLoading: false,
     lyricsOffsetMs: 0,
+    ytmTrending: [],
+    ytmTrendingSource: "",
+    ytmTrendingLoading: false,
+    ytmTrendingAt: 0,
     activeLyricIdx: -1,
     lyricsUserScrollUntil: 0,
     lyricsRafId: 0,
@@ -269,6 +273,7 @@
           ytBridge.version = res.version || "2.0.0";
           ytBridge.account = res.account || null;
           updateYtmDot();
+          fetchYtmTrending(false);
           return true;
         }
       } catch (_) {}
@@ -1376,11 +1381,11 @@
       preferWebGPU: true,
       mdxParams: {
         arch: "mdx",
-        n_fft: 6144,
+        n_fft: 5120,
         hop_length: 1024,
-        dim_f: 3072,
+        dim_f: 2560,
         dim_t: 256,
-        compensate: 1.035,
+        compensate: 1.019,
         primary_stem: "Instrumental",
       },
     },
@@ -3693,6 +3698,80 @@
     { id: "sleep", label: "Nghe đi ngủ (Không lời)", grad: "linear-gradient(135deg,#1E293B,#475569)", inst: true },
   ];
 
+  function getDailyFallbackTrending(limit = 12) {
+    const playable = state.songs.filter((s) => s.playable);
+    if (!playable.length) return [];
+    const now = new Date();
+    const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    let seed = 2166136261;
+    for (let i = 0; i < dateKey.length; i++) {
+      seed ^= dateKey.charCodeAt(i);
+      seed = Math.imul(seed, 16777619) >>> 0;
+    }
+    const seededShuffle = (arr) => {
+      const copy = arr.slice();
+      let s = seed;
+      for (let i = copy.length - 1; i > 0; i--) {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        const j = s % (i + 1);
+        const tmp = copy[i];
+        copy[i] = copy[j];
+        copy[j] = tmp;
+      }
+      return copy;
+    };
+    const recentYear = playable.filter((s) => Number(s.year || 0) >= 2024);
+    const others = playable.filter((s) => Number(s.year || 0) < 2024);
+    const pickRecent = seededShuffle(recentYear).slice(0, Math.min(8, limit));
+    const pickOthers = seededShuffle(others).slice(0, Math.max(0, limit - pickRecent.length));
+    return pickRecent.concat(pickOthers).slice(0, limit);
+  }
+
+  async function fetchYtmTrending(forceRefresh) {
+    if (!ytBridge.connected) return;
+    if (!forceRefresh && state.ytmTrending.length && Date.now() - state.ytmTrendingAt < 15 * 60 * 1000) {
+      return;
+    }
+    if (state.ytmTrendingLoading) return;
+    state.ytmTrendingLoading = true;
+    const badgeEl = document.getElementById("home-trending-badge");
+    if (badgeEl) badgeEl.textContent = "Đang cập nhật…";
+    try {
+      const res = await ytBridge.call("yt.trending", { refresh: Boolean(forceRefresh) }, 15000);
+      const rawSongs = (res && Array.isArray(res.songs)) ? res.songs : [];
+      if (rawSongs.length) {
+        const mapped = registerYtmSongs(rawSongs);
+        state.ytmTrending = mapped.slice(0, 15);
+        state.ytmTrendingSource = (res && res.source) || "YouTube Music VN";
+        state.ytmTrendingAt = Date.now();
+        if (state.route && state.route.name === "home") {
+          const listEl = document.getElementById("home-trending-list");
+          if (listEl) {
+            listEl.innerHTML = state.ytmTrending.map((s, i) => songRowHtml(s, i)).join("");
+            bindSongListEvents(listEl, state.ytmTrending, "generic");
+          }
+          const b = document.getElementById("home-trending-badge");
+          if (b) {
+            b.classList.add("is-live");
+            b.innerHTML = `<span class="trending-live-dot" aria-hidden="true"></span>${escapeHtml(state.ytmTrendingSource)}`;
+          }
+        }
+        if (forceRefresh) toast("Đã cập nhật BXH YouTube Music VN!");
+      } else if (forceRefresh) {
+        toast("Chưa lấy được BXH YouTube Music lúc này.");
+      }
+    } catch (_) {
+      if (forceRefresh) toast("Không cập nhật được BXH YouTube Music.");
+    } finally {
+      state.ytmTrendingLoading = false;
+      const b = document.getElementById("home-trending-badge");
+      if (b && !state.ytmTrending.length) {
+        b.classList.remove("is-live");
+        b.textContent = "Cập nhật mỗi ngày";
+      }
+    }
+  }
+
   function renderHome(mv) {
     const hour = new Date().getHours();
     const greeting = hour < 12 ? "Chào buổi sáng" : hour < 18 ? "Chào buổi chiều" : "Buổi tối thư giãn";
@@ -3705,7 +3784,8 @@
       { id: "mix4", kicker: "Daily Mix 4", title: "Nhạc Hoa & Ballad", sub: "Sâu lắng cho buổi đêm", g: "linear-gradient(135deg,#EA580C 0%,#D97706 60%,#92400E 100%)", filter: (s) => s.category === "cn" },
     ];
 
-    const trending = state.songs.filter((s) => s.playable).slice(0, 12);
+    const trending = state.ytmTrending.length ? state.ytmTrending : getDailyFallbackTrending(12);
+    const isLiveTrending = state.ytmTrending.length > 0;
     const recent = state.store.recentPlayed.map((id) => state.songById.get(id)).filter(Boolean).slice(0, 10);
     const albums = Array.from(state.albumsIndex.values()).filter((a) => a.songs.length >= 2).slice(0, 12);
 
@@ -3775,8 +3855,14 @@
 
       <section class="section">
         <div class="section-head">
-          <h2 class="section-title">Thịnh hành hôm nay</h2>
-          <button type="button" class="section-link" data-route="all-songs">Kho nhạc</button>
+          <div class="trending-title-wrap">
+            <h2 class="section-title">Thịnh hành hôm nay</h2>
+            <span id="home-trending-badge" class="trending-live-badge ${isLiveTrending ? "is-live" : ""}">${isLiveTrending ? `<span class="trending-live-dot" aria-hidden="true"></span>${escapeHtml(state.ytmTrendingSource || "YouTube Music VN")}` : "Cập nhật mỗi ngày"}</span>
+          </div>
+          <div class="trending-head-actions">
+            ${ytBridge.connected ? `<button type="button" class="trending-refresh-btn" id="btn-refresh-trending" title="Làm mới BXH YouTube Music">↻ Làm mới</button>` : ""}
+            <button type="button" class="section-link" data-route="all-songs">Kho nhạc</button>
+          </div>
         </div>
         <div class="song-list" id="home-trending-list">
           ${trending.map((s, i) => songRowHtml(s, i)).join("")}
@@ -3850,6 +3936,11 @@
     });
     const listEl = document.getElementById("home-trending-list");
     if (listEl) bindSongListEvents(listEl, trending, "generic");
+    const refreshTrendBtn = document.getElementById("btn-refresh-trending");
+    if (refreshTrendBtn) refreshTrendBtn.addEventListener("click", () => fetchYtmTrending(true));
+    if (ytBridge.connected && !state.ytmTrending.length && !state.ytmTrendingLoading) {
+      fetchYtmTrending(false);
+    }
   }
 
   // -------------------------------------------------------------------
@@ -4871,7 +4962,7 @@
           <button type="button" class="btn-secondary" id="set-export-btn">Xuất backup JSON</button>
         </div>
       </div>
-      <div style="font-size:12px;color:var(--text-3);text-align:center;margin-top:6px;">Zunni Music Web · v0.5.7.3</div>
+      <div style="font-size:12px;color:var(--text-3);text-align:center;margin-top:6px;">Zunni Music Web · v0.5.7.4</div>
     `);
 
     const refreshCacheStats = async () => {
